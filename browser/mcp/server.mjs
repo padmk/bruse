@@ -136,7 +136,7 @@ function releaseInput(held) {
   // Newest first, so a chord's key goes up before its modifiers.
   for (const { tabId, sessionId, method, params } of held.reverse()) {
     const { key, code, windowsVirtualKeyCode, modifiers } = params;
-    const release = method === "Input.dispatchMouseEvent" ? { ...params, type: "mouseReleased", clickCount: 1 } : { type: "keyUp", key, code, windowsVirtualKeyCode, modifiers };
+    const release = method === "Input.dispatchMouseEvent" ? { ...params, type: "mouseReleased", clickCount: 1, buttons: 0, force: 0 } : { type: "keyUp", key, code, windowsVirtualKeyCode, modifiers };
     callBrowser("cdp", { tabId, sessionId, method, params: release }).catch(ignore("a tab that is gone holds no input"));
   }
 }

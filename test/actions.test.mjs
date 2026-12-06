@@ -22,6 +22,8 @@ before(async () => {
     <iframe src="${frame.origin}/"></iframe><button onclick="window.confirmed=confirm('Proceed?')">Confirm</button>
     <button onclick="console.log('hello log');console.error('hello error')">Log</button><input aria-label="Keys" value="select me">
     <button onclick="while(true){}">Hang</button>`,
+    "/pointer": `<!doctype html><title>Pointer</title><button style="position:absolute;left:400px;top:300px;width:120px;height:40px">Target</button><div aria-label="Drag area" role="button" style="position:absolute;left:100px;top:100px;width:60px;height:60px">Drag area</div>
+    <script>window.events = []; for (const type of ["pointermove", "pointerdown", "pointerup"]) addEventListener(type, (event) => { for (const e of (type === "pointermove" && event.getCoalescedEvents?.().length ? event.getCoalescedEvents() : [event])) events.push({ type, x: e.clientX, y: e.clientY, pressure: e.pressure, buttons: e.buttons, at: e.timeStamp }); }, true);</script>`,
     "/file": '<!doctype html><title>File</title><label>Upload <input type="file" multiple></label>',
     "/alert-while-loading": '<!doctype html><title>Alert</title><script>alert("Before load")</script><img src="/never">',
   });
@@ -80,6 +82,36 @@ test("overlay prevents click unless forced", async () => {
   await assert.rejects(session.js(`await tab.playwright.locator('#covered').click({timeout:1000});`), /overlay/i);
   await session.js(`await tab.playwright.locator('#covered').click({force:true});`);
   assert.equal(await json(`tab.playwright.evaluate(() => window.overlayClicked)`), true);
+});
+
+// Some pages (Gemini) treat a click whose move, press and release arrive at once as automation.
+test("clicks and drags move and press the pointer as a mouse does", async () => {
+  const tree = await session.js(`var pointerTab = await cua.createBrowserTab('1', ${JSON.stringify(`${site.origin}/pointer`)});`);
+  const events = () => json("pointerTab.playwright.evaluate(() => window.events.splice(0))");
+  // Input that arrives before the page's first frames is not delivered to it.
+  await session.js("await pointerTab.playwright.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));");
+  await session.js(`await pointerTab.click(${number(tree, "button Target")});`);
+  const click = await events();
+  const down = click.findIndex((e) => e.type === "pointerdown");
+  const moves = click.slice(0, down).filter((e) => e.type === "pointermove");
+  // The browser merges moves that arrive within one frame, so a busy machine may show only two of them.
+  assert.ok(new Set(moves.map((e) => `${e.x},${e.y}`)).size >= 2, `the pointer travels to the click: ${JSON.stringify(click)}`);
+  assert.ok(click[down].at - moves.at(-1).at >= 40, "the pointer rests before the press");
+  assert.deepEqual([click[down].pressure, click[down].buttons], [0.5, 1]);
+  const up = click.find((e) => e.type === "pointerup");
+  assert.ok(up.at - click[down].at >= 40, "the button is held briefly");
+  assert.equal(up.buttons, 0);
+
+  await session.js(`await pointerTab.drag(${number(tree, "button Drag area")}, [300, 250]);`);
+  const drag = await events();
+  const pressed = drag.findIndex((e) => e.type === "pointerdown");
+  const held = drag.slice(pressed + 1).filter((e) => e.type === "pointermove");
+  assert.ok(held.length >= 2 && held.every((e) => e.buttons === 1), `the drag moves in steps with the button down: ${JSON.stringify(drag)}`);
+  assert.deepEqual([drag.at(-1).type, drag.at(-1).x, drag.at(-1).y], ["pointerup", 300, 250]);
+
+  await session.js(`await pointerTab.click(${number(tree, "button Target")}, { fast: true });`);
+  const fast = await events();
+  assert.deepEqual(fast.map((e) => e.type), ["pointermove", "pointerdown", "pointerup"], "a fast click jumps to the point");
 });
 
 test("cross-origin frame appears in AX tree and accepts both action styles", async () => {

@@ -418,6 +418,14 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
   place only when that one is new to the page and the only one of its name and role in that document,
   and the old one was the only one in its read. Otherwise an action on a removed element fails with a
   pointer to `getAXState()` instead of changing the detached node or another element of the same name.
+- Clicks, hovers, drags and wheel scrolls move the pointer as a mouse does: it travels to the point in
+  a few steps along a slight curve from where it last was, rests briefly, and a click holds the button
+  for about 70 ms with the pressure a mouse reports. This adds about 0.2 s per click. Some pages score
+  how the pointer reached a click: in December 2026 Gemini answered every message with a canned
+  refusal ("I'm only a language model") after a click whose events arrived at once, and answered
+  normally after a click made this way. `{ fast: true }` on a click jumps to the point and clicks at
+  once, as before. This makes automated input harder to tell apart, not impossible: the browser still
+  shows its "started debugging" bar, and a page can find other signs.
 - `waitForLoadState({ state: "networkidle" })` waits until the tab has had no request in flight for
   500 ms. `waitForEvent("download")` takes the next download the tab starts, or a tab it opened (such
   as a `target=_blank` link to an attachment): a download counts only when that tab reported it, either

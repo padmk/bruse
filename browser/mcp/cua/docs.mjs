@@ -13,7 +13,7 @@ type ObservationOptions = { emit?: boolean };              // emit: false return
 type StateOptions = ObservationOptions & { disableDiffing?: boolean };
 type Direction = "up" | "down" | "left" | "right" | "u" | "d" | "l" | "r";
 type MouseButton = "left" | "right" | "middle" | "l" | "r" | "m";
-type ClickOptions = { mouseButton?: MouseButton; clickCount?: number; key?: string /* modifier chord, e.g. "shift" */; durationMs?: number; force?: boolean /* click an element even if another element covers it */ };
+type ClickOptions = { mouseButton?: MouseButton; clickCount?: number; key?: string /* modifier chord, e.g. "shift" */; durationMs?: number; force?: boolean /* click an element even if another element covers it */; fast?: boolean /* jump and click at once, ~0.2 s quicker; some sites (Gemini) then treat the page as automated */ };
 
 declare const cua: {
   getState(options?: ObservationOptions): Promise<{ apps: []; browsers: Array<BrowserInfo & { tabs: TabInfo[] }> }>;
@@ -86,7 +86,7 @@ interface PlaywrightAPI {             // locators: getByRole/getByText/getByLabe
 // setInputFiles, textContent, innerText, allTextContents, getAttribute, isVisible, isEnabled, count, all,
 // first, last, nth, filter({ hasText, hasNotText, has, hasNot, visible }), and, or, locator, getBy…,
 // evaluate(fn(element, arg)), evaluateAll(fn(elements, arg)), waitFor({ state }). Single-element actions are strict.
-// click waits until no other element covers the target; { force: true } clicks the point anyway.
+// click waits until no other element covers the target; { force: true } clicks the point anyway; { fast: true } as in tab.click.
 \`\`\`
 
 ## Workflow

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Clicks move the pointer as a mouse does.** A click, hover, drag or wheel scroll now moves the pointer to its point in a few steps along a slight curve from where it last was, rests briefly, and a click holds the button for about 70 ms with a mouse's pressure (0.5). Gemini answered every message with a canned refusal ("I'm only a language model") after a click whose move, press and release arrived at once; it answers normally after such a click. Clicks take about 0.2 s longer; `{ fast: true }` on `tab.click` or a locator's `click` keeps the old instant click.
+
 ## 0.27.1
 
 - **`bruse doctor` says when it finds no supported browser.** It reported "Native pairing hosts registered" although there was no browser to register them with; it now names the missing browser as a problem.

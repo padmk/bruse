@@ -1,14 +1,9 @@
 // Element-level operations shared by accessibility indexes and locators: resolving nodes, finding
-// a clickable point, and mouse input. `cdp` is a tab-bound CDP sender.
+// a clickable point. `cdp` is a tab-bound CDP sender. Mouse input is in pointer.mjs.
 
 import { ignore, isUnresponsivePageError } from "../../extension/shared.js";
-import { modifierMask } from "./keys.mjs";
 import { quadToSquare } from "./geometry.mjs";
 import { OPT_OUT_OF_PASSWORD_MANAGERS } from "./page-scripts.mjs";
-
-// Long presses are capped well below a call's timeout, so the button is always released.
-const MAX_HOLD_MS = 5_000;
-const BUTTONS = { left: "left", l: "left", right: "right", r: "right", middle: "middle", m: "middle" };
 
 // Commands that read whole pages or run the agent's code in them may take this long.
 export const PAGE_CODE_MS = 30_000;
@@ -277,29 +272,4 @@ export async function coveringElement(cdp, backendNodeId, point, mainSession) {
   } finally {
     cdp("Runtime.releaseObjectGroup", { objectGroup }).catch(ignore("the group goes with its page when the page is gone"));
   }
-}
-
-/** @param {Function} cdp @param {number[]} point @param {{ mouseButton?: string, clickCount?: number, key?: string, durationMs?: number }} [options] */
-export async function clickAt(cdp, [x, y], { mouseButton = "left", clickCount = 1, key, durationMs = 0 } = {}) {
-  const button = BUTTONS[mouseButton];
-  if (!button) throw new Error(`Unknown mouse button ${mouseButton}`);
-  const modifiers = modifierMask(key);
-  await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, modifiers });
-  for (let count = 1; count <= clickCount; count++) {
-    await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount: count, modifiers });
-    if (durationMs > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(durationMs, MAX_HOLD_MS)));
-    await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, clickCount: count, modifiers });
-  }
-}
-
-export async function dragBetween(cdp, [x1, y1], [x2, y2]) {
-  const steps = 12;
-  await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: x1, y: y1 });
-  await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: x1, y: y1, button: "left", clickCount: 1 });
-  for (let i = 1; i <= steps; i++) {
-    const x = x1 + ((x2 - x1) * i) / steps;
-    const y = y1 + ((y2 - y1) * i) / steps;
-    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
-  }
-  await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: x2, y: y2, button: "left", clickCount: 1 });
 }

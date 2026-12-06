@@ -1,7 +1,8 @@
 // Playwright-style locators evaluated with the in-page locator engine. Single-element actions are
 // strict: they wait for exactly one match and fail on ambiguity.
 
-import { PAGE_CODE_MS, callOn, clickAt, dragBetween, focusNode, pageException } from "./elements.mjs";
+import { PAGE_CODE_MS, callOn, focusNode, pageException } from "./elements.mjs";
+import { clickAt, dragBetween, moveTo } from "./pointer.mjs";
 import { pressChord } from "./keys.mjs";
 import { LOCATOR_ENGINE, SET_VALUE } from "./page-scripts.mjs";
 import { ignore } from "../../extension/shared.js";
@@ -32,7 +33,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** @typedef {{ exact?: boolean }} ExactOptions */
 /** @typedef {{ timeoutMs?: number }} TimeoutOptions */
 /** @typedef {{ has?: Locator, hasNot?: Locator, hasText?: TextMatcher, hasNotText?: TextMatcher, visible?: boolean }} FilterOptions */
-/** @typedef {TimeoutOptions & { button?: string, modifiers?: string[], clickCount?: number, force?: boolean }} ClickOptions */
+/** @typedef {TimeoutOptions & { button?: string, modifiers?: string[], clickCount?: number, force?: boolean, fast?: boolean }} ClickOptions */
 
 export class Locator {
   constructor(tab, steps) {
@@ -259,11 +260,11 @@ export class Locator {
 
   // Waits, within the timeout, until a click at the element's center would reach the element.
   /** @param {ClickOptions} [options] */
-  async click({ button = "left", modifiers = [], timeoutMs = DEFAULT_TIMEOUT_MS, clickCount = 1, force = false } = {}) {
+  async click({ button = "left", modifiers = [], timeoutMs = DEFAULT_TIMEOUT_MS, clickCount = 1, force = false, fast = false } = {}) {
     const deadline = Date.now() + timeoutMs;
     const { id, sessionId } = await this.resolveOne({ timeoutMs });
-    const point = await this.tab.nodePoint(id, sessionId, { hitTest: true, force, key: modifiers.join("+"), timeoutMs: Math.max(0, deadline - Date.now()) });
-    await clickAt(this.tab.cdpSender(), point, { mouseButton: button, clickCount, key: modifiers.join("+") });
+    const point = await this.tab.nodePoint(id, sessionId, { hitTest: true, force, key: modifiers.join("+"), fast, timeoutMs: Math.max(0, deadline - Date.now()) });
+    await clickAt(this.tab, point, { mouseButton: button, clickCount, key: modifiers.join("+"), fast });
     await this.tab.afterInput({ mayNavigate: true });
   }
   async dblclick(options = {}) {
@@ -273,8 +274,7 @@ export class Locator {
   /** @param {TimeoutOptions} [options] */
   async hover({ timeoutMs } = {}) {
     const { id, sessionId } = await this.resolveOne({ timeoutMs });
-    const [x, y] = await this.tab.nodePoint(id, sessionId);
-    await this.tab.cdpSender()("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await moveTo(this.tab, await this.tab.nodePoint(id, sessionId));
     await this.tab.afterInput();
   }
 
@@ -282,7 +282,7 @@ export class Locator {
   /** @param {Locator} target @param {TimeoutOptions} [options] */
   async dragTo(target, { timeoutMs } = {}) {
     const [from, to] = [await this.resolveOne({ timeoutMs }), await target.resolveOne({ timeoutMs })];
-    await dragBetween(this.tab.cdpSender(), await this.tab.nodePoint(from.id, from.sessionId), await this.tab.nodePoint(to.id, to.sessionId));
+    await dragBetween(this.tab, await this.tab.nodePoint(from.id, from.sessionId), await this.tab.nodePoint(to.id, to.sessionId));
     await this.tab.afterInput();
   }
 

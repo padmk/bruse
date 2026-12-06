@@ -5,8 +5,9 @@ import { ariaSnapshot } from "./aria-snapshot.mjs";
 import { squareToQuad } from "./geometry.mjs";
 import { AXTracker, fetchPageTree, findReplacement, simplifyTree } from "./ax-tree.mjs";
 import { createContentApi } from "./content.mjs";
-import { OFF_PAGE, PAGE_CODE_MS, callOn, clickAt, coveringElement, dragBetween, elementCenter, focusNode, isAttached, pageException, prepareClick, watchFramePointer, STALE_ELEMENT_MESSAGE } from "./elements.mjs";
+import { OFF_PAGE, PAGE_CODE_MS, callOn, coveringElement, elementCenter, focusNode, isAttached, pageException, prepareClick, watchFramePointer, STALE_ELEMENT_MESSAGE } from "./elements.mjs";
 import { modifierMask, pressChord } from "./keys.mjs";
+import { clickAt, dragBetween, moveTo } from "./pointer.mjs";
 import { Locator, functionSource, isRegExp } from "./locator.mjs";
 import { emitImage, emitText } from "./output.mjs";
 import { FOCUSED_FRAME, PASTE_INTO_FOCUSED, SELECT_TEXT, SET_VALUE } from "./page-scripts.mjs";
@@ -259,8 +260,8 @@ export class Tab {
 
   // Main-page point at the center of a node. With `hitTest`, waits until a click there would reach the
   // node and fails if another element stays on top (`force` skips the check).
-  /** @param {number} backendNodeId @param {string | null} sessionId @param {{ hitTest?: boolean, force?: boolean, key?: string, timeoutMs?: number }} [options] */
-  async nodePoint(backendNodeId, sessionId, { hitTest = false, force = false, key, timeoutMs = COVERED_WAIT_MS } = {}) {
+  /** @param {number} backendNodeId @param {string | null} sessionId @param {{ hitTest?: boolean, force?: boolean, key?: string, fast?: boolean, timeoutMs?: number }} [options] */
+  async nodePoint(backendNodeId, sessionId, { hitTest = false, force = false, key, fast = false, timeoutMs = COVERED_WAIT_MS } = {}) {
     const cdp = this.cdpSender(sessionId);
     await prepareClick(cdp, backendNodeId);
     const deadline = Date.now() + timeoutMs;
@@ -274,8 +275,7 @@ export class Tab {
           const pagePoint = await this.pagePoint(sessionId, point);
           if (!pointer) return pagePoint;
           await pointer.reset();
-          const [x, y] = pagePoint;
-          await this.cdpSender()("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, modifiers: modifierMask(key) });
+          await moveTo(this, pagePoint, { modifiers: modifierMask(key), direct: fast });
           // A page can stop mouse events from reaching the probe, so its silence does not prove the frame is unready.
           if (await pointer.received() || Date.now() > probeDeadline) return pagePoint;
           await sleep(100);
@@ -371,22 +371,21 @@ export class Tab {
 
   async click(target, options = {}) {
     await this.ensureNoDialog();
-    await clickAt(this.cdpSender(), await this.pointFor(target, { hitTest: true, force: options.force, key: options.key }), options);
+    await clickAt(this, await this.pointFor(target, { hitTest: true, force: options.force, key: options.key, fast: options.fast }), options);
     await this.afterInput({ mayNavigate: true });
   }
 
   // Moves the pointer over an element or point, e.g. to open hover menus.
   async hover(target) {
     await this.ensureNoDialog();
-    const [x, y] = await this.pointFor(target);
-    await this.cdpSender()("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await moveTo(this, await this.pointFor(target));
     await this.afterInput();
   }
 
   // Drags between element numbers or viewport points.
   async drag(from, to) {
     await this.ensureNoDialog();
-    await dragBetween(this.cdpSender(), await this.pointFor(from), await this.pointFor(to));
+    await dragBetween(this, await this.pointFor(from), await this.pointFor(to));
     await this.afterInput();
   }
 
@@ -400,6 +399,8 @@ export class Tab {
     const viewport = metrics.cssVisualViewport ?? metrics.cssLayoutViewport;
     const point = target === undefined || target === null ? [viewport.clientWidth / 2, viewport.clientHeight / 2] : await this.pointFor(target);
     const distance = typeof pages === "object" ? pages.pixels : pages * SCROLL_PAGE_FRACTION * (vector[1] ? viewport.clientHeight : viewport.clientWidth);
+    // The wheel turns where the pointer is.
+    await moveTo(this, point);
     await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x: point[0], y: point[1], deltaX: vector[0] * distance, deltaY: vector[1] * distance });
     await sleep(200);
   }
