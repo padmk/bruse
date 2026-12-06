@@ -80,6 +80,9 @@ for (const [name, source, expected] of [
   ["pattern initialized by a template whose substitution ends on the next line", "let n = 27, [ch] = `${\"x\"\n}`, m = 2;\nlet after = [n, ch, m]", "[ 27, 'x', 2 ]"],
   ["object pattern on the line after a statement without a semicolon", "let n = 29\nconst { b } = { b: 30 }\nlet after = [n, b]", "[ 29, 30 ]"],
   ["array pattern on the line after a function expression", "let f = function () {}\nlet [c] = [31]\nlet after = [typeof f, c]", "[ 'function', 31 ]"],
+  ["name without initializer before a line that starts with a bracket", "let a = 32, b\n[x][0]\nlet after = [a, b]", "[ 32, undefined ]"],
+  ["pattern initialized by a template whose middle text starts on the next line", "let [ch] = `${1\n}-${2}`;\nlet after = [ch, 34]", "[ '1', 34 ]"],
+  ["name without initializer before a template with a substitution", "var b\n`t${x}`\nlet after = [b, 33]", "[ undefined, 33 ]"],
   ["pattern initialized with a regular expression after a division", "let [ch] = 8 / /,x/.source.length + \"\", b = 28;\nlet after = [ch, b]", "[ '4', 28 ]"],]) {
   test(`REPL preserves declaration after ${name}`, async (t) => {
     const client = await server(t);

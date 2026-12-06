@@ -29,11 +29,12 @@ function scan(code) {
     // A line break at depth 0 ends the statement unless the surrounding tokens continue it. A prefix
     // ++ or -- continues onto its operand; a postfix one ends the expression.
     const declaresName = DECLARES_NAME.has(previous?.text) && tokens[tokens.length - 2]?.text !== ".";
-    // "!" followed by "=" is the start of != or !==, which continue the expression before them.
-    const continuesBefore = CONTINUES_BEFORE.has(text[0] === "`" ? "`" : text) || (text === "!" && code[end] === "=");
+    // "!" followed by "=" is the start of != or !==, which continue the expression before them. Template
+    // text after a substitution starts with "}" and always continues the literal.
+    const continuesBefore = CONTINUES_BEFORE.has(kind === "template" ? text[0] : text) || (text === "!" && code[end] === "=");
     const lineBoundary =
       newlineSinceLast && brackets.length === 0 && !!previous && !CONTINUES_AFTER.has(previous.text) && !declaresName && !previous.prefix && !continuesBefore;
-    tokens.push({ start, end, kind, text, depth: brackets.length, lineBoundary, statementStart: statementStart || lineBoundary || !previous, ...extra });
+    tokens.push({ start, end, kind, text, depth: brackets.length, lineBoundary, newlineBefore: newlineSinceLast, statementStart: statementStart || lineBoundary || !previous, ...extra });
     lastSignificant = text;
     newlineSinceLast = false;
     statementStart = false;
@@ -64,11 +65,11 @@ function scan(code) {
       if (c === "}") brackets.pop();
       i++;
       while (i < code.length && code[i] !== "`" && !(code[i] === "$" && code[i + 1] === "{")) i += code[i] === "\\" ? 2 : 1;
-      if (code[i] === "$") {
-        brackets.push("${");
-        i += 2;
-      } else i++;
+      const opensSubstitution = code[i] === "$";
+      i += opensSubstitution ? 2 : 1;
+      // The token belongs to the depth it starts at; its substitution opens a deeper one.
       push(start, i, "template");
+      if (opensSubstitution) brackets.push("${");
     } else if (c === "/" && (!lastSignificant || /[(,=:[!&|?{};+\-*%<>~^]$/.test(lastSignificant) || KEYWORDS_BEFORE_REGEX.has(lastSignificant))) {
       const start = i++;
       let inClass = false;
@@ -145,8 +146,15 @@ export function hoistTopLevelDeclarations(code) {
       // Remove the keyword (and the whitespace after it).
       edits.push({ at: token.start, remove: next.start - token.start, insert: "" });
       // Find the end of this declaration: ; or a newline at depth 0 that ends the statement.
+      // A name without an initializer can be followed only by "=" or ",", so a line break after it ends
+      // the declaration even before a token such as "(" or "[" that would continue an expression.
+      const isDeclaratorName = (d) => tokens[d].kind === "word" && tokens[d].depth === 0 && (d === t + 1 || tokens[d - 1].text === ",");
+      const endsAfterName = (d) => isDeclaratorName(d) && tokens[d + 1].newlineBefore && tokens[d + 1].text !== "=" && tokens[d + 1].text !== ",";
       let end = t + 1;
-      while (end + 1 < tokens.length && !(tokens[end + 1].depth === 0 && (tokens[end + 1].text === ";" || tokens[end + 1].lineBoundary))) end++;
+      while (end + 1 < tokens.length && !(tokens[end + 1].depth === 0 && (tokens[end + 1].text === ";" || tokens[end + 1].lineBoundary || endsAfterName(end)))) end++;
+      // The next statement would otherwise continue the rewritten expression (a call or an index). Pushed
+      // first, so that it lands after the ")" and " = undefined" inserted at the same place.
+      if (end + 1 < tokens.length && endsAfterName(end)) edits.push({ at: tokens[end].end, remove: 0, insert: ";" });
       if (next.text === "{" || next.text === "[") {
         // A declaration that starts with a destructuring pattern must be parenthesized to parse as an
         // expression; the declarators after it are then parts of one comma expression. After a line
@@ -157,9 +165,8 @@ export function hoistTopLevelDeclarations(code) {
       }
       // Declarators without an initializer become explicit undefined assignments.
       for (let d = t + 1; d <= end; d++) {
-        const isName = tokens[d].kind === "word" && tokens[d].depth === 0 && (d === t + 1 || tokens[d - 1].text === ",");
         const following = tokens[d + 1];
-        if (isName && (!following || following.text === "," || following.text === ";" || d === end)) {
+        if (isDeclaratorName(d) && (!following || following.text === "," || following.text === ";" || d === end)) {
           edits.push({ at: tokens[d].end, remove: 0, insert: " = undefined" });
         }
       }
