@@ -10,6 +10,7 @@ import { ALL_TABS, accessMode, parseSharedTabs, sharedTabs, wasSharedWhenClosed 
 import { tabOwner } from "./agent-state.js";
 import { agentOpenerChain, onTabOpened, rememberedOwner } from "./sessions.js";
 import { PAUSED_ERROR, isPaused, onPausedChange } from "./pause.js";
+import { CANCELLED_ERROR } from "./requests.js";
 import { AGENT_INPUT_WINDOW_MS, ignore, logFailure } from "./shared.js";
 
 /** @typedef {import("./shared.js").DownloadInfo} DownloadInfo */
@@ -461,7 +462,8 @@ chrome.downloads.onChanged.addListener((delta) => {
 
 // Resolves with the next download the tab starts once it completes. A newer wait for the same tab
 // replaces an older one that got nothing (for example one left by an earlier call), so the newer one
-// gets the next download.
+// gets the next download. A cancelled call (see requests.js) ends its wait at once, also while its file
+// is being looked up, so the file goes to no one.
 // `caller` is the agent's request (see requests.js); the file goes to its session only from a tab it may use.
 /**
  * @param {number} tabId
@@ -470,13 +472,21 @@ chrome.downloads.onChanged.addListener((delta) => {
  * @returns {Promise<DownloadInfo>}
  */
 export function waitForDownload(tabId, timeoutMs, caller) {
+  if (caller.signal.aborted) return Promise.reject(new Error(CANCELLED_ERROR));
   // Attaching makes sure the tab reports downloads; the waiter is registered first so nothing is missed.
   cdp(tabId, "Page.enable", {}, undefined, undefined, caller).catch(ignore("a tab that cannot report downloads leaves the wait to end on its timeout"));
   return new Promise((resolve, reject) => {
+    const cancelled = () => waiter.fail(new Error(CANCELLED_ERROR));
+    // Ends the wait's registration, deadline and cancellation listener; called once it settles.
+    const end = () => {
+      clearTimeout(timer);
+      caller.signal.removeEventListener("abort", cancelled);
+      waiters.delete(waiter);
+    };
     /** @type {Waiter} */
     const waiter = {
       tabId,
-      sessionId: caller?.session ?? null,
+      sessionId: caller.session,
       claimed: null,
       grant: null,
       settle: async (downloadId, state) => {
@@ -504,23 +514,20 @@ export function waitForDownload(tabId, timeoutMs, caller) {
         } catch (error) {
           reject(error);
         } finally {
-          waiters.delete(waiter);
+          end();
           pairings.delete(downloadId);
         }
       },
       fail: (error) => {
-        clearTimeout(timer);
-        waiters.delete(waiter);
+        end();
         reject(error);
       },
       supersede: () => waiter.fail(new Error("A newer wait for a download on this tab replaced this one")),
     };
-    const timer = setTimeout(() => {
-      waiters.delete(waiter);
-      reject(new Error("The tab started no download that completed in time"));
-    }, timeoutMs);
+    const timer = setTimeout(() => waiter.fail(new Error("The tab started no download that completed in time")), timeoutMs);
     for (const older of waiters) if (older.tabId === tabId && older.claimed === null) older.supersede();
     waiters.add(waiter);
+    caller.signal.addEventListener("abort", cancelled, { once: true });
     // The user may have paused while the request was checked; pausing later ends the wait (above).
     isPaused()
       .then((paused) => paused && waiter.fail(new Error(PAUSED_ERROR)))

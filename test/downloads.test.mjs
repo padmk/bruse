@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
-import { lastJson, startEnvironment, startSite, until } from "./harness.mjs";
+import { hubClient, lastJson, startEnvironment, startSite, until } from "./harness.mjs";
 
 let env,
   site,
@@ -149,4 +149,28 @@ test("switching off all tabs while the download's access is checked withholds th
   );
   await holdAccessCheck("local", "accessMode", () => env.setAccessMode("agent-tabs"));
   assert.match(String((await result)?.message), /no download that completed in time/);
+});
+
+test("a cancelled download wait ends at once and takes no file", async () => {
+  // The session's first call starts the hub, which the client joins.
+  await session.js("await cua.getState();");
+  const client = await hubClient(env.port, env.stateDir);
+  try {
+    const { id: tabId } = await client.call("tabs.create", { url: site.origin });
+    const started = Date.now();
+    const waiting = client.call("downloads.wait", { tabId, timeoutMs: 20_000 }, { generation: 1 }).then(
+      () => null,
+      (error) => error,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal((await client.call("session.cancel", { before: 2 })).cancelled, 1);
+    assert.match(String((await waiting)?.message), /cancelled/);
+    assert.ok(Date.now() - started < 5_000, "the wait ended with the cancel");
+    // A wait of the newer generation gets the tab's next file.
+    const next = client.call("downloads.wait", { tabId, timeoutMs: 15_000 }, { generation: 2 });
+    await client.call("cdp", { tabId, method: "Runtime.evaluate", params: { expression: "document.querySelector('a[download]').click()" } });
+    assert.match(readFileSync((await next).path, "utf8"), /^content \d+$/);
+  } finally {
+    client.close();
+  }
 });

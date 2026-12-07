@@ -346,7 +346,8 @@ export async function hubClient(port, stateDir, { sessionId = randomUUID(), hell
   if (hello) socket.send(JSON.stringify({ type: "hello", sessionId }));
   return {
     sessionId,
-    call: (method, params = {}) =>
+    // `generation` marks the request as one of that REPL generation, which session.cancel can abort.
+    call: (method, params = {}, /** @type {{ generation?: number }} */ { generation } = {}) =>
       new Promise((resolve, reject) => {
         const id = nextId++;
         const timer = setTimeout(() => {
@@ -358,7 +359,7 @@ export async function hubClient(port, stateDir, { sessionId = randomUUID(), hell
           if (reply.error) reject(Object.assign(new Error(reply.error), { code: reply.code }));
           else resolve(reply.result);
         });
-        socket.send(JSON.stringify({ id, method, params }));
+        socket.send(JSON.stringify({ id, method, params, ...(generation === undefined ? {} : { generation }) }));
       }),
     close: () => socket.close(),
   };
