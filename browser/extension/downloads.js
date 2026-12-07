@@ -72,10 +72,17 @@ function waitingTab(tabId) {
 const INTERCEPT_MS = 15_000;
 /** @type {Map<number, ReturnType<typeof setTimeout>>} */
 const intercepting = new Map(); // tab id -> timer that ends the interception
+// New tabs whose interception the debugger refused: in "agent tabs" mode it attaches only to a tab some
+// session owns, and a page's new tab gets its owner only once its opening is judged (sessions.js), so
+// interception starts again then. The attached debugger also reports the tab's download itself
+// (Page.downloadWillBegin) when the response came before interception began.
+/** @type {Set<number>} */
+const refusedInterception = new Set();
 const RENDERED_TYPES = /^(text\/|image\/|audio\/|video\/|application\/(xhtml\+xml|xml|json|pdf|javascript))/i;
 
 /** @param {number} tabId */
 function stopIntercepting(tabId) {
+  refusedInterception.delete(tabId);
   if (!intercepting.has(tabId)) return;
   clearTimeout(intercepting.get(tabId));
   intercepting.delete(tabId);
@@ -93,12 +100,32 @@ onCdpEvent((...[tabId, method]) => {
   if (method === "Page.windowOpen" && waitingTab(tabId) !== null) pageOpenedAt.set(tabId, Date.now());
 });
 
+// A new tab's downloads wait for the judgment of its opening (see onTabOpened below).
 /** @param {number} tabId */
 function intercept(tabId) {
-  if (intercepting.has(tabId)) return;
+  if (agentOpened.has(tabId)) return;
   undecided.set(tabId, undecided.get(tabId) ?? []);
-  intercepting.set(tabId, setTimeout(() => stopIntercepting(tabId), INTERCEPT_MS));
-  cdp(tabId, "Fetch.enable", { patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Response" }] }, undefined, undefined, EXTENSION_WORK).catch(() => intercepting.delete(tabId));
+  enableInterception(tabId);
+}
+
+// `retry` marks the one further attempt made once the agent owns the tab, whichever of the refusal and
+// the judgment of the opening comes first.
+/** @param {number} tabId @param {boolean} [retry] */
+function enableInterception(tabId, retry = false) {
+  if (intercepting.has(tabId)) return;
+  refusedInterception.delete(tabId);
+  // Each attempt ends only itself, so a late failure or timer leaves a later attempt running.
+  const timer = setTimeout(() => intercepting.get(tabId) === timer && stopIntercepting(tabId), INTERCEPT_MS);
+  intercepting.set(tabId, timer);
+  cdp(tabId, "Fetch.enable", { patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Response" }] }, undefined, undefined, EXTENSION_WORK).catch(() => {
+    // The debugger refused the tab or it closed; interception may start again once the agent owns it.
+    if (intercepting.get(tabId) !== timer) return;
+    clearTimeout(timer);
+    intercepting.delete(tabId);
+    if (retry) return;
+    if (!agentOpened.has(tabId)) refusedInterception.add(tabId);
+    else if (agentOpened.get(tabId) && waitingTab(tabId) !== null) enableInterception(tabId, true);
+  });
 }
 
 // Tabs the agent or the user creates have no opener; only a page's opening can be a download.
@@ -130,6 +157,9 @@ onTabOpened((openerTabId, tabId, url, byAgent) => {
   agentOpened.set(tabId, byAgent);
   const held = undecided.get(tabId) ?? [];
   undecided.delete(tabId);
+  // The tab has its owner now; a tab still waited for may still turn into a file.
+  if (byAgent && refusedInterception.has(tabId) && waitingTab(tabId) !== null) enableInterception(tabId, true);
+  refusedInterception.delete(tabId);
   if (byAgent) for (const downloadId of held) assign(downloadId, tabId).catch(logFailure("Assigning a download to the tab that opened it"));
   if (!byAgent) {
     stopIntercepting(tabId);
@@ -214,6 +244,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   pageOpenedAt.delete(tabId);
   clearTimeout(intercepting.get(tabId));
   intercepting.delete(tabId);
+  refusedInterception.delete(tabId);
   agentOpened.delete(tabId);
   undecided.delete(tabId);
 });

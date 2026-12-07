@@ -10,7 +10,7 @@ let env,
 before(async () => {
   env = await startEnvironment();
   site = await startSite({
-    "/": '<a href="/file" download>Download</a><a href="/file" target="_blank">Blank</a><a href="/slow" target="_blank">Delayed</a>',
+    "/": '<a href="/file" download>Download</a><a href="/file" target="_blank">Blank</a><a href="/slow" target="_blank">Delayed</a><a href="/slow" target="_blank" referrerpolicy="no-referrer">Unreferred</a>',
     "/file": (_req, res) =>
       res.writeHead(200, { "content-disposition": 'attachment; filename="file.txt"', "content-type": "text/plain" }).end(`content ${++count}`),
     // Answers after the new tab exists, so the extension holds the response and sees the file.
@@ -54,6 +54,17 @@ test("slow blank attachment belongs to its opener", async () => {
   const path = lastJson(
     await session.js(
       `const waitSlow = slowBlank.playwright.waitForEvent("download", {timeoutMs: 15000}); await slowBlank.playwright.getByRole("link", {name: "Delayed"}).click(); nodeRepl.write(JSON.stringify(await (await waitSlow).path()));`,
+    ),
+  );
+  assert.equal(readFileSync(path, "utf8"), "slow");
+});
+// Without a referrer the fallback matches nothing, so only the held response in the new tab, which the
+// agent owns only once its opening is judged, can attribute the file.
+test("slow blank attachment without a referrer belongs to its opener", async () => {
+  await tab("unreferred");
+  const path = lastJson(
+    await session.js(
+      `const waitUnreferred = unreferred.playwright.waitForEvent("download", {timeoutMs: 8000}); await unreferred.playwright.getByRole("link", {name: "Unreferred"}).click(); nodeRepl.write(JSON.stringify(await (await waitUnreferred).path()));`,
     ),
   );
   assert.equal(readFileSync(path, "utf8"), "slow");
