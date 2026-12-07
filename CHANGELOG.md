@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.27.1
 
 - **`bruse doctor` says when it finds no supported browser.** It reported "Native pairing hosts registered" although there was no browser to register them with; it now names the missing browser as a problem.
 - The `paste()` documentation says that `format: "md"` pastes the Markdown source as plain text.
