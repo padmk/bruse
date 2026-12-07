@@ -17,7 +17,8 @@
 //   keeps a "--" in the command as an argument, so none is passed, and it can leave that file empty.
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { DATA_DIR } from "../browser/mcp/config.mjs";
@@ -68,6 +69,31 @@ export function moreClients(onPath, name) {
   return files.filter((file) => file.cli || existsSync(dirname(file.path))).map((file) => configClient(file, name));
 }
 
+const BACKUPS = join(DATA_DIR, "backups");
+
+// The copies of client configurations are the user's only, like everything Bruse writes: the folder is
+// 0700 and each copy 0600, also when earlier versions made them with wider permissions. Setup calls this
+// on every run, also when it changes no configuration file.
+// Only the folder and the regular files in it change: a link is left alone, so nothing outside changes.
+export function protectBackups() {
+  if (!lstatSync(BACKUPS, { throwIfNoEntry: false })?.isDirectory()) return;
+  chmodSync(BACKUPS, 0o700);
+  for (const name of readdirSync(BACKUPS)) {
+    const path = join(BACKUPS, name);
+    if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) chmodSync(path, 0o600);
+  }
+}
+
+// Keeps a copy of a client's configuration before it changes, private from its creation.
+function backUp(path, label) {
+  mkdirSync(BACKUPS, { recursive: true, mode: 0o700 });
+  // A link in place of the folder would put the copy somewhere else.
+  if (!lstatSync(BACKUPS).isDirectory()) throw new Error(`${BACKUPS} is not a folder`);
+  protectBackups();
+  const name = `${label.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}-${Date.now()}-${randomBytes(4).toString("hex")}.json`;
+  writeFileSync(join(BACKUPS, name), readFileSync(path), { mode: 0o600, flag: "wx" });
+}
+
 /**
  * @param {{ label: string, choice?: string, path: string, key: string, entry: (command: string[]) => object, cli?: { path: string, add: string[], remove: string[] } | "" | false | null }} file
  * @param {string} name
@@ -90,11 +116,7 @@ function configClient({ label, choice, path, key, entry, cli }, name) {
     const config = read();
     if (!config) return UNREADABLE;
     try {
-      if (existsSync(path)) {
-        const backups = join(DATA_DIR, "backups");
-        mkdirSync(backups, { recursive: true });
-        copyFileSync(path, join(backups, `${label.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}-${Date.now()}.json`));
-      }
+      if (existsSync(path)) backUp(path, label);
       change(config);
       const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
       const temp = join(dirname(path), `.${name}-${process.pid}-${Date.now()}.tmp`);

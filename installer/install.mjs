@@ -13,6 +13,7 @@ import { platform } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HUB_VERSION_MISMATCH, PORT, UPDATE_SOURCE_FILE } from "../browser/mcp/config.mjs";
+import { protectBackups } from "./clients.mjs";
 import { FORMER_CLIENT_IDS, agentClients, clientId, installedBrowser, showPage, extensionDir, fail, failureReason, installRoot, installed, isDevelopmentFile, manifest, note, onPath, problemMessage, product, requireNode, serverPath, source, step, moveToTrash } from "./lib.mjs";
 import { ignore } from "../browser/extension/shared.js";
 
@@ -280,6 +281,7 @@ export async function setup({ clients } = {}) {
   requireNode();
   const firstInstall = !existsSync(installed);
   installFiles();
+  protectBackups();
   await registerPairingHost();
   if (firstInstall) trustNotice();
   const build = await import(join(installed, "extension", "shared.js"))

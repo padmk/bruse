@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Backups of agent client configuration files are private.** Setup and uninstall copied a client's configuration (for example `~/.cursor/mcp.json`) into `~/.local/share/bruse/backups` with the original's permissions, in a folder other accounts could list. The folder is now readable only by your account and each copy too, also copies made by earlier versions (setup narrows them on every run), and two changes within the same millisecond no longer write to one copy.
 - **A declaration that starts with a pattern on the line after a statement without a semicolon runs.** In a code cell such as `let n = 1` followed by `const { b } = obj` on the next line, the rewritten pattern continued the line before it as a call and the cell failed with `TypeError: 1 is not a function`. The statement before it now ends first.
 
 ## 0.27.0

@@ -31,7 +31,8 @@ your permissions and can reach the network.
 - In the extension's storage: a pairing secret, which agent session owns which tab, and whether you
   paused agents.
 - On your computer, in `~/.local/share/bruse`: the installed program, the pairing secret and the
-  token that local agent sessions use.
+  token that local agent sessions use, and in `backups/` a copy of each agent client's configuration
+  file that setup or uninstall changed (readable only by your account).
 - In the `NativeMessagingHosts` directories of the installed supported browsers: a manifest naming the local pairing
   launcher and the allowed extension ID. It contains no secret. The host gives the extension its
   pairing secret over browser-managed pipes; the hub port carries only HMAC proofs.
