@@ -270,3 +270,29 @@ test("another session takes over the hub without re-pairing", { timeout: 120_000
   );
   assert.equal(readFileSync(secretPath(), "utf8"), original);
 });
+
+test("requests in flight end when another authenticated extension replaces the connection", { timeout: 120_000 }, async () => {
+  await call(await env.session());
+  const client = await hubClient(env.port, env.stateDir);
+  await until(() => client.call("browser.info").catch(() => null), { message: "the extension to connect" });
+  const { id: tabId } = await client.call("tabs.create", { url: "about:blank" });
+  const waiting = client.call("downloads.wait", { tabId, timeoutMs: 25_000 }).then(
+    () => null,
+    (error) => error,
+  );
+  // A second connection that proves the pairing secret, as the extension does after a restart.
+  const replacement = await rawPeer("/extension", `chrome-extension://${env.browser.extensionId}`);
+  try {
+    const challenge = await replacement.next((message) => message.type === "challenge");
+    const secret = readFileSync(secretPath(), "utf8").trim();
+    const nonce = randomBytes(32).toString("hex");
+    replacement.send({ type: "auth", nonce, mac: createHmac("sha256", secret).update(`extension:${challenge.nonce}`).digest("hex") });
+    await replacement.next((message) => message.type === "auth-ok");
+    const started = Date.now();
+    assert.match(String((await waiting)?.message), /disconnected while the request was in flight/);
+    assert.ok(Date.now() - started < 5_000, "the request ended with its connection");
+  } finally {
+    replacement.destroy();
+    client.close();
+  }
+});

@@ -176,7 +176,7 @@ function becomeHub() {
     let extension = null;
     const extensionWaiters = new Set();
     const clients = new Map(); // authenticated client connection -> its session id, once it said hello
-    const pending = new Map(); // hub request id -> settle(reply)
+    const pending = new Map(); // hub request id -> { settle(reply), peer: the extension connection it went to }
     hubPending = pending;
     let nextId = 1;
     // Why an extension last failed to authenticate, and when: { cause, at }. A failing extension tries
@@ -188,14 +188,20 @@ function becomeHub() {
     // its hello. The extension decides tab access by it, so it travels outside the request's parameters,
     // which the session's code controls, like `generation`, the relaying REPL's (see requests.js).
     function forward(method, params, settle, session, generation) {
+      // The connection may have closed between the wait for it and this call; nothing was sent, so the
+      // request waits for the next connection.
+      if (!extension) return request(method, params, settle, session, generation);
       const id = nextId++;
       const timer = setTimeout(() => {
         pending.delete(id);
         settle({ error: `${method} timed out` });
       }, deadlineFor(params));
-      pending.set(id, (reply) => {
-        clearTimeout(timer);
-        settle(reply);
+      pending.set(id, {
+        peer: extension,
+        settle: (reply) => {
+          clearTimeout(timer);
+          settle(reply);
+        },
       });
       extension.send(JSON.stringify({ id, method, params, session: session ?? null, ...(Number.isSafeInteger(generation) ? { generation } : {}) }));
     }
@@ -318,14 +324,20 @@ function becomeHub() {
           for (const [client, clientSession] of clients) if (clientSession !== null && reaches(clientSession)) client.send(text);
           return;
         }
-        pending.get(message.id)?.(message);
+        // Only the connection a request went to answers it.
+        const entry = pending.get(message.id);
+        if (entry?.peer !== peer) return;
         pending.delete(message.id);
+        entry.settle(message);
       });
+      // The requests a connection had in flight end with it, also when a newer connection replaced it.
       peer.on("close", () => {
-        if (extension !== peer) return;
-        extension = null;
-        for (const settle of pending.values()) settle({ error: EXTENSION_GONE });
-        pending.clear();
+        if (extension === peer) extension = null;
+        for (const [id, entry] of pending) {
+          if (entry.peer !== peer) continue;
+          pending.delete(id);
+          entry.settle({ error: EXTENSION_GONE });
+        }
       });
     }
 
