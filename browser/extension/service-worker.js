@@ -126,6 +126,15 @@ function attachBeforeLeaving(tabId, request) {
   return cdp(tabId, "Page.enable", {}, undefined, undefined, request).catch(ignore("a tab the debugger cannot attach to navigates as it is"));
 }
 
+// What a call reports about a tab, read first and checked last: a pause, a cancel or a share the user
+// stopped while the call waited (a page loading, the tab being looked up) keeps the tab's title and
+// address from the agent.
+/** @param {chrome.tabs.Tab} tab @param {import("./requests.js").AgentRequest} request */
+async function reportTab(tab, request) {
+  await requireAgentEffect(request, { reach: [idOf(tab)] });
+  return tabInfo(tab);
+}
+
 // A tab's history can hold pages agents may not open, such as the browser's internal pages the user
 // visited before sharing the tab: an entry is gone to only when its address is one agents may open.
 // Returns the entry's ID.
@@ -258,7 +267,7 @@ const handlers = {
 
   "tabs.list": async (_, { session }) => (await visibleTabs(session, await chrome.tabs.query({}))).shown.map(tabInfo),
 
-  "tabs.get": async ({ tabId }) => tabInfo(await chrome.tabs.get(tabId)),
+  "tabs.get": async ({ tabId }, request) => reportTab(await chrome.tabs.get(tabId), request),
 
   // The active tab of the window the user used last, when the session may use it.
   "tabs.selected": async (_, { session }) => {
@@ -273,7 +282,7 @@ const handlers = {
     const opened = await chrome.tabs.get(tabId).catch(() => null);
     // The browser closes a new tab whose address turns out to be a file to download.
     if (!opened) throw new Error(`The tab opened for ${url} closed right away, as the browser does when an address is a file, which it downloads instead of showing. ${DOWNLOAD_HINT}`);
-    return tabInfo(opened);
+    return reportTab(opened, request);
   },
 
   // CDP navigation reports blocked or failed loads instead of silently keeping the old page. The
@@ -292,7 +301,7 @@ const handlers = {
       if (errorText) throw new Error(`Navigation to ${url} failed: ${errorText}`);
     }
     await waitForLoad(tabId);
-    return tabInfo(await chrome.tabs.get(tabId));
+    return reportTab(await chrome.tabs.get(tabId), request);
   },
 
   // Back and forward reach only history entries agents may open (see historyEntry).
@@ -317,7 +326,7 @@ const handlers = {
       await historyStepBegun(tabId, entryId);
     }
     await waitForLoad(tabId);
-    return tabInfo(await chrome.tabs.get(tabId));
+    return reportTab(await chrome.tabs.get(tabId), request);
   },
 
   "tabs.waitForLoad": ({ tabId, timeoutMs }) => loadEnd(tabId, timeoutMs),

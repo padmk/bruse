@@ -194,3 +194,16 @@ test("management opens no page agents may not use", async () => {
     await assert.rejects(client.call("browser.manage", { namespace: "tabs", method, args: [tabId] }), /does not let agents open or use chrome: pages/, method);
   }
 });
+
+test("a share stopped while the tab loads keeps the loaded page's title and address from the agent", async () => {
+  const { tabId } = await userTab(`${site.origin}/?unshared`);
+  await env.share(tabId);
+  const result = client.call("tabs.navigate", { tabId, url: `${site.origin}/slow` });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await env.share(tabId, false);
+  await assert.rejects(result, (/** @type {Error} */ error) => {
+    assert.match(error.message, /not one of this session's tabs/);
+    assert.doesNotMatch(error.message, /slow|unshared/);
+    return true;
+  });
+});
