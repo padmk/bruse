@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
@@ -160,7 +160,7 @@ test("an older client that presents the token in the URL is served", { timeout: 
   assert.equal((await upgrade(`/client?token=${"0".repeat(64)}`)).socket, undefined, "a wrong token in the URL is refused");
   const older = await rawPeer(`/client?token=${token}`);
   try {
-    older.send({ type: "hello", sessionId: "older" });
+    older.send({ type: "hello", sessionId: randomUUID() });
     older.send({ id: 1, method: "browser.info", params: {} });
     const reply = await older.next((message) => message.id === 1);
     assert.equal(reply.error, undefined);

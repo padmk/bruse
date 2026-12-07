@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync,
 import http from "node:http";
 import { COMPLETE_SECRET, EXTENSION_ORIGINS, EXTENSION_SECRET_PATH, HUB_VERSION_MISMATCH, PORT, PRODUCT_NAME, STATE_DIR, TOKEN_PATH, VERSION } from "./config.mjs";
 import { acceptUpgrade, rejectUpgrade } from "./websocket.mjs";
-import { PAIRING_FAILURES, ignore, isReadOnly, logFailure } from "../extension/shared.js";
+import { PAIRING_FAILURES, ignore, isReadOnly, isSessionId, logFailure } from "../extension/shared.js";
 
 const REQUEST_TIMEOUT_MS = 90_000;
 // The extension retries every 0.5 s; this also covers pairing and a slow worker start.
@@ -329,54 +329,7 @@ function becomeHub() {
       });
     }
 
-    // A client proves that it read the hub token, and the hub proves it back, with HMAC over fresh
-    // nonces (see connectClient); the token itself never crosses the connection. MCP servers of versions
-    // before that handshake present the token in the URL instead (`legacy`), which the upgrade handler
-    // has checked, so agent sessions started before an update keep working with the new hub. Only an
-    // authenticated client's requests are run.
-    function acceptClient(req, socket, { legacy }) {
-      const admitted = admit(req, socket);
-      if (!admitted) return;
-      const { peer } = admitted;
-      const nonce = randomBytes(32).toString("hex");
-      let authenticated = false;
-      let clientSession = null;
-      const authenticate = () => {
-        authenticated = true;
-        admitted.authenticated();
-        clients.set(peer, null);
-      };
-      if (legacy) authenticate();
-      else peer.send(JSON.stringify({ type: "challenge", protocol: CLIENT_PROTOCOL, nonce }));
-      peer.on("message", (text) => {
-        const message = parse(text);
-        if (!message) return authenticated || peer.close();
-        if (!authenticated) {
-          const clientNonce = message.nonce;
-          if (message.type === "auth" && typeof clientNonce === "string" && HEX_NONCE.test(clientNonce) && sameHex(message.mac, hmac(token, `client:${nonce}:${clientNonce}`))) {
-            authenticate();
-            peer.send(JSON.stringify({ type: "auth-ok", mac: hmac(token, `hub:${clientNonce}:${nonce}`) }));
-          } else {
-            peer.close();
-          }
-          return;
-        }
-        if (message.type === "hello") {
-          if (typeof message.sessionId !== "string") return;
-          clientSession = message.sessionId;
-          clients.set(peer, clientSession);
-          reportSessions();
-          return;
-        }
-        request(message.method, message.params, (reply) => peer.send(JSON.stringify({ ...reply, id: message.id })), clientSession, message.generation);
-      });
-      // A client ends its session with session.end before it closes (endSession); one that closes without it may reconnect, so its session only leaves the live report.
-      peer.on("close", () => {
-        if (!clients.delete(peer)) return;
-        reportSessions();
-      });
-    }
-
+    const clientHub = { admit, token, clients, request, reportSessions };
     const server = http.createServer((_, response) => response.writeHead(426, { [PROTOCOL_HEADER]: String(CLIENT_PROTOCOL) }).end());
     server.on("upgrade", (req, socket) => {
       socket.on("error", ignore("a socket that fails is closed, which ends its connection"));
@@ -391,8 +344,8 @@ function becomeHub() {
       if (url.pathname === "/extension" && EXTENSION_ORIGINS.has(req.headers.origin ?? "")) acceptExtension(req, socket);
       else if (url.pathname === "/client" && !req.headers.origin) {
         const legacyToken = url.searchParams.get("token");
-        if (legacyToken === null) acceptClient(req, socket, { legacy: false });
-        else if (sameHex(legacyToken, token)) acceptClient(req, socket, { legacy: true });
+        if (legacyToken === null) acceptClient(req, socket, { legacy: false, ...clientHub });
+        else if (sameHex(legacyToken, token)) acceptClient(req, socket, { legacy: true, ...clientHub });
         else rejectUpgrade(socket);
       } else rejectUpgrade(socket);
     });
@@ -408,6 +361,57 @@ function becomeHub() {
           ),
       });
     });
+  });
+}
+
+// A client proves that it read the hub token, and the hub proves it back, with HMAC over fresh
+// nonces (see connectClient); the token itself never crosses the connection. MCP servers of versions
+// before that handshake present the token in the URL instead (`legacy`), which the upgrade handler
+// has checked, so agent sessions started before an update keep working with the new hub. Only an
+// authenticated client's requests are run.
+// The rest of the options are the hub's: `admit` for the connection, its `token`, the `clients` map,
+// `request` to run a request and `reportSessions` to report the live sessions.
+function acceptClient(req, socket, { legacy, admit, token, clients, request, reportSessions }) {
+  const admitted = admit(req, socket);
+  if (!admitted) return;
+  const { peer } = admitted;
+  const nonce = randomBytes(32).toString("hex");
+  let authenticated = false;
+  let clientSession = null;
+  const authenticate = () => {
+    authenticated = true;
+    admitted.authenticated();
+    clients.set(peer, null);
+  };
+  if (legacy) authenticate();
+  else peer.send(JSON.stringify({ type: "challenge", protocol: CLIENT_PROTOCOL, nonce }));
+  peer.on("message", (text) => {
+    const message = parse(text);
+    if (!message) return authenticated || peer.close();
+    if (!authenticated) {
+      const clientNonce = message.nonce;
+      if (message.type === "auth" && typeof clientNonce === "string" && HEX_NONCE.test(clientNonce) && sameHex(message.mac, hmac(token, `client:${nonce}:${clientNonce}`))) {
+        authenticate();
+        peer.send(JSON.stringify({ type: "auth-ok", mac: hmac(token, `hub:${clientNonce}:${nonce}`) }));
+      } else {
+        peer.close();
+      }
+      return;
+    }
+    // A hello that names no session ID leaves the client acting for none, and the extension refuses it the tabs.
+    if (message.type === "hello") {
+      if (!isSessionId(message.sessionId)) return;
+      clientSession = message.sessionId;
+      clients.set(peer, clientSession);
+      reportSessions();
+      return;
+    }
+    request(message.method, message.params, (reply) => peer.send(JSON.stringify({ ...reply, id: message.id })), clientSession, message.generation);
+  });
+  // A client ends its session with session.end before it closes (endSession); one that closes without it may reconnect, so its session only leaves the live report.
+  peer.on("close", () => {
+    if (!clients.delete(peer)) return;
+    reportSessions();
   });
 }
 

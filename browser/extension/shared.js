@@ -236,6 +236,13 @@ export function isReadOnly(method, params) {
   return typeof cdpMethod === "string" && READ_ONLY_CDP.test(cdpMethod);
 }
 
+// An agent session's ID: the UUID its MCP server makes when it starts. Anything else names no session.
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** @param {unknown} value @returns {value is string} */
+export function isSessionId(value) {
+  return typeof value === "string" && SESSION_ID.test(value);
+}
+
 // WebExtensions methods available through the `management` capability; the service worker calls only these.
 export const MANAGEMENT_METHODS = {
   windows: ["getAll", "get", "getCurrent", "getLastFocused", "create", "update", "remove"],

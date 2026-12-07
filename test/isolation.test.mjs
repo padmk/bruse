@@ -340,6 +340,18 @@ test("a hub client that names no session is refused", async () => {
   }
 });
 
+test("a hub client that names a session by anything but its UUID acts for none", async () => {
+  await (await env.session()).js("await cua.getState();");
+  for (const sessionId of ["", "older", "../x", "00000000-0000-0000-0000-00000000000"]) {
+    const client = await hubClient(env.port, env.stateDir, { sessionId });
+    try {
+      await assert.rejects(client.call("tabs.create", { url: url("/page?malformed") }), /names no agent session/, JSON.stringify(sessionId));
+    } finally {
+      client.close();
+    }
+  }
+});
+
 test("a user tab moved into a new window while it opens does not become the session's", async (t) => {
   const user = await userTab(url("/page?moved-in-user"));
   t.after(() => env.inPopup(`chrome.tabs.remove(${user.id})`));

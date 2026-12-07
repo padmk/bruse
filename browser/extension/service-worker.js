@@ -12,7 +12,7 @@ import { checkPageUrl, checkRequest, checkTab } from "./guard.js";
 import { beginRequest, cancelSessionRequests } from "./requests.js";
 import { reconnectHub, sendToHub, startHubConnection } from "./hub-connection.js";
 import { isRecord } from "./record.js";
-import { LOAD_PAGE_HINT, PAIRING_HOST, MANAGEMENT_METHODS, actsOn, extensionBuild, ignore, isPressInput, logFailure, methodRules } from "./shared.js";
+import { LOAD_PAGE_HINT, PAIRING_HOST, MANAGEMENT_METHODS, actsOn, extensionBuild, ignore, isPressInput, isSessionId, logFailure, methodRules } from "./shared.js";
 
 /** @typedef {import("./shared.js").LoadEnd} LoadEnd */
 /** @typedef {import("./shared.js").Method} Method */
@@ -851,15 +851,16 @@ async function handle(gen, text) {
   // A hub that has not proved the pairing secret gets a new connection, which challenges it again.
   if (!hub.verified) reconnectHub(gen);
   if (message.type === "live-sessions") {
-    if (hub.verified && Array.isArray(message.sessionIds)) setLiveSessions(message.sessionIds.filter((sessionId) => typeof sessionId === "string"));
+    if (hub.verified && Array.isArray(message.sessionIds)) setLiveSessions(message.sessionIds.filter(isSessionId));
     return null;
   }
   if (id === undefined) return null; // keepalive
   if (!hub.verified) return JSON.stringify({ id, error: "The browser connection is being authenticated again; retry the call" });
-  // The hub sends a string or null (browser-link.mjs); a hub too old to send any sends no session.
+  // The hub sends a session ID or null (browser-link.mjs); a hub too old to send any sends no session,
+  // and anything but a session ID names none.
   // The request registers before its first await, with the REPL generation the hub says it comes from, so
   // a session.cancel that arrives after it reaches it (see requests.js).
-  const { request, end } = beginRequest(typeof message.session === "string" ? message.session : null, message.generation);
+  const { request, end } = beginRequest(isSessionId(message.session) ? message.session : null, message.generation);
   try {
     return await runRequest(id, method, message, request);
   } finally {

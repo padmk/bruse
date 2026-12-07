@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **A session is named only by its UUID.** The hub took any string as a client's session, so a client naming the empty string got a shared, guessable identity, and its new tabs were left without an owner. The hub and the extension now take only the UUID an MCP server makes; a client that names anything else acts for no session, as one without a hello does.
 - **A file a link opens in a new tab reaches the waiting agent more reliably.** In the default "agent tabs" mode the debugger could not attach to the new tab before its opening was judged as the agent's, and it did not try again, so a file the new tab turned into was attributed only when its referrer matched; a link with `referrerpolicy="no-referrer"` lost it about one time in four. The extension now attaches once the tab is the agent's.
 - **A cancelled download wait ends at once.** After a call timed out or `js_reset` ran, a `waitForEvent("download")` it had started kept waiting up to its timeout (120 s by default) and could take the tab's next file, which a later wait then missed. The cancel now ends it, also while its file is being looked up.
 - **A tab's title and address stay hidden when access ends while its page loads.** `tab.goto()`, `tab.back()`, `tab.forward()`, `cua.createBrowserTab()` and the tab lookup reported the loaded page even when the user stopped sharing the tab or paused agents meanwhile, or the call was cancelled; the check now comes after the page is read.

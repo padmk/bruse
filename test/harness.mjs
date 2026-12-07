@@ -319,6 +319,7 @@ export function lastJson(text) {
 // `stateDir`), for sending requests to the extension directly: `call(method, params)` resolves with the
 // result or rejects with the error.
 // A peer MCP server connected to the hub; it names its session with a hello unless `hello` is false.
+/** @param {number} port @param {string} stateDir @param {{ sessionId?: string, hello?: boolean }} [options] */
 export async function hubClient(port, stateDir, { sessionId = randomUUID(), hello = true } = {}) {
   const token = readFileSync(join(stateDir, "hub-token"), "utf8").trim();
   const hmac = (message) => createHmac("sha256", token).update(message).digest("hex");
