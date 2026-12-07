@@ -289,14 +289,15 @@ The `js` tool repeats these rules in its documentation, which the first call ret
   other at the input level and would interrupt every step, so the agent is instructed to confirm such
   steps with you instead.
 - **Pages, not the browser.** The extension lets agents open and drive web pages (and data and file
-  pages, `about:blank` and `about:srcdoc`), not the browser's internal pages or the extension's own
+  pages, blob pages of those, `about:blank` and `about:srcdoc`), not the browser's internal pages or the extension's own
   pages, where the pause switch and the access settings are; other `about:` addresses, which the browser
-  turns into its internal pages, are refused. The extension's storage is open only to its own pages
+  turns into its internal pages, blob addresses made by an extension's or internal page, and going back or forward to such a page in a
+  shared tab's history are refused. The extension's storage is open only to its own pages
   and service worker, not to scripts it runs in web pages. Raw DevTools commands are limited to the
   domains that act on the page in the tab (`Accessibility`, `Animation`, `CSS`, `DOM`, `DOMSnapshot`,
   `Emulation`, `Input`, `Log`, `Network`, `Overlay`, `Page`, `Performance`, `Runtime`). In `Network`
   and `Page` only listed commands pass, without the cookie and cache commands, scripts registered for the
-  next page, the download folder and bringing the window to the front, so a command a later browser
+  next page (also through `Page.reload`), the download folder and bringing the window to the front, so a command a later browser
   version adds is refused until it is listed. Raw commands run JavaScript only in the
   page's own contexts, never in the isolated worlds where extensions' content scripts run. On browsers with zero-isolate
   handles, raw Runtime object commands without a unique context selector (including `getProperties`,

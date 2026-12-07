@@ -8,7 +8,7 @@ import { waitForDownload } from "./downloads.js";
 import { PAUSED_ERROR, isPaused } from "./pause.js";
 import { agentTabs, createAgentTab, createAgentTabs, endSession, markTab, noteAgentInput, onTabOpened, openingSession, setLiveSessions } from "./sessions.js";
 import { tabsOpenedByWindowCreate } from "./created-tabs.js";
-import { checkRequest } from "./guard.js";
+import { checkPageUrl, checkRequest, checkTab } from "./guard.js";
 import { beginRequest, cancelSessionRequests } from "./requests.js";
 import { reconnectHub, sendToHub, startHubConnection } from "./hub-connection.js";
 import { isRecord } from "./record.js";
@@ -124,6 +124,51 @@ function loadEnd(tabId, timeoutMs = LOAD_TIMEOUT_MS) {
 /** @param {number} tabId @param {AgentRequest} request */
 function attachBeforeLeaving(tabId, request) {
   return cdp(tabId, "Page.enable", {}, undefined, undefined, request).catch(ignore("a tab the debugger cannot attach to navigates as it is"));
+}
+
+// A tab's history can hold pages agents may not open, such as the browser's internal pages the user
+// visited before sharing the tab: an entry is gone to only when its address is one agents may open.
+// Returns the entry's ID.
+/**
+ * @param {number} tabId
+ * @param {unknown} entryId
+ * @param {string | null | undefined} sessionId
+ * @param {import("./requests.js").AgentRequest} request
+ * @returns {Promise<number>}
+ */
+async function historyEntry(tabId, entryId, sessionId, request) {
+  const { entries } = await cdp(tabId, "Page.getNavigationHistory", {}, sessionId, undefined, request);
+  const entry = entries.find((candidate) => candidate.id === entryId);
+  if (!entry) throw new Error(`The tab's history has no entry ${JSON.stringify(entryId)}`);
+  checkPageUrl(entry.url);
+  return entry.id;
+}
+
+// The browser answers Page.navigateToHistoryEntry before the step begins, when the tab may still report
+// its old page as loaded; the step has begun once the entry is the current one. A step the browser does
+// not take fails at its deadline. The readings go to the debugger directly, without the recovery and
+// gates of cdp(): they only read, so one that answers after the deadline changes nothing.
+const HISTORY_STEP_MS = 5_000;
+/** @param {number} tabId @param {number} entryId */
+async function historyStepBegun(tabId, entryId) {
+  const deadline = Date.now() + HISTORY_STEP_MS;
+  while (Date.now() < deadline) {
+    // The debugger may be moving to the page's new process; the next reading is taken then.
+    const reading = chrome.debugger.sendCommand({ tabId }, "Page.getNavigationHistory").then(currentEntryId, () => undefined);
+    const current = await Promise.race([reading, new Promise((resolve) => setTimeout(resolve, Math.max(deadline - Date.now(), 0), undefined))]);
+    if (current === entryId) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`The tab did not move to its history entry ${entryId} within ${HISTORY_STEP_MS / 1000} s`);
+}
+
+// The ID of the current entry in a Page.getNavigationHistory result, or undefined.
+/** @param {unknown} history */
+function currentEntryId(history) {
+  if (!isRecord(history) || typeof history.currentIndex !== "number" || !Array.isArray(history.entries)) return undefined;
+  /** @type {unknown} */
+  const entry = history.entries[history.currentIndex];
+  return isRecord(entry) && typeof entry.id === "number" ? entry.id : undefined;
 }
 
 const DOWNLOAD_HINT = 'The file is in the browser\'s downloads folder. To learn the path of such a download, call tab.playwright.waitForEvent("download") in a tab with a page before the tab.goto(url) that starts it (the goto fails with this message), then read the download\'s path().';
@@ -250,12 +295,27 @@ const handlers = {
     return tabInfo(await chrome.tabs.get(tabId));
   },
 
+  // Back and forward reach only history entries agents may open (see historyEntry).
   "tabs.history": async ({ tabId, direction }, request) => {
+    if (direction !== "back" && direction !== "forward" && direction !== "reload") throw new Error(`tabs.history takes the direction back, forward or reload, not ${JSON.stringify(direction)}`);
     await attachBeforeLeaving(tabId, request);
-    await requireAgentEffect(request, { reach: [tabId] });
-    if (direction === "back") await chrome.tabs.goBack(tabId);
-    else if (direction === "forward") await chrome.tabs.goForward(tabId);
-    else await chrome.tabs.reload(tabId);
+    if (direction === "reload") {
+      const gate = () => requireAgentEffect(request, { reach: [tabId] });
+      await checkTabWithAccess(tabId, gate);
+      await gate();
+      await chrome.tabs.reload(tabId);
+    } else {
+      const { entries, currentIndex } = await cdp(tabId, "Page.getNavigationHistory", {}, undefined, undefined, request);
+      const ahead = direction === "back" ? entries.slice(0, currentIndex).reverse() : entries.slice(currentIndex + 1);
+      if (!ahead.length) throw new Error(`The tab has no page to go ${direction} to in its history`);
+      // The step goes to the adjacent entry by its ID, which must be one agents may open, so the user moving
+      // the tab meanwhile cannot make it reach another. The browser's own step may pass over entries a
+      // page added without the user's action; which entries those are is not reported, so this one stops
+      // at each.
+      const entryId = await historyEntry(tabId, ahead[0].id, undefined, request);
+      await cdp(tabId, "Page.navigateToHistoryEntry", { entryId }, undefined, undefined, request);
+      await historyStepBegun(tabId, entryId);
+    }
     await waitForLoad(tabId);
     return tabInfo(await chrome.tabs.get(tabId));
   },
@@ -279,6 +339,7 @@ const handlers = {
     const ends = TAB_ENDING_CDP.has(method);
     if (ends) await requireOwnTab(request, tabId);
     if (isPressInput(method, params)) noteAgentInput(tabId, request.session);
+    if (method === "Page.navigateToHistoryEntry") await historyEntry(tabId, params?.entryId, sessionId, request);
     if (method === "Page.navigate" && !sessionId) {
       const withinBlankPage = await navigateWithinBlankPage(tabId, params, request);
       if (withinBlankPage) return withinBlankPage;
@@ -390,7 +451,8 @@ function checkManagementArguments(namespace, method, args) {
 }
 
 // Arguments that keep management in the background and predictable: a new window opens unfocused
-// unless the caller says otherwise (a maximized or fullscreen window cannot open unfocused), and a new
+// unless the caller says otherwise (a maximized or fullscreen window cannot open unfocused) and on
+// about:blank unless it gets an address or a tab, and a new
 // group opens in the window of its first tab instead of the browser's current window.
 // checkManagementArguments has checked that windows.create takes an object or nothing and that
 // tabs.group takes an object (whose tabIds tabIdsOf reads).
@@ -398,7 +460,13 @@ function checkManagementArguments(namespace, method, args) {
 async function withDefaults(namespace, method, args) {
   const [first, ...rest] = args;
   const options = isRecord(first) ? first : undefined;
-  if (namespace === "windows" && method === "create" && options?.state !== "maximized" && options?.state !== "fullscreen") return [{ focused: false, ...options }, ...rest];
+  if (namespace === "windows" && method === "create") {
+    const focus = options?.state !== "maximized" && options?.state !== "fullscreen" ? { focused: false } : {};
+    // Without an address the window's tab would show the browser's New Tab page, which agents may not use.
+    const noAddress = options?.url === undefined || (Array.isArray(options.url) && !options.url.length);
+    const page = noAddress && options?.tabId === undefined ? { url: "about:blank" } : {};
+    return [{ ...focus, ...options, ...page }, ...rest];
+  }
   // Spread as the browser would read them: no createProperties (undefined or null) adds nothing.
   const createProperties = options?.createProperties ?? {};
   if (namespace === "tabs" && method === "group" && options && options.groupId === undefined && isRecord(createProperties) && createProperties.windowId === undefined) {
@@ -502,11 +570,27 @@ const CLOSING_METHODS = {
   },
 };
 
+// Checks the page of a tab a call is about to reload or copy, right before the call's last gate, which
+// is then the only wait before the effect. A refusal names the page's kind, so it is given only while
+// the session still reaches the tab: access the user withdrew while the tab was read is reported instead.
+/** @param {number} tabId @param {() => Promise<void>} gate */
+async function checkTabWithAccess(tabId, gate) {
+  try {
+    await checkTab(tabId);
+  } catch (error) {
+    await gate();
+    throw error;
+  }
+}
+
 // Management calls that make a tab leave its page.
 /** @type {Partial<Record<string, OwnManagementCall>>} */
 const LEAVING_METHODS = {
+  // Reloading loads the tab's page again, so it must be a page agents may use (checked after access).
   "tabs.reload": async (request, args, gate) => {
-    await attachBeforeLeaving(tabIdsOf("reload", args)[0], request);
+    const [tabId] = tabIdsOf("reload", args);
+    await attachBeforeLeaving(tabId, request);
+    await checkTabWithAccess(tabId, gate);
     await gate();
     return managementCall("tabs", "reload")(...args);
   },
@@ -519,12 +603,15 @@ const OPENING_METHODS = {
   // The duplicate is the session's; the original keeps its owner or share. The browser activates a
   // duplicate, so the tab that was active in its window becomes active again, unless the user has
   // switched tabs since.
-  // The duplicate copies the original's page, so the session must still reach it as the copy is made.
+  // The duplicate copies the original's page, so the session must still reach it as the copy is made,
+  // and the page must be one agents may use (checked after access).
   "tabs.duplicate": async ({ session }, args, gate) => {
     const [tabId] = tabIdsOf("duplicate", args);
+    await checkTabWithAccess(tabId, gate);
     const { windowId } = await chrome.tabs.get(tabId);
     const [active] = await chrome.tabs.query({ windowId, active: true });
     const [duplicate] = await createAgentTabs(session, async () => {
+      await checkTabWithAccess(tabId, gate);
       await gate();
       const tab = await chrome.tabs.duplicate(tabId);
       if (!tab) throw new Error(`The browser did not duplicate tab ${tabId}`);

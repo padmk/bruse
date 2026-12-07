@@ -40,7 +40,7 @@ interface Tab {
   typeText(elementIndex: number | null, text: string): Promise<void>;   // null types into the focused element
   pressKey(elementIndex: number | null, key: string, options?: { durationMs?: number }): Promise<void>; // xdotool syntax: "Return", "Tab", "ctrl+a", "super+c", "shift+Tab", "Down", "KP_0"
   paste(elementIndex: number | null, text: string, options?: { format?: "text" | "md" | "html" }): Promise<void>;
-  goto(url: string): Promise<void>; back(): Promise<void>; forward(): Promise<void>; reload(): Promise<void>; close(): Promise<void>;
+  goto(url: string): Promise<void>; back(): Promise<void>; forward(): Promise<void>; reload(): Promise<void>; close(): Promise<void>; // back and forward go one history entry, also one the browser's Back button would skip
   url(): Promise<string | undefined>; title(): Promise<string | undefined>;
   screenshot(options?: { fullPage?: boolean; clip?: { x: number; y: number; width: number; height: number } }): Promise<Uint8Array>; // not displayed
   getJsDialog(): Promise<undefined | { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; accept(text?: string): Promise<void>; dismiss(): Promise<void> }>;
