@@ -9,10 +9,17 @@ const GRACE_MS = 2_000;
 let env;
 let site;
 let session;
+let accepted = 0;
 
 before(async () => {
   env = await startEnvironment({ absentSessionGraceMs: GRACE_MS });
-  site = await startSite({ "/": "<title>Page</title><button>Press</button>" });
+  site = await startSite({
+    "/": "<title>Page</title><button>Press</button>",
+    "/accepted": (_req, res) => {
+      accepted++;
+      res.writeHead(204).end();
+    },
+  });
   session = await env.session();
   // The session makes a call so that it runs the hub.
   await session.js("await cua.getState();");
@@ -145,6 +152,31 @@ test("a tab that the agent is closing when the user pauses stays open", async (t
   await sleep(500);
   assert.equal(await present(url), true, "the tab stays open while paused");
   assert.equal(await agentTabAttached(url), false, "no debugger stays attached while paused");
+});
+
+test("a tab that the agent is closing when the user pauses gets no answer to a dialog", async (t) => {
+  const client = await hubClient(env.port, env.stateDir);
+  t.after(() => client.close());
+  const url = `${site.origin}/?dialog-during-pause`;
+  const tab = await client.call("tabs.create", { url });
+  // Holds the removal, after the close passed its last check.
+  const hold = await env.holdCall("chrome.tabs.remove", `args[0] === ${tab.id}`);
+  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
+  const closing = client.call("tabs.close", { tabId: tab.id }).catch(ignore("the test looks at the dialog, not at how the close ends"));
+  await hold.held();
+  await setPaused(true);
+  t.after(() => setPaused(false));
+  // The page asks for a confirmation while its tab is being closed; accepting it would act on the page.
+  const { cdp } = env.browser;
+  const { targetInfos } = await cdp.send("Target.getTargets");
+  const target = targetInfos.find((info) => info.url === url);
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+  await cdp.send("Runtime.evaluate", { expression: `setTimeout(() => confirm("Delete?") && fetch("/accepted"), 0)` }, sessionId);
+  await sleep(1_000);
+  assert.equal(accepted, 0, "the dialog was accepted while agents were paused");
+  await cdp.send("Target.detachFromTarget", { sessionId });
+  await hold.release();
+  await closing;
 });
 
 test("a session ended for its absence while paused that is reported live as the user resumes keeps its tabs", async (t) => {

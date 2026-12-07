@@ -91,8 +91,14 @@ chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
   if (reason === "canceled_by_user") setPaused(true).catch(logFailure("Pausing agents after the user canceled debugging"));
 });
 
+// Tabs being closed (see closeTab), each with whether a pause came since its close began.
+/** @type {Set<{ paused: boolean }>} */
+const closes = new Set();
+
 onPausedChange((paused) => {
-  if (paused) for (const tabId of [...sessions.keys()]) detach(tabId).catch(ignore("detach catches its own failures"));
+  if (!paused) return;
+  for (const tabId of [...sessions.keys()]) detach(tabId).catch(ignore("detach catches its own failures"));
+  for (const close of closes) close.paused = true;
 });
 
 // Child frames in other processes (cross-origin iframes) are separate targets with their own session.
@@ -398,23 +404,37 @@ const CLOSE_ENABLE_WAIT_MS = 1_000;
 // so it does not ask the access gate; it sends the page nothing but those answers.
 // Every close, by an agent or by session cleanup, passes here. While agents are paused no tab closes,
 // and `check` (which throws to refuse, for an agent's close whether the session may still close the tab)
-// must hold too: both are asked before the debugger attaches and again right before the tab is removed,
-// since preparing the close takes a while. A refused close leaves the tab open and rejects.
+// must hold too: both are asked before the debugger attaches, before each answer to a dialog and again
+// right before the tab is removed, since preparing the close takes a while. A refused close leaves the tab open and rejects.
 /** @param {number} tabId @param {{ check?: () => Promise<void> }} [options] */
 export async function closeTab(tabId, { check } = {}) {
-  const allowed = () => Promise.all([isPaused().then((paused) => {
-    if (paused) throw new Error(PAUSED_ERROR);
-  }), check?.()]);
-  await allowed();
+  // A pause that comes while a check reads storage, which the reading may predate, refuses the close too.
+  const close = { paused: false };
+  const allowed = async () => {
+    await Promise.all([isPaused().then((paused) => {
+      if (paused) throw new Error(PAUSED_ERROR);
+    }), check?.()]);
+    if (close.paused) throw new Error(PAUSED_ERROR);
+  };
+  closes.add(close);
+  try {
+    await allowed();
+  } catch (error) {
+    closes.delete(close);
+    throw error;
+  }
   const target = { tabId };
   /** @param {string} [sessionId] */
   const accept = (sessionId) => chrome.debugger.sendCommand(sessionId ? { tabId, sessionId } : target, "Page.handleJavaScriptDialog", { accept: true }).catch(ignore("no dialog is open, or the tab is gone"));
   const wasOpen = Boolean(sessions.get(tabId)?.dialog);
   // The tab's commands end here; its dialogs are this function's to answer, not an agent's.
   sessions.delete(tabId);
+  // Each answer changes the page, so each is given only while the close is still allowed; a close that is
+  // no longer allowed fails at its next check or its deadline, with the dialog left open.
   /** @param {chrome.debugger.DebuggerSession} source @param {string} method */
   const answer = (source, method) => {
-    if (source.tabId === tabId && method === "Page.javascriptDialogOpening") accept(source.sessionId).catch(ignore("accept catches its own failures"));
+    if (source.tabId !== tabId || method !== "Page.javascriptDialogOpening") return;
+    allowed().then(() => accept(source.sessionId), ignore("a close no longer allowed answers no dialog"));
   };
   /** @type {((id: number) => void) | undefined} */
   let onRemoved;
@@ -445,11 +465,14 @@ export async function closeTab(tabId, { check } = {}) {
   } catch (error) {
     // The tab is still there, with no session that would detach the debugger later.
     await chrome.debugger.detach(target).catch(ignore("the debugger is detached already, or the tab is gone"));
-    throw error;
+    // A dialog left unanswered for a pause ends the close at its deadline: the pause is the cause, also
+    // when the user has resumed since, so that a session's end waits for the resume (see closeTabs).
+    throw close.paused ? new Error(PAUSED_ERROR) : error;
   } finally {
     clearTimeout(timer);
     if (onRemoved) chrome.tabs.onRemoved.removeListener(onRemoved);
     chrome.debugger.onEvent.removeListener(answer);
+    closes.delete(close);
   }
 }
 

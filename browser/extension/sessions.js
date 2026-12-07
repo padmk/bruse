@@ -8,7 +8,7 @@
 import { loadAgentState as load, saveAgentState as save } from "./agent-state.js";
 import { anyoneMayAccess } from "./access.js";
 import { closeTab, detach, onCdpEvent, sinceAgentInput } from "./cdp.js";
-import { isPaused, onPausedChange } from "./pause.js";
+import { PAUSED_ERROR, isPaused, onPausedChange } from "./pause.js";
 import { AGENT_INPUT_WINDOW_MS, ignore, logFailure } from "./shared.js";
 
 /** @typedef {import("./agent-state.js").AgentState} AgentState */
@@ -361,13 +361,13 @@ async function closeTabsOfEndedSession(state, sessionId, tabIds) {
   // Recorded as closing until the close is done, as in endSessionNow.
   for (const tabId of tabIds) state.closing[tabId] = { sessionId, mark: null };
   await save(state);
-  const { open, error } = await closeTabs(tabIds);
+  const { open, error, refusedForPause } = await closeTabs(tabIds);
   for (const tabId of tabIds) delete state.closing[tabId];
   if (!open.length) {
     await save(state);
     return { open, paused: false, error: null };
   }
-  const paused = await isPaused();
+  const paused = refusedForPause || (await isPaused());
   for (const tabId of open) state.tabs[tabId] = { sessionId, mark: null };
   // A session forgotten as ended meanwhile (reported live again) is noted as an explicit end.
   if (paused) notePausedEnd(state, sessionId, endedSessions.get(sessionId) ?? "explicit");
@@ -377,12 +377,14 @@ async function closeTabsOfEndedSession(state, sessionId, tabIds) {
 
 // Closes the tabs, each on its own with closeTab and asking `check` right before it goes (see closeTab),
 // so that a tab that is already gone or does not close leaves the others to close. Resolves with what was
-// observed: { closed, open, error }, the tabs that closed, those still open afterwards, and the error of
-// the first of those. A tab that was gone already is in neither list.
+// observed: { closed, open, error, refusedForPause }, the tabs that closed, those still open afterwards,
+// the error of the first of those, and whether a pause kept one open. A pause the user ended before the
+// close reported it still counts: the end then waits for the resume, whose turn comes after this one.
+// A tab that was gone already is in neither list.
 /**
  * @param {number[]} tabIds
  * @param {() => Promise<void>} [check]
- * @returns {Promise<{ closed: number[], open: number[], error: unknown }>}
+ * @returns {Promise<{ closed: number[], open: number[], error: unknown, refusedForPause: boolean }>}
  */
 async function closeTabs(tabIds, check) {
   const errors = await Promise.all(tabIds.map((tabId) => closeTab(tabId, { check }).then(() => null, (/** @type {unknown} */ error) => error)));
@@ -392,14 +394,17 @@ async function closeTabs(tabIds, check) {
   const open = [];
   /** @type {unknown} */
   let error = null;
+  let refusedForPause = false;
   for (const [index, tabId] of tabIds.entries()) {
-    if (!errors[index]) closed.push(tabId);
+    const tabError = errors[index];
+    if (!tabError) closed.push(tabId);
     else if (await chrome.tabs.get(tabId).then(() => true, () => false)) {
       open.push(tabId);
-      error ??= errors[index];
+      error ??= tabError;
+      if (tabError instanceof Error && tabError.message === PAUSED_ERROR) refusedForPause = true;
     }
   }
-  return { closed, open, error };
+  return { closed, open, error, refusedForPause };
 }
 
 /**
@@ -568,11 +573,11 @@ async function endSessionNow(sessionId, cause, superseded = () => false) {
     return keepUntilResume(state, sessionId, cause);
   }
   if (superseded()) return undo([]);
-  const { closed, open, error } = await closeTabs(toClose, async () => {
+  const { closed, open, error, refusedForPause } = await closeTabs(toClose, async () => {
     if (superseded()) throw new Error("The session was reported live again");
   });
   if (superseded()) return undo(closed);
-  if (open.length && (await isPaused())) {
+  if (open.length && (refusedForPause || (await isPaused()))) {
     restore(closed);
     await keepUntilResume(state, sessionId, cause);
     return { closed: closed.length };
