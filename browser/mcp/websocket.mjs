@@ -1,5 +1,6 @@
 // Minimal RFC 6455 WebSocket server side: handshake and text, ping, pong and close frames. Enough for
-// the extension and peer MCP servers, which exchange small JSON messages.
+// the extension and peer MCP servers, which exchange small JSON messages. A peer that sends anything else
+// (binary or reserved frames, extension bits, a new message inside an unfinished one) is closed.
 
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -15,6 +16,9 @@ const AUTHENTICATED_MESSAGE_BYTES = 64 * 1024 * 1024;
 const UNAUTHENTICATED_OUTPUT_BYTES = 64 * 1024;
 // Control frames carry at most this much and are never fragmented (RFC 6455 section 5.5).
 const CONTROL_FRAME_BYTES = 125;
+// A message may come in at most this many frames: each is kept until the message ends, also an empty one,
+// which adds nothing to the message's size. Browsers and Node.js send a message in one frame.
+const MAX_MESSAGE_FRAMES = 1024;
 // A closed connection whose peer does not end it is cut off after this time.
 const CLOSE_GRACE_MS = 1_000;
 
@@ -36,6 +40,9 @@ export function rejectUpgrade(socket, status = "403 Forbidden") {
   socket.on("error", ignore("the socket is being closed anyway"));
   socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
 }
+
+// Continuation, text, close, ping and pong.
+const KNOWN_OPCODES = new Set([0x0, 0x1, 0x8, 0x9, 0xa]);
 
 class WebSocketPeer extends EventEmitter {
   constructor(socket) {
@@ -77,6 +84,9 @@ class WebSocketPeer extends EventEmitter {
   finish() {
     if (this.closed) return;
     this.closed = true;
+    this.fragments = [];
+    this.buffer = Buffer.alloc(0);
+    this.chunks = [];
     this.emit("close");
   }
 
@@ -116,6 +126,8 @@ class WebSocketPeer extends EventEmitter {
     while (!this.closed && this.buffer.length >= 2) {
       const fin = (this.buffer[0] & 0x80) !== 0;
       const opcode = this.buffer[0] & 0x0f;
+      // No extension was negotiated, so the reserved bits stay clear.
+      if (this.buffer[0] & 0x70 || !KNOWN_OPCODES.has(opcode)) return this.close();
       const masked = (this.buffer[1] & 0x80) !== 0;
       let length = this.buffer[1] & 0x7f;
       let offset = 2;
@@ -145,10 +157,12 @@ class WebSocketPeer extends EventEmitter {
       if (opcode === 0x8) return this.close();
       if (opcode === 0x9) this.writeFrame(0xa, payload);
       else if (opcode === 0x1 || opcode === 0x0) {
-        // A continuation needs a started message, and the whole message counts against the limit.
+        // A continuation needs a started message, a new message an ended one, and the whole message
+        // counts against the limits.
         if (opcode === 0x0 && !this.fragments.length) return this.close();
+        if (opcode === 0x1 && this.fragments.length) return this.close();
+        if (this.fragments.length >= MAX_MESSAGE_FRAMES) return this.close();
         this.fragmentBytes = (opcode === 0x1 ? 0 : this.fragmentBytes) + payload.length;
-        if (opcode === 0x1) this.fragments = [];
         if (this.fragmentBytes > this.maxMessageBytes) return this.close();
         this.fragments.push(payload);
         if (fin) {

@@ -109,3 +109,25 @@ test("the hub closes a connection that sends a ping over 125 bytes, without a po
     peer.socket.destroy();
   }
 });
+
+// A masked client frame with `opcode` and `payload`, final unless `fin` is false.
+function frame(opcode, payload, fin = true) {
+  const mask = randomBytes(4);
+  const out = Buffer.alloc(6 + payload.length);
+  out[0] = (fin ? 0x80 : 0) | opcode;
+  out[1] = 0x80 | payload.length;
+  mask.copy(out, 2);
+  for (let i = 0; i < payload.length; i++) out[6 + i] = payload[i] ^ mask[i % 4];
+  return out;
+}
+
+test("the hub closes a connection that sends a message in too many fragments", async () => {
+  const peer = await connect();
+  try {
+    // Empty continuations add no bytes, but each is kept until the message ends.
+    peer.socket.write(Buffer.concat([frame(0x1, Buffer.from("{"), false), ...Array.from({ length: 5000 }, () => frame(0x0, Buffer.alloc(0), false))]));
+    await until(() => peer.closed, { timeoutMs: 3_000, message: "the hub to close the connection" });
+  } finally {
+    peer.socket.destroy();
+  }
+});
