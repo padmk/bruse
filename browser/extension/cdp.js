@@ -672,6 +672,22 @@ const interceptTimers = new Map();
 /** @type {Map<number, number>} tab id -> when the agent last pressed a button or key in it */
 const agentInputAt = new Map();
 
+/** @type {Set<(tabId: number, sessionId: string | null) => void>} */
+const pressListeners = new Set();
+
+// Calls `listener(tabId, sessionId)` for each mouse button or key press the debugger sends for an agent.
+/** @param {(tabId: number, sessionId: string | null) => void} listener */
+export function onAgentPress(listener) {
+  pressListeners.add(listener);
+}
+
+/** @param {number} tabId @param {Caller} caller */
+function notePress(tabId, caller) {
+  agentInputAt.set(tabId, Date.now());
+  const sessionId = "session" in caller ? caller.session : null;
+  for (const listener of pressListeners) listener(tabId, sessionId);
+}
+
 // Milliseconds since the agent last pressed a mouse button or key in the tab (Infinity if never).
 /** @param {number} tabId */
 export function sinceAgentInput(tabId) {
@@ -717,20 +733,24 @@ export async function cdp(tabId, method, commandParams, sessionId, timeoutMs, ca
   if (sessionId && frameSessions.tabOf(sessionId) !== tabId) {
     throw new Error("This frame does not belong to the tab; call getAXState() again");
   }
-  if (isPressInput(method, params)) agentInputAt.set(tabId, Date.now());
   // File chooser interception that nobody switches off (the agent's code was stopped) would leave the
-  // tab's file inputs dead; it ends on its own after a while.
-  if (method === "Page.setInterceptFileChooserDialog" && !sessionId) {
+  // tab's file inputs dead; it ends on its own after a while. The timer starts before interception may
+  // and ends only once it did, so a refused or failed command leaves it running.
+  const fileChooser = method === "Page.setInterceptFileChooserDialog" && !sessionId;
+  // The timer a switch-off ends: the one running as it is sent, not one a later switch-on started.
+  const runningTimer = interceptTimers.get(tabId);
+  if (fileChooser && params?.enabled) {
     clearTimeout(interceptTimers.get(tabId));
-    interceptTimers.delete(tabId);
-    if (params?.enabled) {
-      interceptTimers.set(tabId, setTimeout(() => {
-        interceptTimers.delete(tabId);
-        rawSend(tabId, method, { enabled: false }).catch(ignore("a tab that cannot take the command is gone or has no page that intercepts"));
-      }, FILE_CHOOSER_INTERCEPT_MS));
-    }
+    interceptTimers.set(tabId, setTimeout(() => {
+      interceptTimers.delete(tabId);
+      rawSend(tabId, method, { enabled: false }).catch(ignore("a tab that cannot take the command is gone or has no page that intercepts"));
+    }, FILE_CHOOSER_INTERCEPT_MS));
   }
   const result = await withDebuggerAccess(tabId, async (session) => sendChecked(tabId, session, method, params, await currentFrameSession(tabId, session, sessionId), timeoutMs, caller), caller);
+  if (fileChooser && !params?.enabled && interceptTimers.get(tabId) === runningTimer) {
+    clearTimeout(runningTimer);
+    interceptTimers.delete(tabId);
+  }
   // The browser replies to a command with the result the protocol defines for its name.
   return /** @type {CdpResult<M>} */ (result);
 }
@@ -912,6 +932,9 @@ async function sendChecked(tabId, session, method, params, sessionId, timeoutMs,
     }
     params = { ...rest, backendNodeId: node.value.backendNodeId };
   }
+  // A press counts as the agent's once it goes out: not when it was refused, nor when it is skipped
+  // behind a dialog.
+  if (isPressInput(method, params) && !session.dialog) notePress(tabId, caller);
   return executeWithDialog(tabId, session, method, params, sessionId, timeoutMs);
 }
 

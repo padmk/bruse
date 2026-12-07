@@ -99,6 +99,39 @@ test("input-created link and popup tabs are reported and closed", async () => {
   for (const path of ["/", "/link", "/popup"]) await waitPage(url(path), false);
 });
 
+// A press the extension skipped, because a dialog was open, does not make the next opening the agent's.
+test("a tab the user opens right after an agent press that never went out is not the agent's", async () => {
+  // A session's first call starts the hub, which the client joins.
+  const s = await env.session();
+  await s.js("await cua.getState();");
+  const client = await hubClient(env.port, env.stateDir);
+  const { cdp } = env.browser;
+  let sessionId;
+  try {
+    const { id: tabId } = await client.call("tabs.create", { url: url("/?skipped-press") });
+    const evaluate = async (expression) => (await client.call("cdp", { tabId, method: "Runtime.evaluate", params: { expression, returnByValue: true } })).result.value;
+    const { x, y } = await evaluate("(() => { const r = document.querySelector('a').getBoundingClientRect(); return { x: r.x + 5, y: r.y + 5 }; })()");
+    const { targetInfos } = await cdp.send("Target.getTargets");
+    const target = targetInfos.find((info) => info.url === url("/?skipped-press"));
+    ({ sessionId } = await cdp.send("Target.attachToTarget", { targetId: target.targetId, flatten: true }));
+    await cdp.send("Page.enable", {}, sessionId);
+    await cdp.send("Runtime.evaluate", { expression: "setTimeout(() => alert('wait'), 0)" }, sessionId);
+    await until(async () => (await client.call("page.state", { tabId })).dialog, { message: "the extension to see the dialog" });
+    await client.call("cdp", { tabId, method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x, y, button: "left", clickCount: 1 } });
+    // The user closes the dialog and clicks the link.
+    await cdp.send("Page.handleJavaScriptDialog", { accept: true }, sessionId);
+    for (const type of ["mousePressed", "mouseReleased"]) await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }, sessionId);
+    await waitPage(url("/link"), true);
+    const opened = await until(() => env.inPopup(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === ${JSON.stringify(url("/link"))})?.id ?? null)`), { message: "the user's new tab" });
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    assert.ok(!Object.keys(await client.call("tabs.agent")).includes(String(opened)), "the user's tab became the agent's");
+  } finally {
+    if (sessionId) await cdp.send("Target.detachFromTarget", { sessionId }).catch(ignore("cleanup"));
+    client.close();
+    await s.close();
+  }
+});
+
 test("a tab a page just opened is listed and found by the address it is opening", async () => {
   const s = await env.session();
   try {

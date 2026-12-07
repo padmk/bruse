@@ -7,7 +7,7 @@
 
 import { loadAgentState as load, saveAgentState as save } from "./agent-state.js";
 import { anyoneMayAccess } from "./access.js";
-import { closeTab, detach, onCdpEvent, sinceAgentInput } from "./cdp.js";
+import { closeTab, detach, onAgentPress, onCdpEvent, sinceAgentInput } from "./cdp.js";
 import { PAUSED_ERROR, isPaused, onPausedChange } from "./pause.js";
 import { AGENT_INPUT_WINDOW_MS, ignore, logFailure } from "./shared.js";
 
@@ -136,12 +136,13 @@ const inputSessions = new Map(); // tab id -> Map session id -> time of its late
  * @param {number} tabId
  * @param {string | null} sessionId
  */
-export function noteAgentInput(tabId, sessionId) {
+function noteAgentInput(tabId, sessionId) {
   if (!sessionId) return;
   let presses = inputSessions.get(tabId);
   if (!presses) inputSessions.set(tabId, (presses = new Map()));
   presses.set(sessionId, Date.now());
 }
+onAgentPress(noteAgentInput);
 
 // The one session that pressed input in the tab within the input window, or null when none or several
 // did: an opening that two sessions may have caused belongs to neither.

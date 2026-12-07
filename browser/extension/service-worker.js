@@ -6,7 +6,7 @@ import { ALL_TABS, accessMode, anyoneMayAccess, audienceOf, bothAudiences, endSh
 import { attachedTabIds, cdp, closeTab, consoleLogs, detach, hasNoPage, networkRequests, onCdpEvent, openDialog, setDebugGate, tabState } from "./cdp.js";
 import { waitForDownload } from "./downloads.js";
 import { PAUSED_ERROR, isPaused } from "./pause.js";
-import { agentTabs, createAgentTab, createAgentTabs, endSession, markTab, noteAgentInput, onTabOpened, openingSession, setLiveSessions } from "./sessions.js";
+import { agentTabs, createAgentTab, createAgentTabs, endSession, markTab, onTabOpened, openingSession, setLiveSessions } from "./sessions.js";
 import { tabsOpenedByWindowCreate } from "./created-tabs.js";
 import { checkPageUrl, checkRequest, checkTab } from "./guard.js";
 import { beginRequest, cancelSessionRequests } from "./requests.js";
@@ -347,7 +347,6 @@ const handlers = {
     // The debugger gate asks again as the command is sent (see setDebugGate below).
     const ends = TAB_ENDING_CDP.has(method);
     if (ends) await requireOwnTab(request, tabId);
-    if (isPressInput(method, params)) noteAgentInput(tabId, request.session);
     if (method === "Page.navigateToHistoryEntry") await historyEntry(tabId, params?.entryId, sessionId, request);
     if (method === "Page.navigate" && !sessionId) {
       const withinBlankPage = await navigateWithinBlankPage(tabId, params, request);
