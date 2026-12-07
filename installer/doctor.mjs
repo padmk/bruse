@@ -1,5 +1,6 @@
 // Checks an installation step by step and says what to do about each problem.
 
+import { installedBrowserDataDirs } from "./browsers.mjs";
 import { pairingHostProblems } from "./native-host.mjs";
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -26,9 +27,12 @@ export async function doctor() {
   else if (copy !== manifest.version) bad(`The installed copy is ${copy}; run \`bruse setup\` to install ${manifest.version}.`);
   else ok(`Installed in ${installed}`);
 
-  const hostProblems = pairingHostProblems(installed);
+  // The pairing host is registered for each installed supported browser; with none there is nothing to check.
+  const dataDirs = installedBrowserDataDirs();
+  const hostProblems = pairingHostProblems(installed, dataDirs);
   for (const problem of hostProblems) bad(problem);
-  if (!hostProblems.length) ok("Native pairing hosts registered");
+  if (!dataDirs.length) bad(`No supported browser found; install one that ${product} supports (see the README), then run \`bruse setup\`.`);
+  else if (!hostProblems.length) ok("Native pairing hosts registered");
 
   // Setup registers only the clients the user picked, so an unregistered client is not a problem.
   const clients = agentClients();
