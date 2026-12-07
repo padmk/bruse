@@ -494,6 +494,7 @@ export class Tab {
   // The paste goes to the element with focus in the document of the element named (a frame's field is
   // focused in the frame, not in the page that holds it), or, when none is named, in the document that
   // holds the focus.
+  // "md" is pasted as the Markdown source, as plain text; only "html" pastes formatting.
   async paste(elementIndex, text, { format = "text" } = {}) {
     await this.ensureNoDialog();
     const mimeType = format === "html" ? "text/html" : "text/plain";
