@@ -5,6 +5,8 @@
 import { PASSWORD_MANAGER_ELEMENTS } from "../../extension/shared.js";
 
 const MAX_LINES = 3000;
+// Text fields and the focused element still listed after MAX_LINES; see keepPastLimit.
+const MAX_KEPT_PAST_LIMIT = 20;
 const MAX_TEXT = 300;
 const MAX_HELP = 80;
 const SKIPPED_ROLES = new Set(["InlineTextBox", "LineBreak", "ListMarker"]);
@@ -408,8 +410,20 @@ export class AXTracker {
       }
       if (order.length >= MAX_LINES) {
         truncated = true;
+        // A chat's composer comes after its whole history in document order; keep text fields and the
+        // focused element reachable past the limit so the page can still be typed into.
+        if (kept < MAX_KEPT_PAST_LIMIT && keepPastLimit(element)) {
+          kept += 1;
+          record(element, depth, parentKey);
+        }
+        for (const child of element.children) visit(child, depth + 1, element.key);
         return;
       }
+      record(element, depth, parentKey);
+      for (const child of element.children) visit(child, depth + 1, element.key);
+    };
+    let kept = 0;
+    const record = (element, depth, parentKey) => {
       const index = this.indexFor(element.key, depth === 0);
       const line = `${index} ${describe(element, pageHost)}`;
       if (element.node.backendDOMNodeId !== undefined) {
@@ -421,7 +435,6 @@ export class AXTracker {
       current.set(element.key, { index, depth, line, parent: parentKey, previousSibling });
       order.push(element.key);
       if (property(element.node, "focused")) focusedLine = line;
-      for (const child of element.children) visit(child, depth + 1, element.key);
     };
     visit(root, 0);
 
@@ -447,7 +460,7 @@ export class AXTracker {
         if (removed.length) text += `\nRemoved: ${summarizeRanges(removed)}`;
       }
     }
-    if (truncated) text += `\n… truncated after ${MAX_LINES} elements; scroll or use playwright locators for the rest.`;
+    if (truncated) text += `\n… truncated after ${MAX_LINES} elements (text fields and the focused element further on are still listed); scroll or use playwright locators for the rest.`;
     if (page.unavailableFrames.length) text += `\nCross-origin frames not included: ${page.unavailableFrames.map(shortUrl).join(", ")}`;
     this.previous = current;
     for (const [index, ref] of before) if (!this.backendByIndex.has(index)) this.departedByIndex.set(index, ref);
@@ -520,6 +533,13 @@ function nodeRefOf({ node, sessionId, frameId, documentFrameId, loaderId }) {
 // as a search field that becomes a combo box with suggestions.
 const TEXT_ENTRY_ROLES = new Set(["textbox", "searchbox", "combobox"]);
 const roleFamily = (role) => (TEXT_ENTRY_ROLES.has(role) ? "text entry" : role);
+
+// Elements listed even past MAX_LINES: the focused one and fields that take typed text (a chat's composer).
+function keepPastLimit(element) {
+  const { node } = element;
+  if (node.ignored || property(node, "disabled")) return false;
+  return property(node, "focused") || property(node, "editable") || TEXT_ENTRY_ROLES.has(node.role?.value ?? "");
+}
 
 // What tells an element apart from the others of its document: the document (its frame and that frame's
 // load), accessible name and role. Elements without a DOM node or a known load have none.

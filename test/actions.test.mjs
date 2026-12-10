@@ -26,6 +26,7 @@ before(async () => {
     <script>window.events = []; for (const type of ["pointermove", "pointerdown", "pointerup"]) addEventListener(type, (event) => { for (const e of (type === "pointermove" && event.getCoalescedEvents?.().length ? event.getCoalescedEvents() : [event])) events.push({ type, x: e.clientX, y: e.clientY, pressure: e.pressure, buttons: e.buttons, at: e.timeStamp }); }, true);</script>`,
     "/file": '<!doctype html><title>File</title><label>Upload <input type="file" multiple></label>',
     "/alert-while-loading": '<!doctype html><title>Alert</title><script>alert("Before load")</script><img src="/never">',
+    "/long": `<!doctype html><title>Long</title>${Array.from({ length: 3200 }, (_, i) => `<p>Message ${i}</p>`).join("")}<textarea aria-label="Composer"></textarea><button>Send after history</button>`,
   });
   env = await startEnvironment();
   session = await env.session();
@@ -189,4 +190,17 @@ test("a file chooser that opens before interception is confirmed is caught", asy
     await fileTab.playwright.getByLabel("Upload").click();
     nodeRepl.write(JSON.stringify((await chooser).isMultiple()));`);
   assert.equal(lastJson(output), true);
+});
+
+test("a text field after a truncated tree is still listed and usable", async () => {
+  const seen = await json(`(async () => {
+    globalThis.longTab = await cua.createBrowserTab('1', ${JSON.stringify(site.origin + "/long")}, { emit: false });
+    const tree = await longTab.getAXState({ emit: false, disableDiffing: true });
+    return { truncated: tree.includes("truncated after 3000 elements"), composer: tree.split("\\n").find((line) => line.includes("Composer")) ?? null, later: tree.includes("Send after history") };
+  })()`);
+  assert.equal(seen.truncated, true);
+  assert.equal(seen.later, false);
+  assert.match(seen.composer ?? "", /\d+ text field \(settable\) Composer/);
+  await session.js(`await longTab.click(${Number(seen.composer.match(/\d+/)[0])}); await longTab.typeText(null, "typed past the limit");`);
+  assert.equal(await json("longTab.playwright.evaluate(() => document.querySelector('textarea').value)"), "typed past the limit");
 });

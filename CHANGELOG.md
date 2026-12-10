@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A text field after a long page stays in the accessibility tree.** `getAXState()` lists at most 3000 elements in document order, so in a long chat (a Gemini conversation with a research report) the composer after the history was cut off and the page could not be typed into by element number. Text fields and the focused element past the limit are now still listed, up to 20 of them, and work like any other element.
+
 ## 0.28.0
 
 - **Clicks move the pointer as a mouse does.** A click, hover, drag or wheel scroll now moves the pointer to its point in a few steps along a slight curve from where it last was, rests briefly, and a click holds the button for about 70 ms with a mouse's pressure (0.5). Gemini answered every message with a canned refusal ("I'm only a language model") after a click whose move, press and release arrived at once; it answers normally after such a click. Clicks take about 0.2 s longer; `{ fast: true }` on `tab.click` or a locator's `click` keeps the old instant click.
