@@ -384,7 +384,7 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
   frame goes to the frame's new debugger session after such a reattach.
 - The `js` tool is loaded up front (`_meta["anthropic/alwaysLoad"]`), so Claude Code does not spend a
   turn on tool search before the first browser call. A call returns at most 30,000 characters of text,
-  cut at a line end with a note on reading the rest from the REPL; Claude Code would otherwise move a
+  keeping the start and end with the omitted range and a hint for reading it from the REPL. Claude Code would otherwise move a
   result over 25,000 tokens (a busy page's first tree) to a file outside the agent's view.
 - A click or key press that starts a navigation returns once the new page has loaded. State reads
   after an action wait until the DOM has had no mutations for 60 ms (at most 1 s from the action)

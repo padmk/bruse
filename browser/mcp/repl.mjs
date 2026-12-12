@@ -17,29 +17,44 @@ import { useOutput } from "./cua/output.mjs";
 // costs reading time; values in the REPL stay complete.
 const MAX_OUTPUT_CHARS = 30_000;
 
-// Keeps the first MAX_OUTPUT_CHARS characters of the text items, cut at a line end, and says how to
-// read the rest.
+// Keep the start and the end, where late fields, errors and browser notifications appear. Count
+// offsets across text items only, so images keep their place and a single string can be sliced in JS.
 function limitText(items) {
   const total = items.reduce((sum, item) => sum + (item.type === "text" ? item.text.length : 0), 0);
   if (total <= MAX_OUTPUT_CHARS) return items;
-  let left = MAX_OUTPUT_CHARS;
+  const head = 20_000;
+  const tail = total - (MAX_OUTPUT_CHARS - head - 256); // reserve space for the notice
+  let offset = 0;
+  let from = head;
+  let to = tail;
+  const gap = { type: "text", text: "" };
+  let afterGap = "";
   const kept = [];
   for (const item of items) {
-    if (item.type !== "text") kept.push(item);
-    else if (left > 0) {
-      let text = item.text;
-      if (text.length > left) {
-        const lineEnd = text.lastIndexOf("\n", left);
-        text = text.slice(0, lineEnd > left / 2 ? lineEnd : left);
-      }
-      left -= text.length;
-      kept.push({ type: "text", text });
+    if (item.type !== "text") {
+      kept.push(item);
+      continue;
+    }
+    const start = offset;
+    offset += item.text.length;
+    if (offset <= head || start >= tail) {
+      kept.push(item);
+      continue;
+    }
+    // Prefer a nearby line break. On long lines, leave a split surrogate pair in the omitted part.
+    if (start <= head) {
+      gap.text = item.text.slice(0, head - start).replace(/\n[^\n]{0,512}$|[\uD800-\uDBFF]$/, "");
+      from = start + gap.text.length;
+      kept.push(gap);
+    }
+    if (offset > tail) {
+      const suffix = item.text.slice(tail - start).replace(/^[^\n]{0,512}\n|^[\uDC00-\uDFFF]/, "");
+      to = offset - suffix.length;
+      if (kept.at(-1) === gap) afterGap = suffix;
+      else if (suffix) kept.push({ type: "text", text: suffix });
     }
   }
-  const note = `… Output truncated: ${MAX_OUTPUT_CHARS} of ${total} characters shown. Return values are complete, so read the rest in parts, e.g. \`const s = await tab.getAXState({ emit: false, disableDiffing: true }); nodeRepl.write(s.slice(${MAX_OUTPUT_CHARS - 10_000}, ${MAX_OUTPUT_CHARS + 10_000}))\`, or query the page with tab.playwright locators or evaluate().`;
-  const last = kept.findLast((item) => item.type === "text");
-  if (last) last.text += `\n${note}`;
-  else kept.push({ type: "text", text: note });
+  gap.text += `\n… Output truncated. Omitted slice(${from}, ${to}) of ${total} UTF-16 units. REPL values are complete. For a single string s, read the gap in parts with nodeRepl.write(s.slice(${from}, ${Math.min(from + head, to)})).\n${afterGap}`;
   return kept;
 }
 

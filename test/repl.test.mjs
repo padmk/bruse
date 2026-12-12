@@ -60,6 +60,41 @@ test("REPL persists and redeclares declarations across cells", async (t) => {
   assert.match(await cell(client, "nodeRepl.write(x)"), /4/);
 });
 
+test("long output keeps the error that ended the cell", async (t) => {
+  const client = await server(t);
+  const code = 'nodeRepl.write("first\\n" + "row\\n".repeat(10000)); throw new Error("action failed");';
+  const { result } = await client.request("tools/call", { name: "js", arguments: { code } });
+  const text = result.content.map((item) => item.text).join("");
+  assert.equal(result.isError, true);
+  assert.ok(text.includes("Error: action failed"));
+  assert.ok(text.startsWith("first\n"));
+  assert.ok(text.length <= 30_000);
+});
+
+test("truncation reports the omitted slice without splitting Unicode or moving images", async (t) => {
+  const client = await server(t);
+  const code = `
+    const s = "a" + "𝄞".repeat(22000) + "b";
+    nodeRepl.write(s.slice(0, 21001));
+    await nodeRepl.emitImage("data:image/png;base64,AQ==");
+    nodeRepl.write(s.slice(21001, 23001));
+    await nodeRepl.emitImage("data:image/png;base64,Ag==");
+    nodeRepl.write(s.slice(23001));
+  `;
+  const { result } = await client.request("tools/call", { name: "js", arguments: { code } });
+  const [head, first, second, tail] = result.content;
+  assert.deepEqual(result.content.map((item) => item.type), ["text", "image", "image", "text"]);
+  assert.deepEqual([first.data, second.data], ["AQ==", "Ag=="]);
+  assert.ok(head.text.isWellFormed() && tail.text.isWellFormed());
+  const slice = head.text.match(/slice\((\d+), (\d+)\)/);
+  assert.ok(slice);
+  const original = "a" + "𝄞".repeat(22000) + "b";
+  assert.ok(head.text.startsWith(original.slice(0, Number(slice[1])) + "\n… Output truncated"));
+  assert.ok(tail.text === original.slice(Number(slice[2])));
+  assert.ok(head.text.length + tail.text.length <= 30_000);
+  assert.equal(await cell(client, "nodeRepl.write(s.length)"), String(original.length));
+});
+
 for (const [name, source, expected] of [
   ["postfix", "x++\nlet after = 11", 11],
   ["prefix", "++x\nlet after = 12", 12],
