@@ -26,8 +26,8 @@ const BETWEEN_CLICKS_MS = [60, 100];
 // Where the first move in a tab starts, relative to the target, when the pointer's position is unknown.
 const UNKNOWN_START_OFFSET = [[-200, -120], [80, 140]];
 
-/** @type {Map<number, [number, number]>} tab id -> last pointer position in main-page CSS pixels */
-const positions = new Map();
+/** @type {WeakMap<PointerTab, [number, number]>} tab -> last pointer position in main-page CSS pixels */
+const positions = new WeakMap();
 
 /** @param {number[]} range */
 const between = ([low, high]) => low + Math.random() * (high - low);
@@ -48,7 +48,7 @@ const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
  */
 export async function moveTo(tab, [x, y], { modifiers = 0, button, buttons = 0, direct = false } = {}) {
   const cdp = tab.cdpSender();
-  const [fromX, fromY] = positions.get(tab.tabId) ?? [
+  const [fromX, fromY] = positions.get(tab) ?? [
     Math.max(0, x + between(UNKNOWN_START_OFFSET[0])),
     Math.max(0, y + between(UNKNOWN_START_OFFSET[1])),
   ];
@@ -68,7 +68,7 @@ export async function moveTo(tab, [x, y], { modifiers = 0, button, buttons = 0, 
       Math.max(0, fromY + dy * along + (dx / (distance || 1)) * side + between([-1, 1])),
     ];
     await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: point[0], y: point[1], modifiers, ...held });
-    positions.set(tab.tabId, /** @type {[number, number]} */ (point));
+    positions.set(tab, /** @type {[number, number]} */ (point));
     if (i < steps) await sleep(between(STEP_MS));
   }
 }

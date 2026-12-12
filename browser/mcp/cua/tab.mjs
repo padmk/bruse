@@ -74,6 +74,7 @@ function urlMatches(url, pattern) {
  * What a tab reaches the browser through.
  * @typedef {object} TabContext
  * @property {import("../../extension/shared.js").BrowserCall} call
+ * @property {(id: string) => void} forget
  * @property {(predicate: (event: BrowserEvent) => boolean, timeoutMs: number) => Promise<BrowserEvent>} waitForEvent
  */
 /** @typedef {{ tabId: number, method: string, params: Record<string, unknown>, sessionId?: string | null }} BrowserEvent */
@@ -536,6 +537,9 @@ export class Tab {
   }
   async close() {
     await this.context.call("tabs.close", { tabId: this.tabId });
+    this.context.forget(this.id);
+    // REPL variables can still hold this tab after the browser confirmed its removal.
+    this.tracker.reset(null);
   }
   async markDeliverable() {
     await this.context.call("tabs.mark", { tabId: this.tabId, mark: "deliverable" });

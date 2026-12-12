@@ -103,7 +103,7 @@ export function createCua() {
     if (disposed) return Promise.reject(new Error("This REPL session was reset; its browser objects no longer work"));
     return callBrowser(method, ...params);
   };
-  const context = { call, waitForEvent };
+  const context = { call, waitForEvent, forget: (id) => tabs.delete(id) };
   const capabilities = createCapabilities(call);
 
   // Page.windowOpen says a page opened a window; the browser's report of the new tab (tabs.opened, with
