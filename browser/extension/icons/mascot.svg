@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Bruse</title>
+  <style>
+    .mood { display: none }
+    .mood:target { display: inline }
+    .mood:target ~ .smile { display: none }
+    #working:target ~ .hat { transform: rotate(6deg); transform-origin: 64px 60px }
+  </style>
+  <rect x="1" y="1" width="126" height="126" rx="29" fill="#650d26" stroke="#ad4053" stroke-width="2"/>
+  <path fill="#fff0cc" d="M17 101Q21 72 41 59Q60 47 87 45Q103 46 110 91C114 113 103 117 67 117C32 117 14 114 17 101Z"/>
+  <g fill="#650d26" transform="rotate(-10 74 75)">
+    <g id="paused" class="mood" fill="none" stroke="#650d26" stroke-linecap="round" stroke-width="5">
+      <path d="M56 72q5 7 11 0m10 0q5 7 11 0M66 89q6 4 12 0"/>
+    </g>
+    <g id="offline" class="mood">
+      <ellipse cx="60" cy="72" rx="5.5" ry="8"/>
+      <ellipse cx="82" cy="72" rx="5.5" ry="8"/>
+      <ellipse cx="71" cy="91" rx="6" ry="7"/>
+    </g>
+    <g id="working" class="mood">
+      <ellipse cx="66" cy="75" rx="6" ry="9"/>
+      <ellipse cx="87" cy="75" rx="6" ry="9"/>
+      <path d="M68 92q9 5 17-2" fill="none" stroke="#650d26" stroke-linecap="round" stroke-width="6"/>
+    </g>
+    <g id="waiting" class="mood">
+      <path d="M54 74q6-13 13 0m9 0q6-13 13 0" fill="none" stroke="#650d26" stroke-linecap="round" stroke-width="6"/>
+      <path d="M59 85h26c0 20-26 20-26 0Z"/>
+      <path d="M23 90c-8-4-10-19-20-15-10 5 0 35 23 37" stroke="#650d26" stroke-width="5" fill="#fff0cc"/>
+    </g>
+    <g class="smile">
+      <ellipse cx="63" cy="72" rx="6" ry="9"/>
+      <ellipse cx="84" cy="72" rx="6" ry="9"/>
+      <path d="M63 87q10 12 22 0" fill="none" stroke="#650d26" stroke-linecap="round" stroke-width="7"/>
+    </g>
+    <g class="hat" transform="rotate(10 74 75)">
+      <path fill="#ff8995" stroke="#650d26" stroke-width="4" d="M13 64C5 16 72-13 94 28C125 18 128 41 119 45C115 29 60 59 15 83Q-6 79 13 64Z"/>
+    </g>
+  </g>
+</svg>

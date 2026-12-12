@@ -3,8 +3,8 @@
 // and the optional history and bookmarks permissions).
 
 import { ALL_TABS, accessMode, setAccessMode, setShared, sharedTabs } from "./access.js";
-import { isPaused, setPaused } from "./pause.js";
-import { handoffOrigin, tabOwner, waitingHandoffs } from "./agent-state.js";
+import { isPaused, onPausedChange, setPaused } from "./pause.js";
+import { handoffOrigin, loadAgentState, waitingHandoffs } from "./agent-state.js";
 import { HANDOFF_REASONS, logFailure } from "./shared.js";
 
 // An element of popup.html, which has each one this script looks up.
@@ -20,88 +20,149 @@ function element(id, type) {
   return found;
 }
 
-const status = element("status-text", HTMLElement);
+const status = element("status", HTMLElement);
 const toggle = element("toggle", HTMLButtonElement);
+const toggleLabel = element("toggle-label", HTMLElement);
 const hint = element("hint", HTMLElement);
+const error = element("error", HTMLElement);
+const mascot = element("mascot", HTMLImageElement);
 element("name", HTMLElement).textContent = chrome.runtime.getManifest().name;
 
-/** @param {boolean} paused */
-function render(paused) {
+let paused = await isPaused();
+let connected = false;
+let hasAgentTabs = false;
+let pending = 0;
+
+function renderStatus() {
   document.body.classList.toggle("paused", paused);
-  status.textContent = paused ? "Agents are paused" : "Agents can use this browser";
-  toggle.textContent = paused ? "Resume agents" : "Pause agents";
-  hint.textContent = paused
-    ? "Agents get an error until you resume. Their tabs stay open."
-    : "Pausing stops agents at once and detaches them from every tab.";
+  document.body.classList.toggle("connected", connected);
+  status.textContent = paused ? "Paused" : connected ? "Connected" : "Offline";
+  toggleLabel.textContent = paused ? "Resume agents" : "Pause agents";
+  hint.textContent = paused ? "Agents are paused. Their tabs stay open." : connected ? "" : "Start an agent session to connect.";
+  const mood = paused ? "paused" : pending ? "waiting" : !connected ? "offline" : hasAgentTabs ? "working" : "ready";
+  if (mascot.dataset.mood !== mood) {
+    mascot.dataset.mood = mood;
+    mascot.src = `icons/mascot.svg#${mood}`;
+  }
 }
 
-let paused = await isPaused();
-render(paused);
-// The popup shows the new state once it is stored: closing the popup right after a click keeps it.
-toggle.addEventListener("click", () => {
-  paused = !paused;
-  setPaused(paused)
-    .then(() => render(paused))
-    .catch(logFailure("Pausing or resuming agents"));
+const connection = chrome.runtime.connect({ name: "popup" });
+connection.onMessage.addListener((verified) => {
+  connected = verified === true;
+  renderStatus();
 });
+connection.onDisconnect.addListener(() => {
+  connected = false;
+  renderStatus();
+});
+onPausedChange((value) => {
+  paused = value;
+  renderStatus();
+});
+renderStatus();
+toggle.disabled = false;
+toggle.addEventListener("click", () => {
+  togglePause().catch(logFailure("Pausing or resuming agents"));
+});
+
+async function togglePause() {
+  toggle.disabled = true;
+  error.textContent = "";
+  try {
+    await setPaused(!paused);
+    paused = await isPaused();
+    renderStatus();
+  } catch {
+    error.textContent = "Could not confirm the pause setting. Reopen the popup to check.";
+  } finally {
+    toggle.disabled = false;
+  }
+}
 
 // --- Sharing ---
 
+const scope = element("scope", HTMLElement);
 const shareButton = element("share", HTMLButtonElement);
+const shareLabel = element("share-label", HTMLElement);
 const [current] = await chrome.tabs.query({ active: true, currentWindow: true });
 /** @param {string | undefined} url */
 const webPage = (url) => /^(https?|file):/.test(url ?? "");
 const modeRadios = [...document.querySelectorAll('input[name="mode"]')].filter((radio) => radio instanceof HTMLInputElement);
 
+/** @param {HTMLButtonElement} button @param {number} tabId @param {boolean} shared */
+async function changeShare(button, tabId, shared) {
+  button.disabled = true;
+  error.textContent = "";
+  try {
+    await setShared(tabId, shared);
+  } catch {
+    error.textContent = "Could not confirm sharing. Reopen the popup to check.";
+    button.disabled = false;
+  }
+}
+
 /** @param {number} tabId @param {chrome.tabs.Tab} tab */
 function sharedItem(tabId, tab) {
   const item = document.createElement("li");
   const label = document.createElement("span");
-  label.textContent = tab.title || tab.url || "";
+  label.textContent = tab.title || tab.url || "Untitled tab";
+  label.title = label.textContent;
+  label.dir = "auto";
   const stop = document.createElement("button");
   stop.type = "button";
-  stop.className = "link";
   stop.textContent = "Stop";
+  stop.setAttribute("aria-label", `Stop sharing ${label.textContent}`);
   stop.addEventListener("click", () => {
-    setShared(tabId, false)
-      .then(renderSharing)
-      .catch(logFailure("Stopping the share"));
+    changeShare(stop, tabId, false).catch(logFailure("Stopping the share"));
   });
   item.append(label, stop);
   return item;
 }
 
+let sharingRevision = 0;
 async function renderSharing() {
-  const mode = await accessMode();
+  const revision = ++sharingRevision;
+  const [mode, shared, { tabs }] = await Promise.all([accessMode(), sharedTabs(), loadAgentState()]);
+  const all = mode === ALL_TABS;
+  const rows = all ? [] : await Promise.all([...shared].map(async (id) => {
+    const tab = await chrome.tabs.get(id).catch(() => null);
+    return tab ? sharedItem(id, tab) : null;
+  }));
+  if (revision !== sharingRevision) return;
+  hasAgentTabs = Object.values(tabs).some((entry) => entry.sessionId);
+  renderStatus();
   for (const radio of modeRadios) radio.checked = radio.value === mode;
-  element("sharing", HTMLElement).hidden = mode === ALL_TABS;
-  const shared = await sharedTabs();
-  const tabs = await Promise.all([...shared].map(async (id) => /** @type {const} */ ([id, await chrome.tabs.get(id).catch(() => null)])));
-  element("shared", HTMLElement).replaceChildren(...tabs.flatMap(([id, tab]) => (tab ? [sharedItem(id, tab)] : [])));
-  const currentId = current?.id;
-  const isShared = currentId !== undefined && shared.has(currentId);
-  const ownedByAgent = currentId !== undefined && Boolean(await tabOwner(currentId));
-  shareButton.disabled = !current || ownedByAgent || (!isShared && !webPage(current.url));
-  shareButton.textContent = ownedByAgent ? "This is an agent's tab" : isShared ? "Stop sharing this tab" : "Share this tab";
-  shareButton.dataset.shared = String(isShared);
+  document.body.classList.toggle("all-tabs", all);
+  scope.textContent = all ? "All tabs" : "Agent tabs + shared tabs";
+  element("sharing", HTMLElement).hidden = all;
+  element("shared", HTMLElement).replaceChildren(...rows.filter((row) => row !== null));
+  const id = current?.id;
+  const owned = id !== undefined && Boolean(tabs[id]?.sessionId);
+  // The shared tab already has a Stop action in the list.
+  shareButton.hidden = id !== undefined && shared.has(id);
+  shareButton.disabled = id === undefined || owned || !webPage(current?.url);
+  shareLabel.textContent = owned ? "Agent tab" : shareButton.disabled ? "This tab can’t be shared" : "Share this tab";
 }
 
-// The button is disabled without a current tab.
 shareButton.addEventListener("click", () => {
-  if (current?.id === undefined) return;
-  setShared(current.id, shareButton.dataset.shared !== "true")
-    .then(renderSharing)
-    .catch(logFailure("Sharing the tab or stopping the share"));
+  if (current?.id !== undefined) changeShare(shareButton, current.id, true).catch(logFailure("Sharing the tab"));
 });
 
 for (const radio of modeRadios) {
   radio.addEventListener("change", () => {
-    setAccessMode(radio.value)
-      .then(renderSharing)
-      .catch(logFailure("Changing which tabs agents can use"));
+    error.textContent = "";
+    setAccessMode(radio.value).catch(() => {
+      error.textContent = "Could not change tab access.";
+      renderSharing().catch(logFailure("Refreshing tab access"));
+    });
   });
 }
 
+chrome.storage.onChanged.addListener((changes, area) => {
+  if ((area === "local" && ("accessMode" in changes || "agentState" in changes)) || (area === "session" && "sharedTabs" in changes)) {
+    renderSharing().catch(logFailure("Refreshing shared tabs"));
+  }
+});
 await renderSharing();
 
 // Show the current origin, never an agent-supplied message, URL path or page title.
@@ -152,7 +213,10 @@ async function renderRequests() {
   }));
   if (revision !== currentRevision) return;
   requests.replaceChildren(...rows.filter((row) => row !== null));
-  handoffs.hidden = !requests.childElementCount;
+  pending = requests.childElementCount;
+  handoffs.hidden = !pending;
+  element("count", HTMLElement).textContent = String(pending);
+  renderStatus();
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -169,11 +233,20 @@ for (const permission of /** @type {const} */ (["history", "bookmarks"])) {
   const box = element(`perm-${permission}`, HTMLInputElement);
   box.checked = await chrome.permissions.contains({ permissions: [permission] });
   box.addEventListener("change", () => {
-    // The browser asks the user to confirm a new permission; a refusal leaves the box unchecked.
-    (box.checked ? chrome.permissions.request({ permissions: [permission] }) : chrome.permissions.remove({ permissions: [permission] }).then((removed) => !removed))
+    // The browser asks for confirmation. Always show the permission it actually kept.
+    box.disabled = true;
+    error.textContent = "";
+    (box.checked ? chrome.permissions.request({ permissions: [permission] }) : chrome.permissions.remove({ permissions: [permission] }))
+      .catch(() => {
+        error.textContent = "Could not change this permission.";
+      })
+      .then(() => chrome.permissions.contains({ permissions: [permission] }))
       .then((checked) => {
         box.checked = checked;
+        box.disabled = false;
       })
-      .catch(logFailure(`Changing the ${permission} permission`));
+      .catch(() => {
+        error.textContent = "Could not confirm permissions. Reopen the popup to check.";
+      });
   });
 }

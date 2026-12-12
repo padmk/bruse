@@ -6,31 +6,57 @@
   </head>
   <body>
     <header>
-      <img src="icons/icon-32.png" width="20" height="20" alt="" />
-      <span id="name"></span>
+      <div class="brand">
+        <img id="mascot" src="icons/mascot.svg" width="36" height="36" alt="" />
+        <h1 id="name"></h1>
+        <span id="status" role="status"></span>
+      </div>
+      <button id="toggle" type="button" disabled aria-describedby="hint">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path class="pause" d="M3 2h3.5v12H3zm6.5 0H13v12H9.5z"/>
+          <path class="play" d="M3 1.5 14 8 3 14.5Z"/>
+        </svg>
+        <span id="toggle-label"></span>
+      </button>
+      <p id="hint"></p>
+      <p id="error" role="alert"></p>
     </header>
-    <p id="status" role="status"><span class="dot" aria-hidden="true"></span><span id="status-text"></span></p>
-    <button id="toggle" type="button"></button>
-    <p id="hint"></p>
-    <section id="handoffs" hidden aria-labelledby="waiting">
-      <h2 id="waiting">Waiting for you</h2>
-      <ul id="requests"></ul>
-      <p id="handoff-error" role="alert"></p>
-    </section>
-    <section id="sharing">
-      <button id="share" type="button" class="secondary"></button>
-      <ul id="shared"></ul>
-    </section>
-    <details id="access">
-      <summary>Access</summary>
-      <fieldset>
-        <legend>Agents can use</legend>
-        <label class="check"><input type="radio" name="mode" value="agent-tabs" /> Their own tabs and tabs you share</label>
-        <label class="check"><input type="radio" name="mode" value="all-tabs" /> All tabs</label>
-      </fieldset>
-      <label class="check"><input type="checkbox" id="perm-history" /> Browsing history</label>
-      <label class="check"><input type="checkbox" id="perm-bookmarks" /> Bookmarks</label>
-    </details>
+    <main>
+      <div class="panels">
+        <section id="handoffs" hidden aria-labelledby="waiting">
+          <h2 id="waiting">Waiting for you <span id="count"></span></h2>
+          <ul id="requests"></ul>
+          <p id="handoff-error" role="alert"></p>
+        </section>
+        <section id="sharing" hidden aria-label="Tab sharing">
+          <button id="share" type="button" class="secondary" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M9 4H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M15 1v6m-3-3h6M2 8h7"/>
+            </svg>
+            <span id="share-label"></span>
+          </button>
+          <h2 id="shared-title">Shared tabs</h2>
+          <ul id="shared" aria-labelledby="shared-title"></ul>
+        </section>
+      </div>
+      <details id="access">
+        <summary>
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M10 2 3 5v4c0 4 3 7 7 9 4-2 7-5 7-9V5L10 2Z M7 10l2 2 4-4"/>
+          </svg>
+          Access
+          <span id="scope"></span>
+          <svg class="chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg>
+        </summary>
+        <fieldset>
+          <legend>Agents can use</legend>
+          <label><input type="radio" name="mode" value="agent-tabs" /> Their own tabs and tabs you share</label>
+          <label><input type="radio" name="mode" value="all-tabs" /> All tabs</label>
+        </fieldset>
+        <label><input type="checkbox" role="switch" id="perm-history" /> Browsing history</label>
+        <label><input type="checkbox" role="switch" id="perm-bookmarks" /> Bookmarks</label>
+      </details>
+    </main>
     <script type="module" src="popup.js"></script>
   </body>
 </html>

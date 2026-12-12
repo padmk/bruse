@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>Bruse toolbar</title>
+  <rect x=".25" y=".25" width="15.5" height="15.5" rx="3.5" fill="#650d26" stroke="#c75469" stroke-width=".5"/>
+  <path fill="#fff0cc" d="M2 12.5 3.2 9l8.4-3.6Q14 7 14 12q0 2-2 2.2-4 .6-8 0-2-.2-2-1.7Z"/>
+  <path fill="#ff8995" d="M1 9q0-.6.9-1.2C.8 2 9-1 11.6 3.6Q15 2.7 15 5C13 3.6 4 8.2 2 9.6Q1 10 1 9Z"/>
+  <g fill="#650d26">
+    <rect x="7" y="8" width="1.7" height="2.2" rx=".8"/>
+    <rect x="10.5" y="7" width="1.7" height="2.2" rx=".8"/>
+    <path d="M7.5 11Q10 12.4 12 10l.5 1.2Q10 14 7 12Z"/>
+  </g>
+</svg>

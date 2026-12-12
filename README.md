@@ -1,31 +1,27 @@
-<p align="center">
-  <img src="browser/extension/icons/icon-128.png" width="128" alt="">
-</p>
+<h1 align="center">
+  <a href="https://foreverbeta.app/bruse/"><img src="docs/social/social-preview-1280x640.jpg" width="720" alt="Bruse. A crew behind every tab."></a>
+</h1>
 
-<h1 align="center">Bruse</h1>
-
-<p align="center">Let local AI agents use your real browser in background tabs, where you are signed in.</p>
+<p align="center"><b>Let local AI agents work in your signed-in browser while you keep using it.</b></p>
 
 <p align="center">
-  <a href="https://github.com/padmk/bruse/releases/latest"><img src="https://img.shields.io/github/v/release/padmk/bruse" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux-Brave%20%C2%B7%20Chrome-black" alt="macOS or Linux, with Brave or Chrome">
-  <img src="https://img.shields.io/badge/Node.js-26%2B-black" alt="Node.js 26 or newer">
-  <img src="https://img.shields.io/badge/MCP-stdio-0a7ea4" alt="MCP server over stdio">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/padmk/bruse" alt="MIT license"></a>
-  <a href="https://foreverbeta.app/bruse/"><img src="https://img.shields.io/badge/website-foreverbeta.app-0a7ea4" alt="Website"></a>
+  <a href="https://github.com/padmk/bruse/releases/latest"><img src="https://img.shields.io/github/v/release/padmk/bruse?labelColor=650d26&amp;color=ffd05a" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux-Brave%20%C2%B7%20Chrome-720f2c?labelColor=301820" alt="macOS or Linux, with Brave or Chrome">
+  <img src="https://img.shields.io/badge/Node.js-26%2B-720f2c?labelColor=301820" alt="Node.js 26 or newer">
+  <img src="https://img.shields.io/badge/MCP-stdio-720f2c?labelColor=301820" alt="MCP server over stdio">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/padmk/bruse?labelColor=301820&amp;color=720f2c" alt="MIT license"></a>
 </p>
 
 <p align="center">
   <a href="#install"><b>Install</b></a> ·
   <a href="#usage"><b>Usage</b></a> ·
+  <a href="#when-a-tab-needs-you"><b>Demo</b></a> ·
   <a href="#for-ai-agents"><b>For AI agents</b></a> ·
   <a href="#commands"><b>Commands</b></a> ·
   <a href="#security-and-privacy"><b>Security</b></a> ·
   <a href="docs/development.md"><b>Development</b></a> ·
   <a href="CHANGELOG.md"><b>Changelog</b></a>
 </p>
-
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/popup-dark.png"><img src="docs/images/popup-light.png" width="248" alt="The Bruse popup in the browser toolbar: agents can use this browser, a Pause agents button, one tab shared with agents with Stop, and the Access settings"></picture></p>
 
 **Bruse (browser use) is an MCP server and a browser extension that give local AI agents fast, background control of your real browser, independent of any vendor's runtime.** The agent (Claude Code, Codex or another MCP client) gets a persistent JavaScript REPL with a `cua` object that reads and operates your Chromium browser's tabs in the background, without taking focus or moving the cursor.
 
@@ -195,6 +191,18 @@ The full API is in [browser/mcp/cua/docs.mjs](browser/mcp/cua/docs.mjs).
 
 ### When a tab needs you
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/popup-dark.png">
+    <img src="docs/images/popup-light.png" width="317" alt="Bruse is connected. An agent needs help signing in. The toolbar popup shows the site, a Show tab button, a shared tab and the current access scope.">
+  </picture>
+</p>
+
+The toolbar popup shows the connection and your tab access setting. **Connected** means the
+extension has authenticated the local hub. **Offline** means there is no verified connection.
+Starting an agent session brings the hub online. **Paused** takes priority over both states.
+Open **Access** to change which tabs agents can use or to manage history and bookmark permissions.
+
 A number on the toolbar icon means an agent has asked you to sign in, complete verification or
 review a page. Open the popup, choose **Show tab**, check the address in the browser and do the step.
 Open the popup on that tab and choose **Done**. The tab stays open if the session ends.
@@ -202,6 +210,14 @@ Open the popup on that tab and choose **Done**. The tab stays open if the sessio
 The request is a notification. Agents are instructed to wait, but still have access. Use **Pause agents**
 when you want to stop access during your step. **Done** acknowledges only the request. It leaves
 permissions and the pause switch unchanged and does not approve any further action.
+
+<details>
+<summary>Watch a 12-second demo of a sign-in request</summary>
+
+<p>Share a report, pause agents before signing in, use <b>Show tab</b> and <b>Done</b>, then resume and stop sharing. The example uses a local test page.</p>
+<p align="center"><img src="docs/images/handoff.gif" width="317" alt="A request appears in the popup. The user pauses agents, opens the requested tab and acknowledges it. Agents stay paused until the user chooses Resume agents."></p>
+
+</details>
 
 ## For AI agents
 

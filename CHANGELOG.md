@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **See connection and access at a glance.** The toolbar popup shows whether the local hub is connected, which tabs agents can use and which requests need attention. Each shared tab has one **Stop** action. Pause and resume stay visible while you scroll.
+- A sharper small toolbar icon and five expressions in the popup distinguish the connection, open agent tabs, pending requests and pause.
+
 ## 0.29.0
 
 - **Wait for a visible result.** `tab.waitForChange()` returns the next change since the last accessibility snapshot in the same view. Quiet pages need fewer full reads. A failed silent screenshot leaves the next change available.

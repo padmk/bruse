@@ -757,9 +757,35 @@ const OUTDATED_HUB = `The ${chrome.runtime.getManifest().name} MCP server that r
 const unverifiedHub = (gen) => ({ gen, verified: false, challenged: false, expectedHubMac: null });
 let hub = unverifiedHub(0);
 
+// Only the popup needs live connection state. Send the authentication bit on
+// change, without storing a status that could outlive the worker or the hub.
+/** @type {Set<chrome.runtime.Port>} */
+const popups = new Set();
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "popup" || port.sender?.id !== chrome.runtime.id || port.sender.url !== chrome.runtime.getURL("popup.html")) return;
+  popups.add(port);
+  port.onDisconnect.addListener(() => popups.delete(port));
+  port.postMessage(hub.verified);
+});
+
+/** @param {boolean} verified */
+function updateConnection(verified) {
+  if (hub.verified === verified) return;
+  hub.verified = verified;
+  for (const port of popups) {
+    try {
+      port.postMessage(verified);
+    } catch {
+      // The popup closed before its disconnect event reached the worker.
+      popups.delete(port);
+    }
+  }
+}
+
 // A new connection, or none: its hub has yet to authenticate and to report the live sessions.
 /** @param {number} gen */
 function resetHub(gen) {
+  updateConnection(false);
   hub = unverifiedHub(gen);
   setLiveSessions(null);
 }
@@ -863,7 +889,7 @@ async function handle(gen, text) {
     return hub === connection ? JSON.stringify(reply) : null;
   }
   if (message.type === "auth-ok") {
-    hub.verified = Boolean(hub.expectedHubMac) && message.mac === hub.expectedHubMac;
+    updateConnection(Boolean(hub.expectedHubMac) && message.mac === hub.expectedHubMac);
     return null;
   }
   const { id, method } = message;

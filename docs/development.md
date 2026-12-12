@@ -24,6 +24,9 @@ MCP server (hub) ◀──WebSocket 127.0.0.1:47615──▶ extension ──chr
   of all agent sessions in one tab group per window. `tab-metadata.js` uses the session queue for names, marks
   and handoff requests. Writes check that the tab still exists before and after saving. At startup
   the worker reconciles stored entries against open tabs. Only the popup can acknowledge a pending request, with its ID and current origin.
+  While open, `popup.js` receives the hub's verified connection state over a popup-only runtime port.
+  It reads tab access, pause and handoffs from the same stores the worker uses. The [artwork guide](brand/README.md)
+  covers the two icon masters, the popup states and how to regenerate the PNGs.
   `sessions.js` tracks tab ownership and closes unmarked tabs when their session ends or the hub
   stops listing the session for a while. `downloads.js` pairs downloads with the tabs that started
   them, and `created-tabs.js` tells which tabs of a new window the window's creation opened. `shared.js` is the one owner of what the extension and the MCP server must agree on (hub

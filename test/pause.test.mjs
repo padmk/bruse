@@ -36,11 +36,11 @@ async function clickPopupButton() {
   const { targetId } = await cdp.send("Target.createTarget", { url: `chrome-extension://${env.browser.extensionId}/popup.html` });
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   const read = async (expression) => (await cdp.send("Runtime.evaluate", { expression, returnByValue: true }, sessionId)).result.value;
-  const before = await until(() => read("document.getElementById('status')?.textContent"), { message: "popup to render" });
+  const before = await until(() => read("document.getElementById('toggle-label')?.textContent"), { message: "popup to render" });
   await read("document.getElementById('toggle').click()");
   const status = await until(
     async () => {
-      const text = await read("document.getElementById('status').textContent");
+      const text = await read("document.getElementById('toggle-label').textContent");
       return text !== before && text;
     },
     { message: "popup status to change" },
@@ -59,13 +59,13 @@ test("pausing refuses agent requests and detaches from tabs until resumed", asyn
   await session.js(`const tab = await cua.createBrowserTab("1", ${JSON.stringify(url)});`);
   assert.equal(await agentTabAttached(url), true, "the agent's tab is attached while in use");
 
-  assert.equal(await clickPopupButton(), "Agents are paused");
+  assert.equal(await clickPopupButton(), "Resume agents");
   await until(async () => (await agentTabAttached(url)) === false, { message: "the extension to detach from the agent's tab" });
   await assert.rejects(session.js("await tab.getAXState();"), /paused/);
   await assert.rejects(session.js(`await cua.createBrowserTab("1", ${JSON.stringify(`${url}?while-paused`)});`), /paused/);
   assert.ok(!(await env.browser.pages()).some((page) => page.url.includes("while-paused")), "no tab opens while paused");
 
-  assert.equal(await clickPopupButton(), "Agents can use this browser");
+  assert.equal(await clickPopupButton(), "Pause agents");
   assert.match(await session.js("await tab.getAXState({ disableDiffing: true });"), /button Press/);
 });
 
