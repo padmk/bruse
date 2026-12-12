@@ -40,11 +40,11 @@ export async function doctor() {
   let registered = 0;
   for (const client of clients) {
     const registration = client.registration();
-    if (!registration) bad(`${client.name}: could not read its MCP configuration.`);
-    else if (registration.path === serverPath) {
+    if (registration === "unknown") bad(`${client.name}: could not read its MCP configuration.`);
+    else if (registration === "installed") {
       registered++;
       ok(`${client.name}: registered`);
-    } else if (registration.path) bad(`${client.name}: registered with ${registration.path}, not the installed copy; run \`bruse setup --clients ${clientId(client)}\`.`);
+    } else if (registration === "other") bad(`${client.name}: registered with another server. To replace it, run \`bruse setup --clients ${clientId(client)}\`.`);
     else note(`- ${client.name}: not registered (\`bruse setup --clients ${clientId(client)}\` adds it)`);
   }
   if (clients.length && !registered) bad("No agent client is registered; run `bruse setup`.");

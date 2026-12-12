@@ -36,8 +36,10 @@ Both parts are needed: the server cannot reach tabs, and the extension cannot ac
    Claude Desktop, Codex, Cursor, VS Code and Insiders, GitHub Copilot CLI, Antigravity CLI, Devin
    Desktop, Windsurf). Without a terminal
    it cannot ask, so ask the user which clients they want and pass them, for example
-   `bruse setup --clients claude,codex`; without `--clients` a first install stops
-   and lists the clients it found. Then it waits up to 10 minutes for the extension to connect. Run it
+   `bruse setup --clients claude,codex`. Selecting a client can replace another server named `bruse`,
+   so confirm that replacement with the user first. Without `--clients`, unattended setup updates only
+   clients registered to this installation. If it finds clients but none use this copy, it stops and
+   lists the choices. Then it waits up to 10 minutes for the extension to connect. Run it
    in the background or with a long timeout, and read its output.
 3. **Get the extension loaded.** This is needed once, and no command can do it: browsers load an
    extension from a folder only through their extensions page. On macOS the installer has already opened
@@ -66,9 +68,8 @@ Both parts are needed: the server cannot reach tabs, and the extension cannot ac
 
 ## Other MCP clients
 
-If neither `claude` nor `codex` is installed, the installer prints the command to register. Add it to
-the client as a stdio server: `<absolute path to node> <install path>/browser/mcp/server.mjs`.
-Use a stable Node path such as `/opt/homebrew/bin/node`, not a versioned one.
+If setup finds no supported client, it prints the command to register. Add the entire command to
+the client as a stdio server, including `/usr/bin/env` and the pairing state directory argument.
 
 ## Troubleshooting
 
@@ -88,7 +89,8 @@ Use a stable Node path such as `/opt/homebrew/bin/node`, not a versioned one.
 ## Checking and uninstalling
 
 `bruse doctor` checks the installation, the registrations and the browser connection and
-says what to do about each problem. `bruse uninstall` removes the registrations, moves the installed copy and the
+says what to do about each problem. For Claude Code and Codex, check the user registration even
+when the current project has a separate server with the same name. `bruse uninstall` removes this copy's registrations, moves the installed copy and the
 pairing state to the Trash and opens the extensions page. The user removes the extension there to finish uninstalling.
 
 ## Rules

@@ -86,8 +86,9 @@ Setup:
   MCP server as `bruse` with the ones you pick; Enter picks all of them. The registration pins the pairing state directory, even if
   the client starts with a different `XDG_DATA_HOME`. `bruse setup --clients claude,codex` picks without
   asking. Run without a terminal (by an agent or a script) and without `--clients`, setup updates the
-  clients that already have the server and, on a first install, stops and lists the clients to choose
-  from. It uses the client's own `mcp add` command where there is one; otherwise it edits the client's
+  clients registered to this copy. If it finds clients but none use this copy, it stops and lists the
+  choices. Explicitly picking a client can replace another server named `bruse`.
+  It uses the client's own `mcp add` command where there is one; otherwise it edits the client's
   JSON configuration, keeping everything else, after a backup to `~/.local/share/bruse/backups`, and
   leaves a file with comments untouched and reports it;
 - when the extension is not connected yet, shows its folder in Finder and opens the browser's
@@ -134,7 +135,9 @@ keep working when their hub protocol is compatible. If setup or newer sessions r
 mismatch, restart the older sessions. To uninstall, run `bruse uninstall` and, after a Homebrew install,
 `brew uninstall bruse`. On macOS the command opens the browser's extensions page; remove the extension
 there to finish uninstalling. Agent sessions
-started before the uninstall keep the removed server until they end.
+started before the uninstall keep the removed server until they end. Uninstall leaves registrations
+pointing to other servers alone. For Claude Code and Codex, setup and uninstall check the user registration independently of project overrides. If it cannot check a registration or remove one of its own,
+it keeps the installed files and reports which client needs attention.
 
 ## Usage
 

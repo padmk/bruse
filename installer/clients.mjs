@@ -1,4 +1,4 @@
-// Agent clients beyond Claude Code and Codex. A client with a CLI that adds and removes MCP servers is
+// Agent clients with JSON settings. A client with a CLI that adds and removes MCP servers is
 // registered through it; the others through their user configuration file. A file is changed only when
 // it parses as JSON (a file with comments is reported, not rewritten), keeps every other key, is backed
 // up first and is replaced atomically. Each client has the shape agentClients() in lib.mjs describes.
@@ -30,11 +30,48 @@ const UNREADABLE = { status: 1, stdout: "", stderr: "could not read its MCP conf
 export const runClient = (path, args, options) =>
   spawnSync(path, args, {
     encoding: "utf8",
+    timeout: 30_000,
     ...options,
-    env: { ...process.env, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ""}` },
+    env: { ...process.env, ...options?.env, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ""}` },
   });
 
-export function moreClients(onPath, name) {
+/** @typedef {"unknown" | "missing" | "installed" | "other"} Registration */
+
+// A server name can also refer to another installation or a remote server. Only a
+// well-formed argument list identifies our stdio server. Do not print other arguments.
+/** @returns {Registration} */
+export function registrationOf(entry, serverPath) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return "unknown";
+  if (typeof entry.url === "string" || typeof entry.serverUrl === "string") return "other";
+  if (typeof entry.command !== "string" || !entry.command) return "unknown";
+  if (entry.args === undefined) return "other";
+  if (!Array.isArray(entry.args) || !entry.args.every((arg) => typeof arg === "string")) return "unknown";
+  if (entry.args.at(-1) !== serverPath) return "other";
+  // Setup launches Node directly in older installations and through env in newer ones.
+  const { command, args } = entry;
+  const node = /(^|\/)node$/;
+  if (args.length === 1 && node.test(command)) return "installed";
+  if (command === "/usr/bin/env" && args.length === 3 && args[0].startsWith("BROWSER_CONTROL_STATE_DIR=") && node.test(args[1])) return "installed";
+  return "other";
+}
+
+// A CLI cannot replace an existing entry in one step. Do not remove anything on
+// a first install or try to add a second entry after a failed removal.
+/** @param {{ path: string, add: string[], remove: string[] }} cli */
+export function cliActions(cli) {
+  const remove = () => runClient(cli.path, cli.remove);
+  /** @param {string[]} command @param {Registration} state */
+  const add = (command, state) => {
+    if (state !== "missing") {
+      const result = remove();
+      if (result.status !== 0) return result;
+    }
+    return runClient(cli.path, [...cli.add, ...command]);
+  };
+  return { add, remove };
+}
+
+export function moreClients(onPath, name, serverPath) {
   const home = homedir();
   const appData = platform() === "darwin" ? join(home, "Library", "Application Support") : process.env.XDG_CONFIG_HOME || join(home, ".config");
   const stdio = (command) => ({ command: command[0], args: command.slice(1) });
@@ -65,8 +102,25 @@ export function moreClients(onPath, name) {
       cli: onPath("agy") && { path: onPath("agy"), add: ["mcp", "add", name], remove: ["mcp", "remove", name] },
     },
   ];
-  // A client counts as installed when its CLI is on PATH or its configuration folder exists.
-  return files.filter((file) => file.cli || existsSync(dirname(file.path))).map((file) => configClient(file, name));
+  // These clients support direct JSON edits when the CLI isn't installed.
+  const clients = files.filter((file) => file.cli || existsSync(dirname(file.path))).map((file) => configClient(file, name, serverPath));
+  const claude = onPath("claude") ?? [join(home, ".local", "bin", "claude"), join(home, ".claude", "local", "claude")].find(existsSync);
+  if (claude) {
+    // Claude Code 2.1.346 can start a server for a health check during `mcp get`.
+    // Read only the user registration that `-s user` writes. An existing legacy
+    // .config.json takes precedence even with a custom CLAUDE_CONFIG_DIR.
+    const dir = process.env.CLAUDE_CONFIG_DIR;
+    const legacy = join(dir || join(home, ".claude"), ".config.json");
+    clients.push(configClient({
+      label: "Claude Code",
+      choice: "Claude",
+      path: existsSync(legacy) ? legacy : join(dir || home, ".claude.json"),
+      key: "mcpServers",
+      entry: stdio,
+      cli: { path: claude, add: ["mcp", "add", "-s", "user", name, "--"], remove: ["mcp", "remove", "-s", "user", name] },
+    }, name, serverPath));
+  }
+  return clients;
 }
 
 const BACKUPS = join(DATA_DIR, "backups");
@@ -97,24 +151,35 @@ function backUp(path, label) {
 /**
  * @param {{ label: string, choice?: string, path: string, key: string, entry: (command: string[]) => object, cli?: { path: string, add: string[], remove: string[] } | "" | false | null }} file
  * @param {string} name
+ * @param {string} serverPath
  */
-function configClient({ label, choice, path, key, entry, cli }, name) {
+function configClient({ label, choice, path, key, entry, cli }, name, serverPath) {
   // The configuration, or null when it cannot be read as a JSON object with an object at `key`.
   const read = () => {
     try {
       // An empty file holds no servers yet.
-      const text = existsSync(path) ? readFileSync(path, "utf8") : "";
+      const text = readFileSync(path, "utf8");
       const config = text.trim() ? JSON.parse(text) : {};
       const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
       return isObject(config) && (config[key] === undefined || isObject(config[key])) ? config : null;
-    } catch {
-      return null;
+    } catch (error) {
+      return error.code === "ENOENT" ? {} : null;
     }
   };
 
-  const write = (change) => {
+  /** @returns {Registration} */
+  const registration = (config = read()) => {
+    if (!config) return "unknown";
+    const existing = config[key]?.[name];
+    return existing === undefined ? "missing" : registrationOf(existing, serverPath);
+  };
+
+  if (cli) return { name: label, choice, ...cliActions(cli), registration };
+
+  const write = (expected, change) => {
     const config = read();
     if (!config) return UNREADABLE;
+    if (registration(config) !== expected) return { status: 1, stdout: "", stderr: "the registration changed, try again" };
     try {
       if (existsSync(path)) backUp(path, label);
       change(config);
@@ -128,31 +193,10 @@ function configClient({ label, choice, path, key, entry, cli }, name) {
     }
   };
 
-  /** @param {{ path: string }} commandLine @param {string[]} args */
-  const run = (commandLine, args) => (read() ? runClient(commandLine.path, args) : UNREADABLE);
-
-  const registration = () => {
-    const config = read();
-    if (!config) return null;
-    const existing = config[key]?.[name];
-    return { path: existing ? (existing.args?.at(-1) ?? "unknown") : null };
-  };
-
-  const remove = () => {
-    if (cli) return registration()?.path === null ? { status: 0, stdout: "", stderr: "" } : run(cli, cli.remove);
-    return registration()?.path === null ? { status: 0, stdout: "", stderr: "" } : write((config) => delete config[key][name]);
-  };
-
-  // Adding replaces an earlier registration.
-  const add = (command) => {
-    if (cli) {
-      remove();
-      return run(cli, [...cli.add, ...command]);
-    }
-    return write((config) => {
-      config[key] = { ...config[key], [name]: entry(command) };
-    });
-  };
+  const remove = () => write("installed", (config) => delete config[key][name]);
+  const add = (command, state = registration()) => write(state, (config) => {
+    config[key] = { ...config[key], [name]: entry(command) };
+  });
 
   return { name: label, choice, add, remove, registration };
 }

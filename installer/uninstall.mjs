@@ -14,8 +14,13 @@ export async function uninstall() {
   let failed = 0;
   for (const client of agentClients()) {
     const registration = client.registration();
-    if (registration && !registration.path) {
-      note(`${client.name}: was not registered`);
+    if (registration === "unknown") {
+      failed++;
+      note(`${client.name}: could not read its MCP configuration. Check it before retrying.`);
+      continue;
+    }
+    if (registration !== "installed") {
+      note(`${client.name}: ${registration === "other" ? "kept another server's registration" : "was not registered"}`);
       continue;
     }
     const result = client.remove();

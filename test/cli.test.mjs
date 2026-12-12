@@ -4,6 +4,7 @@ import { chmodSync, cpSync, existsSync, readFileSync, mkdirSync, readdirSync, re
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { browserCopy, freePort, launchBrowser, until } from "./harness.mjs";
+import { registrationOf } from "../installer/clients.mjs";
 
 let copy, port, browser, home, installed, cli;
 /** @type {NodeJS.ProcessEnv} */
@@ -229,6 +230,170 @@ test("file clients preserve configuration and reject comments", { timeout: 180_0
     assert.equal(value[key].bruse, undefined);
   }
 });
+
+test("registrations identify the local launcher and server, including paths with spaces", () => {
+  const server = "/home/a user/browser/mcp/server.mjs";
+  /** @type {[string, string[], string][]} */
+  const registrations = [
+    ["node", [server], "installed"],
+    ["/usr/bin/env", ["BROWSER_CONTROL_STATE_DIR=/home/a user/state", "/opt/Node JS/bin/node", server], "installed"],
+    ["node", ["/other" + server], "other"],
+    ["ssh", ["remote", "node", server], "other"],
+    ["node", ["/other/server.mjs", server], "other"],
+    ["/usr/bin/env", ["BROWSER_CONTROL_STATE_DIR=/other", "remote node", server], "other"],
+  ];
+  for (const [command, args, expected] of registrations) {
+    assert.equal(registrationOf({ command, args }, server), expected);
+  }
+});
+
+test("Codex uninstall reads the global registration even in a project that overrides it", async () => {
+  const plain = environment;
+  const dir = join(home, "codex-project");
+  mkdirSync(dir);
+  const server = join(dir, ".local", "share", "bruse", "browser", "mcp", "server.mjs");
+  const ours = JSON.stringify({ transport: { command: "node", args: [server] } });
+  const other = JSON.stringify({ transport: { command: "node", args: ["/other/server.mjs"] } });
+  writeFileSync(join(dir, "codex"), `#!/bin/sh
+if [ "$2" = get ]; then
+  if [ "$(pwd)" = / ] && [ "$CODEX_HOME" = "$EXPECTED" ]; then echo "$GLOBAL"; else echo "$PROJECT"; fi
+else
+  echo "$2" >> "$HOME/calls"
+fi
+`, { mode: 0o755 });
+  environment = {
+    ...plain, HOME: dir, PATH: `${dir}:${plain.PATH}`, GLOBAL: other, PROJECT: ours,
+    CODEX_HOME: "./alternate", EXPECTED: join(process.cwd(), "alternate"),
+  };
+  try {
+    const foreign = await run("uninstall").done;
+    assert.equal(foreign.code, 0, foreign.output);
+    assert.equal(existsSync(join(dir, "calls")), false);
+    environment.GLOBAL = ours;
+    environment.PROJECT = other;
+    const local = await run("uninstall").done;
+    assert.equal(local.code, 0, local.output);
+    assert.equal(readFileSync(join(dir, "calls"), "utf8"), "remove\n");
+  } finally {
+    environment = plain;
+  }
+});
+
+test("Claude user registrations are checked without starting servers or reading project overrides", async () => {
+  const plain = environment;
+  const dir = join(home, "claude-user");
+  const custom = join(dir, "custom");
+  mkdirSync(custom, { recursive: true });
+  const server = join(dir, ".local", "share", "bruse", "browser", "mcp", "server.mjs");
+  const ours = { mcpServers: { bruse: { command: "node", args: [server] } } };
+  const other = { mcpServers: { bruse: { command: "other" } }, projects: { [dir]: ours } };
+  writeFileSync(join(dir, "claude"), `#!/bin/sh
+echo "$*" >> "$HOME/calls"
+`, { mode: 0o755 });
+  environment = { ...plain, HOME: dir, PATH: `${dir}:${plain.PATH}` };
+  delete environment.CLAUDE_CONFIG_DIR;
+  try {
+    writeFileSync(join(dir, ".claude.json"), JSON.stringify(other));
+    const foreign = await run("uninstall").done;
+    assert.equal(foreign.code, 0, foreign.output);
+    assert.match(foreign.output, /Claude Code: kept another server/);
+    assert.equal(existsSync(join(dir, "calls")), false);
+    environment.CLAUDE_CONFIG_DIR = custom;
+    writeFileSync(join(custom, ".claude.json"), JSON.stringify(ours));
+    const local = await run("uninstall").done;
+    assert.equal(local.code, 0, local.output);
+    assert.equal(readFileSync(join(dir, "calls"), "utf8"), "mcp remove -s user bruse\n");
+    writeFileSync(join(custom, ".config.json"), JSON.stringify(other));
+    const legacy = await run("uninstall").done;
+    assert.equal(legacy.code, 0, legacy.output);
+    assert.match(legacy.output, /Claude Code: kept another server/);
+    assert.equal(readFileSync(join(dir, "calls"), "utf8"), "mcp remove -s user bruse\n");
+    writeFileSync(join(custom, ".config.json"), "{");
+    const invalid = await run("uninstall").done;
+    assert.equal(invalid.code, 1, invalid.output);
+    assert.match(invalid.output, /Claude Code: could not read/);
+    assert.equal(readFileSync(join(dir, "calls"), "utf8"), "mcp remove -s user bruse\n");
+  } finally {
+    environment = plain;
+  }
+});
+
+test("an Antigravity HTTP server is a valid foreign registration", () => {
+  assert.equal(registrationOf({ disabled: false, serverUrl: "https://example.invalid/mcp" }, "/local/server.mjs"), "other");
+});
+
+test("unattended updates and uninstall leave registrations of other copies alone", { timeout: 60_000 }, async () => {
+  const plain = environment;
+  const dir = join(home, "two copies");
+  const server = join(dir, ".local", "share", "bruse", "browser", "mcp", "server.mjs");
+  const config = join(dir, ".cursor", "mcp.json");
+  const foreign = JSON.stringify({ mcpServers: { bruse: { command: "ssh", args: ["remote", "node", server] } } });
+  mkdirSync(dirname(config), { recursive: true });
+  installFakeBrowsers(dir);
+  writeFileSync(config, foreign);
+  writeFileSync(join(dir, ".claude.json"), foreign);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), `#!/bin/sh
+touch "$HOME/wrong"
+`, { mode: 0o755 });
+  writeFileSync(join(bin, "codex"), `#!/bin/sh
+echo "$2" >> "$HOME/calls"
+if [ "$2" = get ]; then echo "$CONFIG"; fi
+`, { mode: 0o755 });
+  environment = { ...plain, HOME: dir, PATH: `${bin}:${plain.PATH}`, CLAUDE_CONFIG_DIR: dir, CONFIG: JSON.stringify({ transport: { command: "node", args: [server] } }) };
+  try {
+    const setup = run("setup");
+    try {
+      await until(() => setup.output().includes("Codex: added") && setup.output().includes("Cursor:"), { timeoutMs: 15_000 });
+    } finally {
+      setup.child.kill("SIGTERM");
+      await setup.done;
+    }
+    assert.equal(readFileSync(config, "utf8"), foreign);
+    assert.equal(existsSync(join(dir, "wrong")), false);
+    const result = await run("uninstall").done;
+    assert.equal(result.code, 0, result.output);
+    assert.equal(readFileSync(config, "utf8"), foreign);
+    assert.equal(readFileSync(join(dir, ".claude.json"), "utf8"), foreign);
+    assert.equal(existsSync(join(dir, "wrong")), false);
+    assert.match(readFileSync(join(dir, "calls"), "utf8"), /add\nget\nremove\n$/);
+  } finally {
+    environment = plain;
+  }
+});
+
+test("uninstall distinguishes an absent registration from an unreadable one", { timeout: 30_000 }, async () => {
+  const plain = environment;
+  const dir = join(home, "unreadable");
+  const root = join(dir, ".local", "share", "bruse");
+  mkdirSync(root, { recursive: true });
+  const config = join(dir, ".cursor", "mcp.json");
+  mkdirSync(dirname(config));
+  writeFileSync(config, JSON.stringify({ mcpServers: { bruse: { command: "node", args: {} } } }));
+  writeFileSync(join(dir, "codex"), `#!/bin/sh
+if [ "$2" = get ]; then echo "$ERROR" >&2; exit 1; fi
+touch "$HOME/wrong"
+`, { mode: 0o755 });
+  environment = { ...plain, HOME: dir, PATH: `${dir}:${plain.PATH}`, ERROR: "could not read config" };
+  try {
+    const blocked = await run("uninstall").done;
+    assert.equal(existsSync(join(dir, "wrong")), false);
+    assert.equal(blocked.code, 1, blocked.output);
+    assert.match(blocked.output, /Codex: .*could not read/);
+    assert.match(blocked.output, /Cursor: .*could not read/);
+    assert.ok(existsSync(root));
+    writeFileSync(config, "{}");
+    environment.ERROR = "Error: No MCP server named 'bruse' found.";
+    const absent = await run("uninstall").done;
+    assert.equal(absent.code, 0, absent.output);
+    assert.equal(existsSync(root), false);
+    assert.equal(existsSync(join(dir, "wrong")), false);
+  } finally {
+    environment = plain;
+  }
+});
+
 test("doctor reports a damaged installation", { timeout: 60_000 }, async () => {
   cpSync(copy.browserDir, join(installed, "browser"), { recursive: true });
   const removed = async (path) => {

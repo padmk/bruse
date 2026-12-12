@@ -111,14 +111,8 @@ async function chooseClients(clients, requested) {
     if (unknown.length) fail(`Unknown or not installed client: ${unknown.join(", ")}. Found: ${choices.join(", ") || "none"}.`);
     return of(ids);
   }
-  if (!process.stdin.isTTY) {
-    if (!clients.length) return clients;
-    // Each installation on its own: an update does not register a new installation of a chosen product.
-    const registered = clients.filter((client) => client.registration()?.path);
-    if (registered.length) return registered;
-    fail(`Choose the agent clients to register with: bruse setup --clients ${choices.join(",")} (any subset of these).`);
-  }
-  if (clients.length < 2) return clients;
+  // Without a selection, decide for each installation immediately before registering it.
+  if (!process.stdin.isTTY || clients.length < 2) return null;
   step("Agent clients found");
   choices.forEach((id, i) => note(`${i + 1}. ${of([id]).map((client) => client.name).join(" and ")}`));
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
@@ -137,10 +131,25 @@ async function registerServer(requested) {
   const found = agentClients();
   const clients = await chooseClients(found, requested);
   step("Registering the MCP server");
-  for (const client of found.filter((client) => !clients.includes(client))) note(`${client.name}: skipped (add it later with \`bruse setup --clients ${clientId(client)}\`)`);
   let failed = 0;
-  for (const client of clients) {
-    const result = client.add(command);
+  let selected = 0;
+  for (const client of found) {
+    if (clients && !clients.includes(client)) {
+      note(`${client.name}: skipped (add it later with \`bruse setup --clients ${clientId(client)}\`)`);
+      continue;
+    }
+    const state = client.registration();
+    if (state === "unknown") {
+      failed++;
+      note(`${client.name}: failed (could not read its MCP configuration)`);
+      continue;
+    }
+    if (!clients && state !== "installed" && !(process.stdin.isTTY && state === "missing")) {
+      note(`${client.name}: ${state === "other" ? "kept another server's registration" : "skipped"}`);
+      continue;
+    }
+    selected++;
+    const result = client.add(command, state);
     if (result.status === 0) note(`${client.name}: added`);
     else {
       failed++;
@@ -150,6 +159,11 @@ async function registerServer(requested) {
   if (!found.length) {
     note("No supported agent client found. Add this stdio server to your MCP client:");
     note(`  ${command.map((part) => JSON.stringify(part)).join(" ")}`);
+  }
+  if (found.length && !clients && !selected) {
+    if (failed) fail("Check the unreadable MCP configurations above and run setup again.");
+    const choices = [...new Set(found.map(clientId))];
+    fail(`Choose the agent clients to register with: bruse setup --clients ${choices.join(",")} (any subset of these).`);
   }
   return failed === 0;
 }

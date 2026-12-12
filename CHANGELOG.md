@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Automatic setup and uninstall preserve other servers registered as `bruse`. Claude Code and Codex checks use the user registration even inside a project with an override. An unreadable registration blocks removal of the installed files.
 - **A text field after a long page stays in the accessibility tree.** `getAXState()` lists at most 3000 elements in document order, so in a long chat (a Gemini conversation with a research report) the composer after the history was cut off and the page could not be typed into by element number. Text fields and the focused element past the limit are now still listed, up to 20 of them, and work like any other element.
 
 ## 0.28.0

@@ -5,9 +5,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { homedir, platform } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { moreClients, runClient } from "./clients.mjs";
+import { cliActions, moreClients, registrationOf, runClient } from "./clients.mjs";
 import { DATA_DIR } from "../browser/mcp/config.mjs";
 
 export { installedBrowser } from "./browsers.mjs";
@@ -92,56 +92,42 @@ export const FORMER_CLIENT_IDS = new Map([
 ]);
 
 // A CLI's answer for a server it does not know; any other failure leaves the registration unknown.
-const NOT_REGISTERED = /No MCP server named/i;
+const NOT_REGISTERED = /^(?:Error: )?No MCP server named\b/im;
+
+/** @returns {import("./clients.mjs").Registration} */
+function codexRegistration(codex) {
+  // Codex 0.177.3 reads project overrides in trusted folders, but add and remove
+  // write the global entry. Query outside the caller's project and home directory.
+  const home = process.env.CODEX_HOME;
+  const result = runClient(resolve(codex), ["mcp", "get", MCP_NAME, "--json"], {
+    cwd: "/",
+    env: home ? { CODEX_HOME: resolve(home) } : {},
+  });
+  if (result.status !== 0) {
+    return result.status === 1 && NOT_REGISTERED.test(`${result.stdout}\n${result.stderr}`) ? "missing" : "unknown";
+  }
+  try {
+    const config = JSON.parse(result.stdout);
+    return registrationOf(config.transport ?? config, serverPath);
+  } catch {
+    return "unknown";
+  }
+}
 
 // The agent clients found on this machine, each with how to read, add and remove the registration.
-// add() replaces an earlier registration. registration() returns { path } for a registered server,
-// { path: null } when the client says there is none, and null when it could not tell.
+// registration() distinguishes this installation, another server, a missing entry and a failed read.
 export function agentClients() {
   const clients = [];
-  const claude = onPath("claude") ?? [join(homedir(), ".local", "bin", "claude"), join(homedir(), ".claude", "local", "claude")].find(existsSync);
-  if (claude) {
-    clients.push({
-      name: "Claude Code",
-      choice: "Claude",
-      add: (command) => {
-        runClient(claude, ["mcp", "remove", "-s", "user", MCP_NAME]);
-        return runClient(claude, ["mcp", "add", "-s", "user", MCP_NAME, "--", ...command]);
-      },
-      remove: () => runClient(claude, ["mcp", "remove", "-s", "user", MCP_NAME]),
-      // `claude mcp get` prints the arguments joined by spaces on an "Args:" line, so a path with spaces
-      // can only be recognized, not split out.
-      registration: () => {
-        const result = runClient(claude, ["mcp", "get", MCP_NAME], { timeout: 30_000 });
-        if (result.status !== 0) return NOT_REGISTERED.test(`${result.stdout}${result.stderr}`) ? { path: null } : null;
-        const args = result.stdout.match(/^\s*Args:\s*(.+)$/m)?.[1].trim();
-        return args ? { path: args.endsWith(serverPath) ? serverPath : args } : null;
-      },
-    });
-  }
   const codex = onPath("codex");
   if (codex) {
     clients.push({
       name: "Codex",
-      add: (command) => {
-        runClient(codex, ["mcp", "remove", MCP_NAME]);
-        return runClient(codex, ["mcp", "add", MCP_NAME, "--", ...command]);
-      },
-      remove: () => runClient(codex, ["mcp", "remove", MCP_NAME]),
-      registration: () => {
-        const result = runClient(codex, ["mcp", "get", MCP_NAME, "--json"]);
-        if (result.status !== 0) return NOT_REGISTERED.test(`${result.stdout}${result.stderr}`) ? { path: null } : null;
-        try {
-          const config = JSON.parse(result.stdout);
-          return { path: (config.transport?.args ?? config.args ?? []).at(-1) ?? null };
-        } catch {
-          return null;
-        }
-      },
+      ...cliActions({ path: codex, add: ["mcp", "add", MCP_NAME, "--"], remove: ["mcp", "remove", MCP_NAME] }),
+      registration: () => codexRegistration(codex),
     });
   }
   // By name, which keeps clients of the same family next to each other.
-  return [...clients, ...moreClients(onPath, MCP_NAME)].sort((a, b) => a.name.localeCompare(b.name));
+  return [...clients, ...moreClients(onPath, MCP_NAME, serverPath)].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 // BROWSER_CONTROL_TRASH_DIR stands in for the Trash, so tests keep what they discard out of the user's Trash.
