@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.30.0
 
 - **Pinned tabs stay open.** Agents get "Refused: tab … is pinned by the user" when they try to close, unpin, move to another window, group or discard a tab you pinned, through `tab.close()`, management calls or raw `Page.close`. Closing a window that holds a pinned tab is refused before any of its tabs close. An agent tab you pin stays when its session ends. Agents can no longer pin or unpin tabs.
 - **See connection and access at a glance.** The toolbar popup shows whether the local hub is connected, which tabs agents can use and which requests need attention. Each shared tab has one **Stop** action. Pause and resume stay visible while you scroll.
