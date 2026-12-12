@@ -321,6 +321,9 @@ The `js` tool repeats these rules in its documentation, which the first call ret
     that the tab stays open.
   - Tabs an agent opens through the browser's management functions (a new window, a duplicated tab)
     are its own, like the tabs it opens directly, and close when its session ends.
+  - Pinned tabs stay open. In every access mode, agents cannot close, unpin, move to another window,
+    group or discard a tab you pinned, or close a window that holds one, and they cannot pin tabs
+    themselves. An agent tab you pin stays when its session ends. Page scripts can still call `window.close()`, as above.
 
   Under **Access** in the popup you can let agents use all tabs instead. Shares end when the browser
   restarts. A shared tab is shared with every agent session, not with one, and nothing locks it to one

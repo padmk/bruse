@@ -391,6 +391,18 @@ export async function detach(tabId) {
   await chrome.debugger.detach({ tabId }).catch(ignore("the debugger is detached already, or the tab is gone"));
 }
 
+// A pinned tab is the user's to close: closeTab refuses it on every route (an agent's close, a window's
+// close, raw Page.close, a session's cleanup), checked with the pause right before the tab goes.
+/** @param {number} tabId */
+export const pinnedError = (tabId) => `Refused: tab ${tabId} is pinned by the user, so agents cannot close, unpin, move, group or discard it. Leave it open; only the user can unpin it.`;
+
+/** @param {number} tabId */
+async function requireUnpinned(tabId) {
+  // A tab that is gone already fails at its removal instead, which reports it.
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (tab?.pinned) throw new Error(pinnedError(tabId));
+}
+
 // How long a tab gets to close before closeTab reports that it stayed open.
 const CLOSE_TIMEOUT_MS = 10_000;
 // How long closeTab waits for the tab to report its dialogs before it closes the tab.
@@ -402,9 +414,9 @@ const CLOSE_ENABLE_WAIT_MS = 1_000;
 // call never settles. So the debugger is attached while the tab closes and accepts every dialog of the
 // tab, also one that was open before. This is the extension's own work on a tab the caller may close,
 // so it does not ask the access gate; it sends the page nothing but those answers.
-// Every close, by an agent or by session cleanup, passes here. While agents are paused no tab closes,
-// and `check` (which throws to refuse, for an agent's close whether the session may still close the tab)
-// must hold too: both are asked before the debugger attaches, before each answer to a dialog and again
+// Every close, by an agent or by session cleanup, passes here. While agents are paused no tab closes, a
+// tab the user pinned never closes, and `check` (which throws to refuse, for an agent's close whether
+// the session may still close the tab) must hold too: both are asked before the debugger attaches, before each answer to a dialog and again
 // right before the tab is removed, since preparing the close takes a while. A refused close leaves the tab open and rejects.
 /** @param {number} tabId @param {{ check?: () => Promise<void> }} [options] */
 export async function closeTab(tabId, { check } = {}) {
@@ -414,6 +426,8 @@ export async function closeTab(tabId, { check } = {}) {
     await Promise.all([isPaused().then((paused) => {
       if (paused) throw new Error(PAUSED_ERROR);
     }), check?.()]);
+    // After `check`, so that a refusal tells nothing of a tab the session may not see.
+    await requireUnpinned(tabId);
     if (close.paused) throw new Error(PAUSED_ERROR);
   };
   closes.add(close);

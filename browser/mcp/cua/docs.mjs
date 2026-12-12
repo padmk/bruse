@@ -133,6 +133,10 @@ interface PlaywrightAPI {             // locators: getByRole/getByText/getByLabe
   ends unless marked with \`markDeliverable()\` or \`markHandoff()\`; marked tabs then leave the group.
   Other tabs bound with \`getTab\` belong to the user and stay. By default a tab the user shared can be used,
   reloaded and navigated, but not closed or discarded through the API (page scripts can still close it).
+- A tab the user pinned is theirs to keep: closing it (\`tab.close()\`, \`tabs.remove\`, raw \`Page.close\`),
+  unpinning, moving it to another window, grouping or discarding it, and closing a window that holds it, is
+  refused with "Refused: … pinned by the user". Leave it open. Pinning and unpinning are the user's too
+  (\`tabs.update\` with \`pinned\` is refused).
 - A JavaScript dialog blocks the page; handle it with \`getJsDialog()\`. Notifications about dialogs and new
   tabs opened by the page are appended to the tool result.
 - When a step needs the user on your tab, save \`const step = await tab.requestHandoff("login")\` and stop working

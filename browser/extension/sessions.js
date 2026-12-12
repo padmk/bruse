@@ -474,7 +474,7 @@ export async function agentTabs() {
 
 
 // Closes the session's unmarked tabs (those it opened and those its pages opened) and forgets the
-// session. Its marked tabs leave the agent group: they are the user's now. When no live session has a
+// session. Its marked and pinned tabs leave the agent group: they are the user's now. When no live session has a
 // tab in a window's group anymore, the remaining tabs (ones the user moved there or opened from an agent
 // page) leave it too, so the group goes away. While agents are paused, a session that owns tabs is only
 // noted as ended (pausedEnds), and all this happens when the user resumes.
@@ -503,6 +503,8 @@ async function endSessionNow(sessionId, cause, superseded = () => false) {
     if (endedSessions.get(sessionId) === cause) endedSessions.delete(sessionId);
   };
   const state = await load();
+  // A tab the user pinned is kept like a marked one; closeTab would refuse it anyway.
+  const pinned = new Set((await chrome.tabs.query({ pinned: true })).map((tab) => tab.id));
   if (await isPaused()) return keepUntilResume(state, sessionId, cause);
   if (superseded()) {
     forget();
@@ -519,7 +521,7 @@ async function endSessionNow(sessionId, cause, superseded = () => false) {
   const ended = {};
   for (const [tabId, entry] of Object.entries(state.tabs)) {
     if (entry.sessionId !== sessionId) continue;
-    if (isKept(entry.mark)) kept.push(Number(tabId));
+    if (isKept(entry.mark) || pinned.has(Number(tabId))) kept.push(Number(tabId));
     else toClose.push(Number(tabId));
     ended[tabId] = entry;
     state.closing[tabId] = entry;

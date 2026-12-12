@@ -27,8 +27,10 @@ MCP server (hub) ◀──WebSocket 127.0.0.1:47615──▶ extension ──chr
   While open, `popup.js` receives the hub's verified connection state over a popup-only runtime port.
   It reads tab access, pause and handoffs from the same stores the worker uses. The [artwork guide](brand/README.md)
   covers the two icon masters, the popup states and how to regenerate the PNGs.
-  `sessions.js` tracks tab ownership and closes unmarked tabs when their session ends or the hub
-  stops listing the session for a while. `downloads.js` pairs downloads with the tabs that started
+  `sessions.js` tracks tab ownership and closes unmarked, unpinned tabs when their session ends or the hub
+  stops listing the session for a while. Every tab close passes `closeTab` in `cdp.js`, which refuses a
+  pinned tab right before it goes; the `browser.manage` handler in `service-worker.js` refuses management
+  calls that pin or unpin a tab, and those that would move, group or discard a pinned one. `downloads.js` pairs downloads with the tabs that started
   them, and `created-tabs.js` tells which tabs of a new window the window's creation opened. `shared.js` is the one owner of what the extension and the MCP server must agree on (hub
   port, the requests the extension takes and how each is checked, management method allow-list, which input counts as the agent's press and for how long,
   password manager element names, the unresponsive-page error, the extension code fingerprint that

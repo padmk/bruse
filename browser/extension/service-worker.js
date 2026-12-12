@@ -3,7 +3,7 @@
 // logic lives in the MCP server.
 
 import { ALL_TABS, accessMode, anyoneMayAccess, audienceOf, bothAudiences, endShareOfClosedTab, existingTab, mayAccess, mayRearrange, requireAccess, requireAgentEffect, requireOwnTab, seesWindow, visibleTabs } from "./access.js";
-import { attachedTabIds, cdp, closeTab, consoleLogs, detach, hasNoPage, networkRequests, onCdpEvent, openDialog, setDebugGate, tabState } from "./cdp.js";
+import { attachedTabIds, cdp, closeTab, consoleLogs, detach, hasNoPage, networkRequests, onCdpEvent, openDialog, pinnedError, setDebugGate, tabState } from "./cdp.js";
 import { waitForDownload } from "./downloads.js";
 import { PAUSED_ERROR, isPaused } from "./pause.js";
 import { agentTabs, createAgentTab, createAgentTabs, endSession, onTabOpened, openingSession, setLiveSessions } from "./sessions.js";
@@ -367,6 +367,11 @@ const handlers = {
     // The debugger gate asks again as the command is sent (see setDebugGate below).
     const ends = TAB_ENDING_CDP.has(method);
     if (ends) await requireOwnTab(request, tabId);
+    // Page.close closes the tab, so it closes it as every close does (see closeTab), which a pinned tab refuses.
+    if (method === "Page.close") {
+      await closeTab(tabId, { check: closeCheck(request, tabId) });
+      return {};
+    }
     if (method === "Page.navigateToHistoryEntry") await historyEntry(tabId, params?.entryId, sessionId, request);
     if (method === "Page.navigate" && !sessionId) {
       const withinBlankPage = await navigateWithinBlankPage(tabId, params, request);
@@ -392,7 +397,17 @@ const handlers = {
     checkManagementArguments(namespace, method, args);
     const call = await withDefaults(namespace, method, args);
     const needs = await managementNeeds(namespace, method, call);
-    const gate = () => requireAgentEffect(request, needs);
+    // A pinned tab is the user's to keep (see closeTab), so pinning stays the user's: agents can neither
+    // pin a tab, which would make it one they cannot close, nor unpin one. Moving a pinned tab to another
+    // window or grouping it unpins it, so every rearrangement of a pinned tab is refused.
+    if (namespace === "tabs" && method === "update" && isRecord(call[1]) && call[1].pinned !== undefined) {
+      throw new Error("Refused: pinning and unpinning tabs is the user's; agents cannot change it");
+    }
+    // Access first, so that a refusal tells nothing of a tab the session may not see.
+    const gate = async () => {
+      await requireAgentEffect(request, needs);
+      await refusePinned(needs.rearrange);
+    };
     // Refused before any of its own preparation, and checked again right before it takes effect.
     await gate();
     const own = OPENING_METHODS[`${namespace}.${method}`] ?? CLOSING_METHODS[`${namespace}.${method}`] ?? LEAVING_METHODS[`${namespace}.${method}`];
@@ -568,6 +583,15 @@ async function managementNeeds(namespace, method, args) {
   return needs;
 }
 
+// Refuses a management call that would rearrange a tab the user pinned (see the browser.manage handler).
+/** @param {number[]} tabIds */
+async function refusePinned(tabIds) {
+  for (const tabId of tabIds) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (tab?.pinned) throw new Error(pinnedError(tabId));
+  }
+}
+
 // The check an agent's close of one tab passes right before the tab goes (see closeTab).
 /** @param {AgentRequest} request @param {number} tabId @returns {() => Promise<void>} */
 const closeCheck = (request, tabId) => () => requireAgentEffect(request, { rearrange: [tabId] });
@@ -586,10 +610,13 @@ const CLOSING_METHODS = {
   "tabs.remove": async (request, args) => {
     await Promise.all(tabIdsOf("remove", args).map((tabId) => closeTab(tabId, { check: closeCheck(request, tabId) })));
   },
-  // A window goes with its last tab.
+  // A window goes with its last tab. A window that holds a tab the user pinned is refused whole, before
+  // any of its tabs close; closeTab still refuses a tab pinned while the others close.
   "windows.remove": async (_request, [windowId], gate) => {
     if (typeof windowId !== "number") throw new Error(`Name the window by its ID, not ${JSON.stringify(windowId)}`);
     const tabs = await chrome.tabs.query({ windowId });
+    const pinned = tabs.filter((tab) => tab.pinned).map(idOf);
+    if (pinned.length) throw new Error(`Refused: window ${windowId} holds ${pinned.length === 1 ? "tab" : "tabs"} ${pinned.join(", ")} pinned by the user, so agents cannot close it. Close its other tabs one by one instead.`);
     if (!tabs.length) {
       await gate();
       return chrome.windows.remove(windowId);

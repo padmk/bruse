@@ -156,7 +156,7 @@ test("a shared tab does not make its window the session's", async () => {
   await assert.rejects(s.js(`await m.tabs.update(${shared.id}, { active: true });`), /holds tabs that are not this session's/);
   // A share leaves the tab's place in the tab strip to the user.
   const layout = /its place in the tab strip stays the user's/;
-  await assert.rejects(s.js(`await m.tabs.update(${shared.id}, { pinned: true });`), layout);
+  await assert.rejects(s.js(`await m.tabs.update(${shared.id}, { pinned: true });`), /pinning and unpinning tabs is the user's/);
   await assert.rejects(s.js(`await m.tabs.move(${shared.id}, { index: 0 });`), layout);
   await assert.rejects(s.js(`await m.tabs.group({ tabIds: [${shared.id}] });`), layout);
   await assert.rejects(s.js(`await m.tabs.ungroup(${shared.id});`), layout);
@@ -174,7 +174,7 @@ test("a shared tab does not make its window the session's", async () => {
   }
   await s.js(`await bound.reload();`);
   await s.js(`await bound.goto(${JSON.stringify(url("/page?window-shared"))});`);
-  await s.js(`await m.tabs.update(${own.tabId}, { pinned: true });`);
+  await s.js(`await m.tabs.update(${own.tabId}, { muted: true });`);
   assert.ok((await json(s, "await m.windows.getAll()")).some((window) => window.id === shared.windowId), "the window stays visible");
   await s.js(`await m.windows.update(${own.id}, { width: 700 });`);
   await s.js(`await m.tabs.update(${own.tabId}, { active: true });`);
