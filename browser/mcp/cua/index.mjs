@@ -75,6 +75,19 @@ function tabSummary(tab) {
   };
 }
 
+// Tabs that the user has not shared stay out of the lists; the agent learns how many there are and
+// how to ask for one.
+function hiddenTabsNote(count) {
+  if (!count) return null;
+  return `${count} other tab${count === 1 ? " is" : "s are"} open in the browser but not shared with agents. To work in one, ask the user to switch to it and click "Share this tab" in the ${PRODUCT_NAME} toolbar popup.`;
+}
+
+function checkBrowser(id) {
+  if (id !== undefined && String(id) !== BROWSER_ID && !/^(chrome|brave|browser|extension)$/i.test(String(id))) {
+    throw new Error(`Unknown browser "${id}"; the connected browser is "${BROWSER_ID}"`);
+  }
+}
+
 // One instance per REPL session: tracks bound tabs (so element numbers persist), shown documentation
 // and notifications to report after each call. After dispose() every browser call of the instance
 // fails, so code left over from a reset REPL (timers, un-awaited promises) sends no more requests; the
@@ -145,25 +158,12 @@ export function createCua() {
     return { id: BROWSER_ID, name, family: name.toLowerCase(), type: "extension", hiddenTabs: access?.hiddenTabs ?? 0 };
   }
 
-  // Tabs that the user has not shared stay out of the lists; the agent learns how many there are and
-  // how to ask for one.
-  function hiddenTabsNote(count) {
-    if (!count) return null;
-    return `${count} other tab${count === 1 ? " is" : "s are"} open in the browser but not shared with agents. To work in one, ask the user to switch to it and click "Share this tab" in the ${PRODUCT_NAME} toolbar popup.`;
-  }
-
   let versionWarned = false;
 
   function showDocumentation() {
     if (documentationShown) return;
     documentationShown = true;
     emitText(BROWSER_DOCUMENTATION);
-  }
-
-  function checkBrowser(id) {
-    if (id !== undefined && String(id) !== BROWSER_ID && !/^(chrome|brave|browser|extension)$/i.test(String(id))) {
-      throw new Error(`Unknown browser "${id}"; the connected browser is "${BROWSER_ID}"`);
-    }
   }
 
   async function listTabs() {
