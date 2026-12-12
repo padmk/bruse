@@ -236,6 +236,13 @@ The `js` tool repeats these rules in its documentation, which the first call ret
   `await tab.waitForChange({timeoutMs: 5000})`. This returns the first observed change in the same
   view, including navigation or a dialog. Focus alone and filtered text are ignored. Brief changes
   between samples can be missed. Verify the specific result before retrying an action.
+- **Visual changes.** Keep `const before = await tab.screenshotBaseline()` before an action and run
+  `const diff = await tab.compareScreenshot(before, {threshold: 5})` afterwards. The result gives
+  `changedPixels`, a fraction in `ratio` and a CSS pixel rectangle. When `diff.bounds` is non-null,
+  inspect just that area with `await nodeRepl.emitImage(await tab.screenshot({clip: diff.bounds}))`.
+  The reference stays in memory. Keep the same tab and viewport dimensions, up to 8192 per side and
+  8,388,608 pixels in total. Scrolling and animations count as changes. If a background tab supplies
+  no frame within 10 seconds, viewport captures fail. Use the accessibility tree or retry after an update.
 - **Printing.** `const pdf = await tab.pdf({pageRanges: "1-3, 5", printBackground: true})` returns
   PDF bytes in memory, up to 32 MiB. Defaults are all pages, A4 portrait, 10 mm margins and scale 1.
   The browser runs the site's print styles and print handlers. Select fewer pages for large reports.

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Wait for a visible result.** `tab.waitForChange()` returns the next change since the last accessibility snapshot in the same view. Quiet pages need fewer full reads. A failed silent screenshot leaves the next change available.
+- **Compare screenshots.** `tab.screenshotBaseline()` and `tab.compareScreenshot()` report the number of changed pixels and the rectangle to inspect. Viewport captures wait up to 10 seconds for a frame. Captures are withheld if access ends during capture.
 - **Export a page to PDF.** `tab.pdf()` returns an in-memory document with configurable paper size, margins, scale and page ranges.
 - **See controls and feedback on a long page.** Pass `{ interactiveOnly: true }` to `getAXState()`, `getAXStateAndScreenshot()`, `createBrowserTab()` or `getTab()`. Alerts and status messages stay visible. The view counts the elements it filters out, which take no space in the element limit. Switching views gives a fresh list with stable numbers. Focus has priority when the extra fields fill up.
 - Accessibility snapshots flag likely human verification and access denial on short English and Polish pages, including in compact views and diffs.

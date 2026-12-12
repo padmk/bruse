@@ -11,6 +11,7 @@ operated in the background: input does not move the user's cursor or focus the b
 type Vec2 = [x: number, y: number];
 type ObservationOptions = { emit?: boolean };              // emit: false returns without displaying
 type StateOptions = ObservationOptions & { disableDiffing?: boolean; interactiveOnly?: boolean };
+type Baseline = { readonly width: number; readonly height: number }; // keep the original object
 type Direction = "up" | "down" | "left" | "right" | "u" | "d" | "l" | "r";
 type MouseButton = "left" | "right" | "middle" | "l" | "r" | "m";
 type ClickOptions = { mouseButton?: MouseButton; clickCount?: number; key?: string /* modifier chord, e.g. "shift" */; durationMs?: number; force?: boolean /* click an element even if another element covers it */; fast?: boolean /* jump and click at once, ~0.2 s quicker; some sites (Gemini) then treat the page as automated */ };
@@ -44,6 +45,8 @@ interface Tab {
   goto(url: string): Promise<void>; back(): Promise<void>; forward(): Promise<void>; reload(): Promise<void>; close(): Promise<void>; // back and forward go one history entry, also one the browser's Back button would skip
   url(): Promise<string | undefined>; title(): Promise<string | undefined>;
   pdf(options?: { format?: "A3" | "A4" | "A5" | "Letter" | "Legal"; marginMm?: number; scale?: number; pageRanges?: string; landscape?: boolean; printBackground?: boolean; preferCSSPageSize?: boolean }): Promise<Uint8Array>; // A4, 10 mm margins, 32 MiB max, no file written
+  screenshotBaseline(): Promise<Baseline>; // visible viewport only
+  compareScreenshot(baseline: Baseline, options?: { threshold?: number }): Promise<{ width: number; height: number; changedPixels: number; ratio: number; bounds: { x:number; y:number; width:number; height:number } | null }>; // pass non-null bounds to screenshot({clip: bounds})
   screenshot(options?: { fullPage?: boolean; clip?: { x: number; y: number; width: number; height: number } }): Promise<Uint8Array>; // not displayed
   getJsDialog(): Promise<undefined | { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; accept(text?: string): Promise<void>; dismiss(): Promise<void> }>;
   markDeliverable(): Promise<void>;   // keep this agent tab open after the session ends (a result for the user)
@@ -111,6 +114,9 @@ interface PlaywrightAPI {             // locators: getByRole/getByText/getByLabe
 - Prefer element indexes over coordinates. Use screenshots when the tree does not show what you need.
 - For delayed updates use \`await tab.click(n); await tab.waitForChange()\` after an AX read. It ignores focus alone
   and filtered text. Verify the outcome. A timeout preserves the previous view and does not mean the action failed.
+- For pixel changes keep \`const before = await tab.screenshotBaseline()\` and print \`await tab.compareScreenshot(before)\`
+  on the same tab and viewport. A channel difference above threshold (0 to 255, default 0) counts as a change.
+  If a background tab supplies no frame within 10 s, use the accessibility tree or retry after a page update.
 - \`getAXState()\`, \`getScreenshot()\` and \`getState()\` display their result; use \`nodeRepl.write(value)\` and
   \`await nodeRepl.emitImage(bytes)\` for anything else.
 - REPL state persists across calls: \`const tab = …\` at the top level stays available. \`js_reset\` clears it.

@@ -13,6 +13,7 @@ import { emitImage, emitText } from "./output.mjs";
 import { waitForChange } from "./change-wait.mjs";
 import { pageNotice } from "./page-notice.mjs";
 import { printPdf } from "./pdf.mjs";
+import { captureScreenshot, screenshotBaseline, compareScreenshot, forgetScreenshots } from "./screenshot-diff.mjs";
 import { FOCUSED_FRAME, PASTE_INTO_FOCUSED, SELECT_TEXT, SET_VALUE } from "./page-scripts.mjs";
 import { ignore } from "../../extension/shared.js";
 
@@ -58,10 +59,6 @@ const NAVIGATED_MESSAGE = "The page or the element's frame loaded a new document
 const DIRECTIONS = { up: [0, -1], u: [0, -1], down: [0, 1], d: [0, 1], left: [-1, 0], l: [-1, 0], right: [1, 0], r: [1, 0] };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function toBytes(base64) {
-  return new Uint8Array(Buffer.from(base64, "base64"));
-}
 
 function urlMatches(url, pattern) {
   if (isRegExp(pattern)) return pattern.test(url);
@@ -374,20 +371,7 @@ export class Tab {
   // open JavaScript dialog answers neither the capture nor the reading of its size, so that fails at once.
   /** @param {{ fullPage?: boolean, clip?: { x: number, y: number, width: number, height: number, scale?: number } }} [options] */
   async captureScreenshot({ fullPage = false, clip } = {}) {
-    const { dialog } = await this.pageState();
-    if (dialog) throw new Error(`A JavaScript ${dialog.type} dialog is open on this tab (${JSON.stringify(dialog.message)}), and the page cannot be captured behind it; handle it with getJsDialog() first`);
-    // A full-page capture of a long page can take a while.
-    const cdp = this.cdpSender(null, { timeoutMs: PAGE_CODE_MS });
-    const [metrics, ratio] = await Promise.all([cdp("Page.getLayoutMetrics"), this.evaluateInPage("devicePixelRatio").catch(() => 1)]);
-    const viewport = metrics.cssVisualViewport;
-    const size = metrics.cssContentSize ?? metrics.contentSize;
-    const scale = 1 / (ratio || 1);
-    let region;
-    if (clip) region = { x: viewport.pageX + clip.x, y: viewport.pageY + clip.y, width: clip.width, height: clip.height };
-    else if (fullPage) region = { x: 0, y: 0, width: size.width, height: size.height };
-    else region = { x: viewport.pageX, y: viewport.pageY, width: viewport.clientWidth, height: viewport.clientHeight };
-    const { data } = await cdp("Page.captureScreenshot", { format: "jpeg", quality: 80, captureBeyondViewport: fullPage, clip: { ...region, scale } });
-    return toBytes(data);
+    return captureScreenshot(this, { fullPage, clip });
   }
 
   async getScreenshot({ emit = true } = {}) {
@@ -415,6 +399,14 @@ export class Tab {
   /** @param {import("./pdf.mjs").PdfOptions} [options] */
   async pdf(options = {}) {
     return printPdf(this, options);
+  }
+
+  async screenshotBaseline() {
+    return screenshotBaseline(this);
+  }
+
+  async compareScreenshot(baseline, options = {}) {
+    return compareScreenshot(this, baseline, options);
   }
 
   async screenshot(options = {}) {
@@ -610,6 +602,7 @@ export class Tab {
   async close() {
     await this.context.call("tabs.close", { tabId: this.tabId });
     this.context.forget(this.id);
+    forgetScreenshots(this);
     // REPL variables can still hold this tab after the browser confirmed its removal.
     this.tracker.reset(null);
     this.lastAX = null;
