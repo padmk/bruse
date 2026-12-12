@@ -256,15 +256,22 @@ export async function startSession(serverPath, { stateDir, env = {} } = {}) {
   createInterface({ input: child.stdout }).on("line", (line) => {
     const message = JSON.parse(line);
     pending.get(message.id)?.(message);
-    pending.delete(message.id);
+  }).on("close", () => {
+    // Cancelled MCP calls have no reply. Once stdout closes their deadlines serve no purpose.
+    for (const finish of pending.values()) finish();
   });
   const request = (method, params = {}, timeoutMs = 120_000) =>
     new Promise((resolve, reject) => {
       const id = nextId++;
-      const timer = setTimeout(() => reject(new Error(`No reply to ${method} within ${timeoutMs} ms. Server stderr:\n${stderr}`)), timeoutMs);
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`No reply to ${method} within ${timeoutMs} ms. Server stderr:\n${stderr}`));
+      }, timeoutMs);
       pending.set(id, (message) => {
         clearTimeout(timer);
-        resolve(message);
+        pending.delete(id);
+        if (message) resolve(message);
+        else reject(new Error(`Server closed before replying to ${method}. Server stderr:\n${stderr}`));
       });
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
