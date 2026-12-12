@@ -4,6 +4,14 @@
 // Local port of the MCP hub, which the extension's service worker connects to.
 export const HUB_PORT = 47615;
 
+// Keep the base64 reply and JSON envelope below the hub's 64 MiB message limit.
+// Check in the extension before transmission and in the server for older extensions.
+/** @param {string} data */
+export function checkPdfSize(data) {
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  if (data.length * 3 / 4 - padding > 32 * 1024 * 1024) throw new Error("The PDF exceeds 32 MiB. Print fewer pages with pageRanges.");
+}
+
 /**
  * A rejection handler for a promise whose failure does not matter; `reason` says why, for the reader.
  * @param {string} reason

@@ -12,6 +12,7 @@ import { Locator, functionSource, isRegExp } from "./locator.mjs";
 import { emitImage, emitText } from "./output.mjs";
 import { waitForChange } from "./change-wait.mjs";
 import { pageNotice } from "./page-notice.mjs";
+import { printPdf } from "./pdf.mjs";
 import { FOCUSED_FRAME, PASTE_INTO_FOCUSED, SELECT_TEXT, SET_VALUE } from "./page-scripts.mjs";
 import { ignore } from "../../extension/shared.js";
 
@@ -409,6 +410,11 @@ export class Tab {
     if (!screenshot) return { state };
     if (emit) emitImage(screenshot, "image/jpeg");
     return { state, screenshot };
+  }
+
+  /** @param {import("./pdf.mjs").PdfOptions} [options] */
+  async pdf(options = {}) {
+    return printPdf(this, options);
   }
 
   async screenshot(options = {}) {

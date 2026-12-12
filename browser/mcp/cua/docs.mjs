@@ -43,6 +43,7 @@ interface Tab {
   paste(elementIndex: number | null, text: string, options?: { format?: "text" | "md" | "html" }): Promise<void>; // "md" pastes the Markdown source as plain text
   goto(url: string): Promise<void>; back(): Promise<void>; forward(): Promise<void>; reload(): Promise<void>; close(): Promise<void>; // back and forward go one history entry, also one the browser's Back button would skip
   url(): Promise<string | undefined>; title(): Promise<string | undefined>;
+  pdf(options?: { format?: "A3" | "A4" | "A5" | "Letter" | "Legal"; marginMm?: number; scale?: number; pageRanges?: string; landscape?: boolean; printBackground?: boolean; preferCSSPageSize?: boolean }): Promise<Uint8Array>; // A4, 10 mm margins, 32 MiB max, no file written
   screenshot(options?: { fullPage?: boolean; clip?: { x: number; y: number; width: number; height: number } }): Promise<Uint8Array>; // not displayed
   getJsDialog(): Promise<undefined | { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; accept(text?: string): Promise<void>; dismiss(): Promise<void> }>;
   markDeliverable(): Promise<void>;   // keep this agent tab open after the session ends (a result for the user)

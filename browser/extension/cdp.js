@@ -6,7 +6,7 @@
 import { PAUSED_ERROR, isPaused, onPausedChange, setPaused } from "./pause.js";
 import { FrameSessions } from "./frame-sessions.js";
 import { requireNotCancelled } from "./requests.js";
-import { LOAD_PAGE_HINT, PASSWORD_MANAGER_ELEMENTS, ignore, isPressInput, logFailure, unresponsivePageError } from "./shared.js";
+import { LOAD_PAGE_HINT, PASSWORD_MANAGER_ELEMENTS, checkPdfSize, ignore, isPressInput, logFailure, unresponsivePageError } from "./shared.js";
 
 /** @typedef {import("./shared.js").PageDialog} PageDialog */
 /** @typedef {import("./shared.js").FrameInfo} FrameInfo */
@@ -747,6 +747,11 @@ export async function cdp(tabId, method, commandParams, sessionId, timeoutMs, ca
     }, FILE_CHOOSER_INTERCEPT_MS));
   }
   const result = await withDebuggerAccess(tabId, async (session) => sendChecked(tabId, session, method, params, await currentFrameSession(tabId, session, sessionId), timeoutMs, caller), caller);
+  if (method === "Page.printToPDF" || method === "Page.captureScreenshot" || method === "Page.captureSnapshot") {
+    // A long capture may outlive access to the tab. Check before returning its contents.
+    await requireDebugAccess(tabId, caller);
+    if (method === "Page.printToPDF" && result && typeof result === "object" && "data" in result && typeof result.data === "string") checkPdfSize(result.data);
+  }
   if (fileChooser && !params?.enabled && interceptTimers.get(tabId) === runningTimer) {
     clearTimeout(runningTimer);
     interceptTimers.delete(tabId);

@@ -30,6 +30,8 @@ your permissions and can reach the network.
 
 - In the extension's storage: a pairing secret, which agent session owns which tab, and whether you
   paused agents.
+- Printed PDF bytes live in the agent process's memory. The agent can
+  explicitly save or send them like other page data.
 - On your computer, in `~/.local/share/bruse`: the installed program, the pairing secret and the
   token that local agent sessions use, and in `backups/` a copy of each agent client's configuration
   file that setup or uninstall changed (readable only by your account).

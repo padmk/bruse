@@ -236,6 +236,9 @@ The `js` tool repeats these rules in its documentation, which the first call ret
   `await tab.waitForChange({timeoutMs: 5000})`. This returns the first observed change in the same
   view, including navigation or a dialog. Focus alone and filtered text are ignored. Brief changes
   between samples can be missed. Verify the specific result before retrying an action.
+- **Printing.** `const pdf = await tab.pdf({pageRanges: "1-3, 5", printBackground: true})` returns
+  PDF bytes in memory, up to 32 MiB. Defaults are all pages, A4 portrait, 10 mm margins and scale 1.
+  The browser runs the site's print styles and print handlers. Select fewer pages for large reports.
 
 ## Security and privacy
 
