@@ -11,6 +11,62 @@ export const OPT_OUT_OF_PASSWORD_MANAGERS = `
     }
   }`;
 
+// Read the state before and after a click. A mixed state matches neither true nor false.
+// When a change is needed, reject impossible transitions before any click handler can run.
+export const CHECKED_STATE = `function (want, optional = false) {
+  const native = this instanceof HTMLInputElement && (this.type === "checkbox" || this.type === "radio");
+  const role = native ? this.type : this.getAttribute?.("role")?.trim().split(/\\s+/)[0];
+  if (!["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"].includes(role)) {
+    if (optional) return undefined;
+    throw new Error("Expected a checkable element such as a checkbox, radio button or switch");
+  }
+  const aria = this.getAttribute("aria-checked");
+  const mixed = native ? role === "checkbox" && this.indeterminate : aria === "mixed";
+  const checked = mixed ? null : native ? this.checked : aria === "true";
+  if (want !== undefined && checked !== want) {
+    if (this.matches(":disabled") || this.getAttribute("aria-disabled") === "true") throw new Error("The control is disabled");
+    if (native && role === "radio" && !want) throw new Error("Select another radio button to clear this one");
+    // A native click clears indeterminate and toggles checked. Never click into the opposite state.
+    if (native && mixed && this.checked === want) throw new Error("One click on this mixed checkbox would set the opposite state");
+  }
+  return checked;
+}`;
+
+// Resolve the entire request before mutating a select. Use the actual option, since values can repeat.
+export const SELECT_OPTIONS = `function (items) {
+  if (!(this instanceof HTMLSelectElement)) throw new Error("selectOption needs a <select> element");
+  if (this.matches(":disabled")) throw new Error("The select is disabled");
+  if (!this.multiple && items.length > 1) throw new Error("Only a multiple select can take several options");
+  const options = [...this.options];
+  const resolve = item => {
+    if (typeof item === "string") {
+      return options.find(o => o.value === item) ?? options.find(o => o.label.trim() === item);
+    }
+    if (!item || !["index", "value", "label"].some(key => item[key] !== undefined)) throw new Error("Expected an option index, value or label");
+    return options.find((o, i) => (item.index === undefined || i === item.index)
+      && (item.value === undefined || o.value === item.value) && (item.label === undefined || o.label.trim() === item.label));
+  };
+  const picked = new Map();
+  for (const item of items) {
+    const option = resolve(item);
+    if (!option) throw new Error("Some options were not found in the select");
+    if (option.matches(":disabled")) throw new Error("The requested option is disabled");
+    picked.set(option, { value: option.value, label: option.label.trim(), index: item.index ?? picked.get(option)?.index });
+  }
+  this.selectedIndex = -1;
+  for (const o of picked.keys()) o.selected = true;
+  for (const type of ["input", "change"]) {
+    this.dispatchEvent(new Event(type, { bubbles: true }));
+    if (!this.isConnected) throw new Error("The select was removed or replaced. Read its current state before retrying.");
+    // Frameworks can reuse an option node for another choice in either handler.
+    if (this.selectedOptions.length !== picked.size || [...this.selectedOptions].some(o => {
+      const expected = picked.get(o);
+      return !expected || expected.value !== o.value || expected.label !== o.label.trim()
+        || (expected.index !== undefined && expected.index !== o.index);
+    })) throw new Error("The select did not keep the requested options");
+  }
+}`;
+
 // this = target element. Sets an input, textarea, select, contenteditable or checkable value and fires
 // the events frameworks listen for.
 export const SET_VALUE = `function (value) {${OPT_OUT_OF_PASSWORD_MANAGERS}
@@ -19,16 +75,15 @@ export const SET_VALUE = `function (value) {${OPT_OUT_OF_PASSWORD_MANAGERS}
   const host = el.getRootNode().host;
   if (!(el instanceof HTMLInputElement) && host instanceof HTMLInputElement) el = host;
   const fire = (type) => el.dispatchEvent(new Event(type, { bubbles: true }));
-  if (el instanceof HTMLSelectElement) {
-    const option = [...el.options].find((o) => o.value === value) ?? [...el.options].find((o) => o.label.trim() === value || o.text.trim() === value);
-    if (!option) throw new Error("No option " + JSON.stringify(value) + " in this select");
-    el.value = option.value;
-    fire("input"); fire("change");
-    return;
-  }
-  if (el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio")) {
-    const want = value === true || value === "true" || value === "on" || value === "1";
-    if (el.checked !== want) el.click();
+  if (el instanceof HTMLSelectElement) return (${SELECT_OPTIONS}).call(el, [value]);
+  const checkedState = (${CHECKED_STATE}).bind(el);
+  const want = [true, "true", "on", "1", 1].includes(value);
+  const checked = checkedState(want, true);
+  if (checked !== undefined) {
+    if (!want && ![false, "false", "off", "0", 0, ""].includes(value)) throw new Error("A checkable control takes true or false");
+    if (checked !== want) el.click();
+    if (!el.isConnected) throw new Error("The control was removed or replaced. Read its current state before retrying.");
+    if (checkedState() !== want) throw new Error("The click did not set the requested checked state");
     return;
   }
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
@@ -143,6 +198,7 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
         if (el.shadowRoot) walk(el.shadowRoot);
       }
     };
+    if (root.shadowRoot) walk(root.shadowRoot);
     walk(root);
     return out;
   };
@@ -166,7 +222,9 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
   const composedParent = (node) => node.parentNode instanceof ShadowRoot ? node.parentNode.host : node.parentElement;
   const cssDeep = (root, selector) => {
     const found = [...root.querySelectorAll(selector)];
-    const shadowRoots = allElements(root).filter((el) => el.shadowRoot).map((el) => el.shadowRoot);
+    const elements = allElements(root);
+    const shadowRoots = elements.filter((el) => el.shadowRoot).map((el) => el.shadowRoot);
+    if (root.shadowRoot) shadowRoots.unshift(root.shadowRoot);
     if (!shadowRoots.length) return found;
     const parts = splitDescendants(selector);
     const inside = new Set(found);
@@ -182,8 +240,7 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
       }
     }
     // In tree order across shadow roots, so first() and nth() pick what Playwright would.
-    const order = new Map(allElements(root).map((el, i) => [el, i]));
-    return [...inside].sort((a, b) => order.get(a) - order.get(b));
+    return elements.filter(el => inside.has(el));
   };
   const implicitRole = (el) => {
     const explicit = el.getAttribute("role");
@@ -235,7 +292,7 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
     const found = [];
     for (const root of roots) {
       for (const el of allElements(root)) {
-        if (["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD"].includes(el.tagName)) continue;
+        if (["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"].includes(el.tagName) || el.ownerDocument.head?.contains(el)) continue;
         if (!matches(textOf(el), matcher, exact)) continue;
         // Prefer the innermost element whose text matches.
         const childMatches = [...el.children].some((child) => matches(textOf(child), matcher, exact));
@@ -272,11 +329,11 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
           if (matches(labelText(el), step.text, step.exact)) next.push(el);
         }
       } else if (step.kind === "placeholder") {
-        for (const root of roots) for (const el of root.querySelectorAll("[placeholder]")) if (matches(el.getAttribute("placeholder"), step.text, step.exact)) next.push(el);
+        for (const root of roots) for (const el of cssDeep(root, "[placeholder]")) if (matches(el.getAttribute("placeholder"), step.text, step.exact)) next.push(el);
       } else if (step.kind === "testid") {
-        for (const root of roots) next.push(...root.querySelectorAll('[data-testid="' + CSS.escape(step.id) + '"]'));
+        for (const root of roots) next.push(...cssDeep(root, '[data-testid="' + CSS.escape(step.id) + '"]'));
       } else if (step.kind === "frame") {
-        for (const root of roots) for (const frame of root.querySelectorAll(step.selector)) {
+        for (const root of roots) for (const frame of cssDeep(root, step.selector)) {
           if (frame.contentDocument) next.push(frame.contentDocument);
         }
       } else if (step.kind === "nth") {

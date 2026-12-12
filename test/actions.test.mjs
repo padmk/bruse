@@ -25,6 +25,25 @@ before(async () => {
     "/pointer": `<!doctype html><title>Pointer</title><button style="position:absolute;left:400px;top:300px;width:120px;height:40px">Target</button><div aria-label="Drag area" role="button" style="position:absolute;left:100px;top:100px;width:60px;height:60px">Drag area</div>
     <script>window.events = []; for (const type of ["pointermove", "pointerdown", "pointerup"]) addEventListener(type, (event) => { for (const e of (type === "pointermove" && event.getCoalescedEvents?.().length ? event.getCoalescedEvents() : [event])) events.push({ type, x: e.clientX, y: e.clientY, pressure: e.pressure, buttons: e.buttons, at: e.timeStamp }); }, true);</script>`,
     "/file": '<!doctype html><title>File</title><label>Upload <input type="file" multiple></label>',
+    "/hover": `<!doctype html><title>Hover</title>
+      <style>button {position:absolute; left:300px; top:180px; width:160px; height:40px}</style>
+      <button onpointerenter="document.querySelector('#overlay').hidden=false">Preview</button>
+      <button hidden id="overlay" onpointerdown="window.wrong=true">Delete</button>`,
+    "/nested": `<!doctype html><title>Nested targets</title>
+      <style>
+        .area {position:absolute; left:160px; width:160px; height:40px}
+        .cover {position:absolute; inset:0; width:100%; height:100%; margin:0}
+      </style>
+      <div class="area" role="button" aria-label="Preview" style="top:80px" onpointerenter="this.lastElementChild.hidden=false">
+        Preview <button class="cover" hidden onpointerdown="window.wrong=true"><span class="cover">Delete</span></button>
+      </div>
+      <label class="area" style="top:160px" onpointerenter="this.lastElementChild.hidden=false">
+        <input id="agree" type="checkbox" class="cover">
+        <a class="cover" href="#terms" hidden onpointerdown="window.wrong=true">Terms</a>
+      </label>
+      <label class="area" style="top:240px; left:400px">
+        <input id="ok" type="checkbox" class="cover"><span class="cover">Accept</span>
+      </label>`,
     "/alert-while-loading": '<!doctype html><title>Alert</title><script>alert("Before load")</script><img src="/never">',
     "/long": `<!doctype html><title>Long</title>${Array.from({ length: 3200 }, (_, i) => `<p>Message ${i}</p>`).join("")}<textarea aria-label="Composer"></textarea><button>Send after history</button>`,
   });
@@ -80,9 +99,35 @@ test("locators identify and operate elements, and enforce strictness", async () 
 });
 
 test("overlay prevents click unless forced", async () => {
-  await assert.rejects(session.js(`await tab.playwright.locator('#covered').click({timeout:1000});`), /overlay/i);
+  await assert.rejects(session.js(`await tab.playwright.locator('#covered').click({timeoutMs:1000});`), /overlay/i);
   await session.js(`await tab.playwright.locator('#covered').click({force:true});`);
   assert.equal(await json(`tab.playwright.evaluate(() => window.overlayClicked)`), true);
+});
+
+test("a control that appears under the pointer does not receive another element's press", async () => {
+  const tree = await session.js(`var hoverTab = await cua.createBrowserTab('1', "${site.origin}/hover");`);
+  const preview = number(tree, "button Preview");
+  await assert.rejects(session.js(`await hoverTab.click(${preview});`), /overlay/i);
+  assert.equal(await json("hoverTab.playwright.evaluate(() => !!window.wrong)"), false);
+  await session.js("await hoverTab.hover([10, 10]); await hoverTab.playwright.evaluate(() => document.querySelector('#overlay').hidden = true);");
+  await assert.rejects(session.js("await hoverTab.playwright.getByText('Preview').click({ fast: true, timeoutMs: 500 });"), /overlay/i);
+  assert.equal(await json("hoverTab.playwright.evaluate(() => !!window.wrong)"), false);
+  await session.js(`await hoverTab.click(${preview}, { force: true });`);
+  assert.equal(await json("hoverTab.playwright.evaluate(() => !!window.wrong)"), true);
+});
+
+test("a nested button revealed on hover cannot take its parent's press", async () => {
+  const tree = await session.js(`const previewTab = await cua.createBrowserTab('1', "${site.origin}/nested");`);
+  await assert.rejects(session.js(`await previewTab.click(${number(tree, "button Preview")})`), /target changed|would reach/);
+  assert.equal(await json("previewTab.playwright.evaluate(() => !!window.wrong)"), false);
+});
+
+test("a checkbox can be pressed through label text but not through a link in its label", async () => {
+  await session.js(`const labelTab = await cua.createBrowserTab('1', "${site.origin}/nested");`);
+  await session.js("await labelTab.playwright.locator('#ok').check()");
+  assert.equal(await json("labelTab.playwright.locator('#ok').isChecked()"), true);
+  await assert.rejects(session.js("await labelTab.playwright.locator('#agree').check({timeoutMs:1000})"), /target changed|would reach/);
+  assert.deepEqual(await json("labelTab.playwright.evaluate(() => [!!window.wrong,location.hash])"), [false, ""]);
 });
 
 // Some pages (Gemini) treat a click whose move, press and release arrive at once as automation.
@@ -203,4 +248,53 @@ test("a text field after a truncated tree is still listed and usable", async () 
   assert.match(seen.composer ?? "", /\d+ text field \(settable\) Composer/);
   await session.js(`await longTab.click(${Number(seen.composer.match(/\d+/)[0])}); await longTab.typeText(null, "typed past the limit");`);
   assert.equal(await json("longTab.playwright.evaluate(() => document.querySelector('textarea').value)"), "typed past the limit");
+});
+
+test("text excludes the document title and scoped locators enter a host's shadow root", async () => {
+  await session.js(`const parts = await cua.createBrowserTab('1', ${JSON.stringify(site.origin)}, {emit:false});
+    await parts.playwright.evaluate(() => {
+      document.title = "Orders";
+      document.body.innerHTML = '<button>Orders</button><article></article>';
+      document.querySelector("article").attachShadow({ mode:"open" }).innerHTML =
+        '<button>Save</button><input data-testid="code" placeholder="Postal code"><span hidden>First</span><span>Second</span>';
+    });
+    const pw = parts.playwright, host = pw.locator("article");`);
+  assert.equal(await json("pw.getByText('Orders').count()"), 1);
+  assert.equal(await json("host.getByRole('button').innerText()"), "Save");
+  assert.equal(await json("host.locator('button').innerText()"), "Save");
+  assert.equal(await json("host.getByPlaceholder('Postal code').count()"), 1);
+  assert.equal(await json("host.getByTestId('code').count()"), 1);
+  await session.js("await host.locator('span').waitFor({state:'hidden',timeoutMs:500}); await host.locator('span').last().waitFor({state:'visible',timeoutMs:500});");
+  assert.equal(await json("host.locator('span').isVisible()"), false);
+  assert.equal(await json("host.locator('span').last().isVisible()"), true);
+  assert.equal(await json("host.locator('aside').isVisible()"), false);
+});
+
+test("controls past long histories have stable numbers and switching views resets the diff", async () => {
+  const full = await session.js(`const chat = await cua.createBrowserTab('1', "${site.origin}/long");`);
+  assert.match(full, /Output truncated/);
+  const composer = number(full, "text field (settable) Composer");
+  const controls = await session.js("await chat.getAXState({interactiveOnly:true});");
+  assert.doesNotMatch(controls, /Message |truncated|Removed:/);
+  assert.equal(number(controls, "text field (settable) Composer"), composer);
+  const send = number(controls, "button Send after history");
+  await session.js(`await chat.playwright.evaluate(() => document.querySelector("button").onclick = () => document.querySelector("button").textContent = "Sent"); await chat.click(${send});`);
+  const diff = await session.js("await chat.getAXState({interactiveOnly:true});");
+  assert.match(diff, /~\s*\d+ button Sent/);
+  assert.doesNotMatch(diff, /Composer/);
+  const again = await session.js("await chat.getAXState();");
+  assert.match(again, /Message 0/);
+  assert.equal(number(again, "text field (settable) Composer"), composer);
+  await session.js(`await chat.playwright.evaluate(() => {
+    document.body.insertAdjacentHTML("beforeend", "<input>".repeat(22) + '<input aria-label="Last field">');
+    document.body.lastElementChild.focus();
+  });`);
+  const focused = await session.js("await chat.getAXState();");
+  assert.match(focused, /focused UI element is \d+ text field .*Last field/);
+  assert.equal((focused.match(/\+\s*\d+ text field/g) ?? []).length, 19);
+  const reopened = await session.js("await cua.getTab(chat.id, {interactiveOnly:true});");
+  assert.match(reopened, /button Sent/);
+  assert.doesNotMatch(reopened, /Message 0/);
+  const pair = await json("(async () => { const {state, screenshot} = await chat.getAXStateAndScreenshot({emit:false, disableDiffing:true, interactiveOnly:true}); return [state.includes('button Sent'),state.includes('Message 0'),screenshot.length > 0] })()");
+  assert.deepEqual(pair, [true, false, true]);
 });

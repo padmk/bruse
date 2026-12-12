@@ -416,7 +416,8 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 - Clicks aim at the center of the element's visible part and check that the element receives them: a
   click by element number waits up to 1 s and a locator click up to its timeout for a covering element
   (an overlay, a toast) to go away, then fails naming what would receive the click instead (also when
-  the element has `pointer-events: none`). `{ force: true }` clicks the point anyway. An action on an element that a page script replaced
+  the element has `pointer-events: none`). If a menu appears under the pointer during movement,
+  the final check can stop the press. `{ force: true }` clicks the point anyway. An action on an element that a page script replaced
   since the read (Wikipedia's search field becomes a combo box) goes to the element that took its
   place only when that one is new to the page and the only one of its name and role in that document,
   and the old one was the only one in its read. Otherwise an action on a removed element fails with a
@@ -436,7 +437,12 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
   document response (CDP `Fetch`) and saw a file. Two tabs downloading the same URL each get their own
   file, a download nothing ties to the tab is never handed out, and when another download of the same
   URL starts at the same moment the wait fails rather than guess.
-- CSS locators reach into open shadow roots, as in Playwright.
+- Locators reach into open shadow roots, including searches scoped to the host. Text searches skip the document head.
+- `locator.isChecked()` reads checkboxes, radios and switches. A mixed state returns `false`.
+  `check()`, `uncheck()` and `setChecked(boolean)`
+  verify the original control after a click and refuse a mixed checkbox if one click would set the opposite state. If the page replaces it or updates it later, read the current state
+  before retrying. `selectOption("x")` and `setValue` on a select prefer an exact value over a visible label.
+  Use `selectOption({ label: "x" })` to select by label, or specify an index. All supplied fields must match.
 - A page that stops responding (an endless script) makes the tool's own commands fail after 8 s with
   a message saying so, instead of hanging; reading whole pages, screenshots and the agent's own code
   in the page may take up to 30 s.

@@ -252,33 +252,46 @@ export class Tab {
 
   // What would receive a click at `point` (in the node's session) instead of the node, through all
   // frames up to the page, or null.
-  async coveringAt(backendNodeId, sessionId, point) {
+  async coveringAt(backendNodeId, sessionId, point, expected = undefined) {
+    if (!sessionId && expected && (point[0] !== expected[0] || point[1] !== expected[1])) throw new Error("The frame moved under the pointer. Read the page again before clicking.");
     const covering = await coveringElement(this.cdpSender(sessionId), backendNodeId, point, !sessionId);
     if (covering || !sessionId) return covering;
     const owner = await this.frameOwner(sessionId);
-    return this.coveringAt(owner.backendNodeId, owner.parentSessionId, owner.toParent(point));
+    return this.coveringAt(owner.backendNodeId, owner.parentSessionId, owner.toParent(point), expected);
   }
 
-  // Main-page point at the center of a node. With `hitTest`, waits until a click there would reach the
-  // node and fails if another element stays on top (`force` skips the check).
-  /** @param {number} backendNodeId @param {string | null} sessionId @param {{ hitTest?: boolean, force?: boolean, key?: string, fast?: boolean, timeoutMs?: number }} [options] */
-  async nodePoint(backendNodeId, sessionId, { hitTest = false, force = false, key, fast = false, timeoutMs = COVERED_WAIT_MS } = {}) {
+  async nodePoint(backendNodeId, sessionId) {
+    const cdp = this.cdpSender(sessionId);
+    await prepareClick(cdp, backendNodeId);
+    return this.pagePoint(sessionId, await elementCenter(cdp, backendNodeId));
+  }
+
+  // Wait for a clear point before moving. Hover menus can then cover it, so check the same
+  // node at the same point again before each press. Never retry a press.
+  /** @param {number} backendNodeId @param {string | null} sessionId @param {{ force?: boolean, key?: string, fast?: boolean, timeoutMs?: number }} [options] */
+  async pressTarget(backendNodeId, sessionId, { force = false, key, fast = false, timeoutMs = COVERED_WAIT_MS } = {}) {
+    if (force) return { point: await this.nodePoint(backendNodeId, sessionId) };
     const cdp = this.cdpSender(sessionId);
     await prepareClick(cdp, backendNodeId);
     const deadline = Date.now() + timeoutMs;
     const probeDeadline = Date.now() + FRAME_POINTER_WAIT_MS;
-    const pointer = sessionId && hitTest && !force ? await watchFramePointer(cdp, backendNodeId) : null;
+    const pointer = sessionId ? await watchFramePointer(cdp, backendNodeId) : null;
     try {
       for (;;) {
         const point = await elementCenter(cdp, backendNodeId);
-        const covering = hitTest && !force ? await this.coveringAt(backendNodeId, sessionId, point) : null;
+        const covering = await this.coveringAt(backendNodeId, sessionId, point);
         if (!covering) {
           const pagePoint = await this.pagePoint(sessionId, point);
-          if (!pointer) return pagePoint;
+          const verify = async () => {
+            const obstruction = await this.coveringAt(backendNodeId, sessionId, point, pagePoint);
+            if (obstruction) throw new Error(`The target changed under the pointer. A press would reach ${obstruction} instead. Check the page and try again.`);
+          };
+          const target = { point: pagePoint, verify };
+          if (!pointer) return target;
           await pointer.reset();
           await moveTo(this, pagePoint, { modifiers: modifierMask(key), direct: fast });
           // A page can stop mouse events from reaching the probe, so its silence does not prove the frame is unready.
-          if (await pointer.received() || Date.now() > probeDeadline) return pagePoint;
+          if (await pointer.received() || Date.now() > probeDeadline) return target;
           await sleep(100);
           continue;
         }
@@ -293,10 +306,10 @@ export class Tab {
     }
   }
 
-  async pointFor(target, options) {
+  async pointFor(target) {
     if (Array.isArray(target)) return target;
     const { backendNodeId, sessionId } = await this.nodeFor(target);
-    return this.nodePoint(backendNodeId, sessionId, options);
+    return this.nodePoint(backendNodeId, sessionId);
   }
 
   // --- Observation ---
@@ -372,7 +385,16 @@ export class Tab {
 
   async click(target, options = {}) {
     await this.ensureNoDialog();
-    await clickAt(this, await this.pointFor(target, { hitTest: true, force: options.force, key: options.key, fast: options.fast }), options);
+    if (!Array.isArray(target)) {
+      const { backendNodeId, sessionId } = await this.nodeFor(target);
+      return this.clickNode(backendNodeId, sessionId, options);
+    }
+    await clickAt(this, { point: target }, options);
+    await this.afterInput({ mayNavigate: true });
+  }
+
+  async clickNode(backendNodeId, sessionId, options) {
+    await clickAt(this, await this.pressTarget(backendNodeId, sessionId, options), options);
     await this.afterInput({ mayNavigate: true });
   }
 
@@ -386,7 +408,9 @@ export class Tab {
   // Drags between element numbers or viewport points.
   async drag(from, to) {
     await this.ensureNoDialog();
-    await dragBetween(this, await this.pointFor(from), await this.pointFor(to));
+    const source = Array.isArray(from) ? null : await this.nodeFor(from);
+    const target = source ? await this.pressTarget(source.backendNodeId, source.sessionId) : { point: from };
+    await dragBetween(this, target, await this.pointFor(to));
     await this.afterInput();
   }
 

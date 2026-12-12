@@ -2,9 +2,9 @@
 // strict: they wait for exactly one match and fail on ambiguity.
 
 import { PAGE_CODE_MS, callOn, focusNode, pageException } from "./elements.mjs";
-import { clickAt, dragBetween, moveTo } from "./pointer.mjs";
+import { dragBetween, moveTo } from "./pointer.mjs";
 import { pressChord } from "./keys.mjs";
-import { LOCATOR_ENGINE, SET_VALUE } from "./page-scripts.mjs";
+import { CHECKED_STATE, LOCATOR_ENGINE, SELECT_OPTIONS, SET_VALUE } from "./page-scripts.mjs";
 import { ignore } from "../../extension/shared.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -186,12 +186,6 @@ export class Locator {
     }
   }
 
-  // Returns { ids, sessionId, cdp } for the elements currently matched.
-  async resolveAll() {
-    const scope = await this.scope();
-    return { ids: await this.matchIn(scope, scope.steps), sessionId: scope.sessionId, cdp: this.tab.cdpSender(scope.sessionId) };
-  }
-
   // Waits for exactly one match and returns { id, sessionId, cdp }.
   async resolveOne({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     const deadline = Date.now() + timeoutMs;
@@ -238,9 +232,7 @@ export class Locator {
     return this.evaluate((el, attribute) => el.getAttribute(attribute), name, options);
   }
   async isVisible() {
-    const { ids, cdp } = await this.resolveAll();
-    if (!ids.length) return false;
-    return callOn(cdp, ids[0], "function () { const r = this.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (!this.checkVisibility || this.checkVisibility({ checkVisibilityCSS: true })); }");
+    return (await this.first().filter({ visible: true }).count()) > 0;
   }
   async isEnabled() {
     return this.evaluate((el) => !el.disabled && el.getAttribute("aria-disabled") !== "true");
@@ -249,9 +241,9 @@ export class Locator {
   async waitFor({ state = "visible", timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const count = await this.count();
-      const done =
-        state === "attached" ? count > 0 : state === "detached" ? count === 0 : state === "hidden" ? count === 0 || !(await this.isVisible()) : count > 0 && (await this.isVisible());
+      const done = state === "attached" || state === "detached"
+        ? ((await this.count()) > 0) === (state === "attached")
+        : (await this.isVisible()) === (state !== "hidden");
       if (done) return;
       if (Date.now() > deadline) throw new Error(`Locator did not become ${state} within ${timeoutMs} ms`);
       await sleep(POLL_MS);
@@ -263,9 +255,7 @@ export class Locator {
   async click({ button = "left", modifiers = [], timeoutMs = DEFAULT_TIMEOUT_MS, clickCount = 1, force = false, fast = false } = {}) {
     const deadline = Date.now() + timeoutMs;
     const { id, sessionId } = await this.resolveOne({ timeoutMs });
-    const point = await this.tab.nodePoint(id, sessionId, { hitTest: true, force, key: modifiers.join("+"), fast, timeoutMs: Math.max(0, deadline - Date.now()) });
-    await clickAt(this.tab, point, { mouseButton: button, clickCount, key: modifiers.join("+"), fast });
-    await this.tab.afterInput({ mayNavigate: true });
+    await this.tab.clickNode(id, sessionId, { mouseButton: button, clickCount, key: modifiers.join("+"), force, fast, timeoutMs: Math.max(0, deadline - Date.now()) });
   }
   async dblclick(options = {}) {
     return this.click({ ...options, clickCount: 2 });
@@ -282,7 +272,7 @@ export class Locator {
   /** @param {Locator} target @param {TimeoutOptions} [options] */
   async dragTo(target, { timeoutMs } = {}) {
     const [from, to] = [await this.resolveOne({ timeoutMs }), await target.resolveOne({ timeoutMs })];
-    await dragBetween(this.tab, await this.tab.nodePoint(from.id, from.sessionId), await this.tab.nodePoint(to.id, to.sessionId));
+    await dragBetween(this.tab, await this.tab.pressTarget(from.id, from.sessionId), await this.tab.nodePoint(to.id, to.sessionId));
     await this.tab.afterInput();
   }
 
@@ -311,9 +301,20 @@ export class Locator {
     await this.tab.afterInput({ mayNavigate: true });
   }
 
-  async setChecked(checked, options = {}) {
-    const current = await this.evaluate((el) => (el.checked ?? el.getAttribute("aria-checked") === "true"), undefined, options);
-    if (Boolean(current) !== Boolean(checked)) await this.click(options);
+  async isChecked(options) {
+    const { id, cdp } = await this.resolveOne(options);
+    return (await callOn(cdp, id, CHECKED_STATE)) === true;
+  }
+
+  /** @param {boolean} checked @param {TimeoutOptions & { force?: boolean, fast?: boolean }} [options] */
+  async setChecked(checked, { timeoutMs = DEFAULT_TIMEOUT_MS, force, fast } = {}) {
+    if (typeof checked !== "boolean") throw new Error("setChecked expects true or false");
+    const deadline = Date.now() + timeoutMs;
+    const { id, sessionId, cdp } = await this.resolveOne({ timeoutMs });
+    if ((await callOn(cdp, id, CHECKED_STATE, [checked])) === checked) return;
+    // Keep the node we inspected: a state-dependent locator can match another control after the click.
+    await this.tab.clickNode(id, sessionId, { timeoutMs: Math.max(0, deadline - Date.now()), force, fast });
+    if ((await callOn(cdp, id, CHECKED_STATE)) !== checked) throw new Error("The click did not set the requested checked state");
   }
   async check(options) {
     return this.setChecked(true, options);
@@ -324,20 +325,8 @@ export class Locator {
 
   /** @param {unknown} values @param {TimeoutOptions} [options] */
   async selectOption(values, { timeoutMs } = {}) {
-    const wanted = (Array.isArray(values) ? values : [values]).map((v) => (typeof v === "string" ? { value: v, label: v } : v));
-    await this.evaluate(
-      (el, items) => {
-        if (!(el instanceof HTMLSelectElement)) throw new Error("selectOption needs a <select> element");
-        const options = [...el.options];
-        const picked = items.map((item) => options.find((o, i) => (item.index !== undefined && i === item.index) || (item.value !== undefined && o.value === item.value) || (item.label !== undefined && o.label.trim() === item.label)));
-        if (picked.some((o) => !o)) throw new Error("Some options were not found in the select");
-        for (const o of options) o.selected = picked.includes(o);
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-      },
-      wanted,
-      { timeoutMs },
-    );
+    const { id, cdp } = await this.resolveOne({ timeoutMs });
+    await callOn(cdp, id, SELECT_OPTIONS, [Array.isArray(values) ? values : [values]]);
     await this.tab.afterInput();
   }
 

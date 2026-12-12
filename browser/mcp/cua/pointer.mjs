@@ -73,14 +73,16 @@ export async function moveTo(tab, [x, y], { modifiers = 0, button, buttons = 0, 
   }
 }
 
+/** @typedef {{ point: number[], verify?: () => Promise<void> }} PressTarget */
+
 // A click as a person makes it, or with `fast` the pointer jumps to the point and the click comes at
 // once (about 0.2 s quicker, but pages that score the pointer's path may take it for automation).
 /**
  * @param {PointerTab} tab
- * @param {number[]} point
+ * @param {PressTarget} target
  * @param {{ mouseButton?: string, clickCount?: number, key?: string, durationMs?: number, fast?: boolean }} [options]
  */
-export async function clickAt(tab, [x, y], { mouseButton = "left", clickCount = 1, key, durationMs = 0, fast = false } = {}) {
+export async function clickAt(tab, { point: [x, y], verify }, { mouseButton = "left", clickCount = 1, key, durationMs = 0, fast = false } = {}) {
   const button = BUTTONS[mouseButton];
   if (!button) throw new Error(`Unknown mouse button ${mouseButton}`);
   const modifiers = modifierMask(key);
@@ -91,6 +93,7 @@ export async function clickAt(tab, [x, y], { mouseButton = "left", clickCount = 
   await pause(REST_MS);
   for (let count = 1; count <= clickCount; count++) {
     if (count > 1) await pause(BETWEEN_CLICKS_MS);
+    await verify?.();
     await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, buttons: BUTTON_BITS[button], force: PRESSED_FORCE, clickCount: count, modifiers });
     if (durationMs > 0) await sleep(Math.min(durationMs, MAX_HOLD_MS));
     else await pause(HOLD_MS);
@@ -98,11 +101,12 @@ export async function clickAt(tab, [x, y], { mouseButton = "left", clickCount = 
   }
 }
 
-/** @param {PointerTab} tab @param {number[]} from @param {number[]} to */
-export async function dragBetween(tab, [x1, y1], [x2, y2]) {
+/** @param {PointerTab} tab @param {PressTarget} from @param {number[]} to */
+export async function dragBetween(tab, { point: [x1, y1], verify }, [x2, y2]) {
   const cdp = tab.cdpSender();
   await moveTo(tab, [x1, y1]);
   await sleep(between(REST_MS));
+  await verify?.();
   await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: x1, y: y1, button: "left", buttons: 1, force: PRESSED_FORCE, clickCount: 1 });
   await sleep(between(HOLD_MS));
   await moveTo(tab, [x2, y2], { button: "left", buttons: 1 });

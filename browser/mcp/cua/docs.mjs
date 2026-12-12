@@ -83,10 +83,12 @@ interface PlaywrightAPI {             // locators: getByRole/getByText/getByLabe
   waitForEvent(event: "filechooser"): Promise<{ isMultiple(): boolean; setFiles(files: string | string[]): Promise<void> }>;
 }
 // Locator: click, dblclick, hover, dragTo(locator), fill, type, pressSequentially, press, check, uncheck, setChecked, selectOption,
-// setInputFiles, textContent, innerText, allTextContents, getAttribute, isVisible, isEnabled, count, all,
+// setInputFiles, textContent, innerText, allTextContents, getAttribute, isVisible, isEnabled, isChecked, count, all,
 // first, last, nth, filter({ hasText, hasNotText, has, hasNot, visible }), and, or, locator, getBy…,
 // evaluate(fn(element, arg)), evaluateAll(fn(elements, arg)), waitFor({ state }). Single-element actions are strict.
 // click waits until no other element covers the target; { force: true } clicks the point anyway; { fast: true } as in tab.click.
+// isChecked() returns false for mixed controls. check() and uncheck() verify the resulting state.
+// selectOption("x") prefers value over visible label. Use {label:"x"} to request a label, or an array for a multiple select.
 \`\`\`
 
 ## Workflow

@@ -4,6 +4,9 @@
 
 - Long `js` replies keep both ends, including recent errors and notifications, and identify the omitted range.
 - Closing a tab through `tab.close()` releases its stored accessibility tree.
+- **Check the target after hover.** Numbered and locator clicks and drags check the starting element again before pressing, so a menu that opens under the pointer can stop the action. Nested links and buttons count as separate targets.
+- **Read and verify form choices.** `locator.isChecked()` reads checkboxes, radios and switches. Check actions reject unrelated controls and report when the requested state did not stick. A mixed checkbox that would toggle the wrong way is left alone. Selects match values before visible labels and verify the choices after both input and change handlers.
+- Scoped locators reach into their host's open shadow root. Text searches skip the page title. Visibility waits check the first match in the page without transferring every match.
 - Automatic setup and uninstall preserve other servers registered as `bruse`. Claude Code and Codex checks use the user registration even inside a project with an override. An unreadable registration blocks removal of the installed files.
 - **A text field after a long page stays in the accessibility tree.** `getAXState()` lists at most 3000 elements in document order, so in a long chat (a Gemini conversation with a research report) the composer after the history was cut off and the page could not be typed into by element number. Text fields and the focused element past the limit are now still listed, up to 20 of them, and work like any other element.
 

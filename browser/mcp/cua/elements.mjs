@@ -177,7 +177,7 @@ export const OFF_PAGE = "off-page";
 const HIT_TEST = `function (points, mainSession, ownersOnly) {
   let [x, y] = points[0];
   const target = this.nodeType === 1 ? this : this.parentElement;
-  if (!target) return null;
+  if (!target?.isConnected) throw new Error(${JSON.stringify(STALE_ELEMENT_MESSAGE)});
   const owners = [];
   let win = target.ownerDocument.defaultView;
   while (win.frameElement) {
@@ -195,21 +195,24 @@ const HIT_TEST = `function (points, mainSession, ownersOnly) {
     }
     return hit;
   };
-  // The click reaches the element when the topmost element at the point is the element itself, inside
-  // it, or a label of it.
-  // Also through slots (slotted content), and when the hit is a shadow host whose closed or built-in
-  // shadow tree holds the element (for example the controls of a <video>).
+  // Follow content through slots and shadow hosts. An icon or label can stand for its
+  // control, but a button in a card or a link in a label has its own action.
+  const actionRole = /^(button|link|checkbox|radio|switch|textbox|searchbox|combobox|listbox|option|menuitem|menuitemcheckbox|menuitemradio|tab|treeitem|slider|spinbutton)(?:\\s|$)/i;
   const reaches = (hit, el) => {
     if (!hit) return false; // the point is outside the document
-    for (let node = hit; node; node = node.assignedSlot ?? node.parentNode ?? node.host) if (node === el) return true;
+    for (let node = hit; node; node = node.assignedSlot ?? node.parentNode ?? node.host) {
+      if (node === el || (node.localName === "label" && node.control === el) || (el.localName === "label" && el.control === node)) return true;
+      if (node.matches?.("button, input, select, textarea, a[href], area[href], summary, iframe, video[controls], audio[controls], [contenteditable]:not([contenteditable=false])")
+        || (node.localName === "label" && node.control) || actionRole.test(node.getAttribute?.("role")?.trim())) break;
+    }
+    // A closed or built-in shadow tree may expose only the host at the click point.
     let crossed = false;
     for (let node = el; node; ) {
       if (node === hit && crossed) return true;
       if (node.parentNode instanceof ShadowRoot) crossed = true;
       node = node.parentNode instanceof ShadowRoot ? node.parentNode.host : node.parentNode;
     }
-    const label = hit.closest?.("label");
-    return Boolean(label && label.control === el);
+    return false;
   };
   const describe = (hit) => {
     const classes = typeof hit.className === "string" ? hit.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2) : [];
@@ -244,8 +247,11 @@ const HIT_TEST = `function (points, mainSession, ownersOnly) {
 export async function coveringElement(cdp, backendNodeId, point, mainSession) {
   const objectGroup = `hit-${Math.random().toString(36).slice(2)}`;
   const { object } = await cdp("DOM.resolveNode", { backendNodeId, objectGroup });
-  const call = (points, returnByValue, ownersOnly = false) =>
-    cdp("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: HIT_TEST, arguments: [{ value: points }, { value: mainSession }, { value: ownersOnly }], returnByValue, objectGroup });
+  const call = async (points, returnByValue, ownersOnly = false) => {
+    const reply = await cdp("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: HIT_TEST, arguments: [{ value: points }, { value: mainSession }, { value: ownersOnly }], returnByValue, objectGroup });
+    if (reply.exceptionDetails) throw pageException(reply.exceptionDetails);
+    return reply;
+  };
   try {
     const first = await call([point], true);
     const verdict = first.result.value;
