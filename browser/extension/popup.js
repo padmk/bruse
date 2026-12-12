@@ -4,8 +4,8 @@
 
 import { ALL_TABS, accessMode, setAccessMode, setShared, sharedTabs } from "./access.js";
 import { isPaused, setPaused } from "./pause.js";
-import { tabOwner } from "./agent-state.js";
-import { logFailure } from "./shared.js";
+import { handoffOrigin, tabOwner, waitingHandoffs } from "./agent-state.js";
+import { HANDOFF_REASONS, logFailure } from "./shared.js";
 
 // An element of popup.html, which has each one this script looks up.
 /**
@@ -103,6 +103,65 @@ for (const radio of modeRadios) {
 }
 
 await renderSharing();
+
+// Show the current origin, never an agent-supplied message, URL path or page title.
+const handoffs = element("handoffs", HTMLElement);
+const requests = element("requests", HTMLUListElement);
+const handoffError = element("handoff-error", HTMLElement);
+let revision = 0;
+async function renderRequests() {
+  const currentRevision = ++revision;
+  const waiting = await waitingHandoffs();
+  const rows = await Promise.all(waiting.map(async ({ tabId, id, reason }) => {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return null;
+    const row = document.createElement("li");
+    const label = document.createElement("span");
+    label.textContent = HANDOFF_REASONS[reason];
+    const origin = document.createElement("small");
+    const displayed = handoffOrigin(tab);
+    origin.textContent = displayed || "Check the address in the tab";
+    label.append(origin);
+    const action = document.createElement("button");
+    const here = tab.active && tab.windowId === current?.windowId;
+    action.type = "button";
+    action.className = "secondary";
+    action.textContent = here ? "Done" : "Show tab";
+    action.setAttribute("aria-label", `${action.textContent}, ${label.firstChild?.textContent}, ${origin.textContent}`);
+    action.addEventListener("click", () => {
+      action.disabled = true;
+      handoffError.textContent = "";
+      const handle = async () => {
+        if (here) {
+          if (!await chrome.runtime.sendMessage({ type: "handoff.done", tabId, id, origin: displayed })) throw new Error("Handoff changed");
+        } else {
+          if (!(await waitingHandoffs()).some((request) => request.tabId === tabId && request.id === id)) throw new Error("Handoff changed");
+          if (handoffOrigin(await chrome.tabs.get(tabId)) !== displayed) throw new Error("Page changed");
+          const shown = await chrome.tabs.update(tabId, { active: true });
+          if (shown) await chrome.windows.update(shown.windowId, { focused: true });
+        }
+        await renderRequests();
+      };
+      handle().catch(() => {
+        action.disabled = false;
+        handoffError.textContent = "Could not update this request. Reopen the popup to check it.";
+      });
+    });
+    row.append(label, action);
+    return row;
+  }));
+  if (revision !== currentRevision) return;
+  requests.replaceChildren(...rows.filter((row) => row !== null));
+  handoffs.hidden = !requests.childElementCount;
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && "agentState" in changes) renderRequests().catch(logFailure("Listing handoffs"));
+});
+chrome.tabs.onUpdated.addListener((_, changes) => {
+  if (changes.url && !handoffs.hidden) renderRequests().catch(logFailure("Refreshing handoff origins"));
+});
+await renderRequests();
 
 // --- Optional permissions ---
 

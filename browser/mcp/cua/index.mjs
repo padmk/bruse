@@ -1,6 +1,6 @@
 // The `cua` object exposed in the REPL: browser inventory, browser selection and tab binding.
 
-import { MANAGEMENT_METHODS, isPageGoneError } from "../../extension/shared.js";
+import { MANAGEMENT_METHODS, isPageGoneError, isTabName } from "../../extension/shared.js";
 import { callBrowser, onBrowserEvent, sessionId } from "../browser-port.mjs";
 import { PRODUCT_NAME, VERSION } from "../config.mjs";
 import { BROWSER_DOCUMENTATION } from "./docs.mjs";
@@ -68,6 +68,7 @@ const tabUrl = (tab) => (!tab.url && tab.pendingUrl ? tab.pendingUrl : tab.url);
 function tabSummary(tab) {
   return {
     id: String(tab.id),
+    ...(tab.name ? { name: tab.name } : {}),
     browserId: BROWSER_ID,
     title: tab.title,
     url: tabUrl(tab),
@@ -86,6 +87,15 @@ function checkBrowser(id) {
   if (id !== undefined && String(id) !== BROWSER_ID && !/^(chrome|brave|browser|extension)$/i.test(String(id))) {
     throw new Error(`Unknown browser "${id}"; the connected browser is "${BROWSER_ID}"`);
   }
+}
+
+/** @param {import("../../extension/shared.js").BrowserCall} call @param {{ name?: string, url?: string }} reference */
+async function namedTab(call, reference) {
+  const { name } = reference;
+  if ("url" in reference || !isTabName(name)) throw new Error("Pass { name } with a valid tab name and no URL");
+  const matches = (await call("tabs.list")).filter((tab) => tab.name === name);
+  if (matches.length !== 1) throw new Error(`Expected one tab named "${name}" in this session, found ${matches.length}. Check cua.listTabs().`);
+  return matches[0];
 }
 
 // One instance per REPL session: tracks bound tabs (so element numbers persist), shown documentation
@@ -170,11 +180,13 @@ export function createCua() {
     return (await call("tabs.list")).map(tabSummary);
   }
 
-  /** @param {number | string | { url?: string, id?: unknown, mention?: unknown } | null} reference @param {{ browser?: string }} [options] */
+  /** @param {number | string | { url?: string, name?: string, id?: unknown, mention?: unknown } | null} reference @param {{ browser?: string }} [options] */
   async function getTab(reference, { browser } = {}) {
     checkBrowser(browser);
     let info;
-    if (typeof reference === "object" && reference?.url) {
+    if (typeof reference === "object" && reference && "name" in reference && !("id" in reference || "mention" in reference)) {
+      info = await namedTab(call, reference);
+    } else if (typeof reference === "object" && reference?.url) {
       const matches = (await call("tabs.list")).filter((tab) => tabUrl(tab) === reference.url);
       if (matches.length !== 1) {
         const note = matches.length ? null : hiddenTabsNote((await browserInfo()).hiddenTabs);

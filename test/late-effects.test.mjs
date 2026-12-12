@@ -139,7 +139,7 @@ test("a mark held before the REPL is reset is not saved afterwards", async (t) =
   t.after(() => s.close());
   await s.js(`const tab = await cua.createBrowserTab("1", "data:text/html,<title>Mark probe</title>");`);
   const opened = await until(() => tabTitled("Mark probe"), { message: "Mark probe to open" });
-  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "agentState" && stack.includes("markTabNow")`);
+  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "agentState" && stack.includes("tab-metadata.js")`);
   t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
   await s.js("globalThis.marking = tab.markDeliverable().catch(() => {});");
   await hold.held();

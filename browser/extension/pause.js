@@ -5,6 +5,7 @@
 // and the listeners) arrives a moment after the user switches.
 
 import { logFailure } from "./shared.js";
+import { waitingHandoffs } from "./agent-state.js";
 
 /** @typedef {(paused: boolean) => void} PausedListener */
 
@@ -33,15 +34,33 @@ export function onPausedChange(listener) {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && "paused" in changes) apply(Boolean(changes.paused.newValue));
+  else if (area === "local" && "agentState" in changes) updateBadge();
 });
 
 /** @param {boolean} value */
 function apply(value) {
   const changed = value !== paused;
   paused = value;
-  const name = chrome.runtime.getManifest().name;
-  chrome.action.setBadgeText({ text: paused ? "II" : "" }).catch(logFailure("Showing the paused state on the toolbar badge"));
-  chrome.action.setBadgeBackgroundColor({ color: "#b3261e" }).catch(logFailure("Coloring the toolbar badge"));
-  chrome.action.setTitle({ title: paused ? `${name}: agents paused` : name }).catch(logFailure("Showing the paused state in the toolbar title"));
+  updateBadge();
   if (changed) for (const listener of listeners) listener(paused);
+}
+
+// Only the worker writes the global badge. A pending storage read must never
+// overwrite a newer pause or handoff.
+let revision = 0;
+function updateBadge() {
+  if (typeof document !== "undefined") return;
+  const current = ++revision;
+  waitingHandoffs().then(async (requests) => {
+    if (revision !== current) return;
+    const name = chrome.runtime.getManifest().name;
+    const count = requests.length;
+    const text = paused ? "II" : count ? String(count) : "";
+    const title = paused ? `${name}: agents paused` : count ? `${name}: ${count} waiting for you` : name;
+    await Promise.all([
+      chrome.action.setBadgeText({ text }),
+      chrome.action.setBadgeBackgroundColor({ color: paused ? "#b3261e" : "#650d26" }),
+      chrome.action.setTitle({ title }),
+    ]);
+  }).catch(logFailure("Updating the toolbar badge"));
 }

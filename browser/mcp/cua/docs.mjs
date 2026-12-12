@@ -11,6 +11,7 @@ operated in the background: input does not move the user's cursor or focus the b
 type Vec2 = [x: number, y: number];
 type ObservationOptions = { emit?: boolean };              // emit: false returns without displaying
 type StateOptions = ObservationOptions & { disableDiffing?: boolean; interactiveOnly?: boolean };
+type Handoff = { id: string; reason: "login" | "verification" | "review"; done: boolean };
 type Baseline = { readonly width: number; readonly height: number }; // keep the original object
 type Direction = "up" | "down" | "left" | "right" | "u" | "d" | "l" | "r";
 type MouseButton = "left" | "right" | "middle" | "l" | "r" | "m";
@@ -22,7 +23,7 @@ declare const cua: {
   listTabs(options?: { browser?: string } & ObservationOptions): Promise<TabInfo[]>;
   getBrowser(options?: { id?: string }): Promise<Browser>;
   createBrowserTab(browserId: string, url?: string, options?: StateOptions): Promise<Tab>; // opens a background tab in the agent tab group and shows its state
-  getTab(reference: string | { url: string }, options?: { browser?: string } & StateOptions): Promise<Tab>; // binds an existing tab (ID or exact URL) and shows its state
+  getTab(reference: string | { url: string } | { name: string }, options?: { browser?: string } & StateOptions): Promise<Tab>; // existing ID, exact URL or session name
   rewriteDocumentation(): Promise<void>;
 };
 
@@ -44,6 +45,9 @@ interface Tab {
   paste(elementIndex: number | null, text: string, options?: { format?: "text" | "md" | "html" }): Promise<void>; // "md" pastes the Markdown source as plain text
   goto(url: string): Promise<void>; back(): Promise<void>; forward(): Promise<void>; reload(): Promise<void>; close(): Promise<void>; // back and forward go one history entry, also one the browser's Back button would skip
   url(): Promise<string | undefined>; title(): Promise<string | undefined>;
+  setName(name: string | null): Promise<void>; // own tab only, unique in this session until cleared with null or closed
+  requestHandoff(reason: Handoff["reason"]): Promise<Handoff>; // own tab only, keeps it open and alerts the user in the toolbar
+  handoffStatus(): Promise<Handoff | null>; // read the latest request for this tab
   pdf(options?: { format?: "A3" | "A4" | "A5" | "Letter" | "Legal"; marginMm?: number; scale?: number; pageRanges?: string; landscape?: boolean; printBackground?: boolean; preferCSSPageSize?: boolean }): Promise<Uint8Array>; // A4, 10 mm margins, 32 MiB max, no file written
   screenshotBaseline(): Promise<Baseline>; // visible viewport only
   compareScreenshot(baseline: Baseline, options?: { threshold?: number }): Promise<{ width: number; height: number; changedPixels: number; ratio: number; bounds: { x:number; y:number; width:number; height:number } | null }>; // pass non-null bounds to screenshot({clip: bounds})
@@ -120,6 +124,8 @@ interface PlaywrightAPI {             // locators: getByRole/getByText/getByLabe
 - \`getAXState()\`, \`getScreenshot()\` and \`getState()\` display their result; use \`nodeRepl.write(value)\` and
   \`await nodeRepl.emitImage(bytes)\` for anything else.
 - REPL state persists across calls: \`const tab = …\` at the top level stays available. \`js_reset\` clears it.
+  Use \`await tab.setName("orders")\` before reset and \`await cua.getTab({name:"orders"})\` afterwards.
+  Names appear in listTabs(). Use 1-64 ASCII letters, digits, hyphens or underscores starting with a letter or digit.
   Load Node.js modules with \`require("node:fs")\` or \`await import("node:fs")\`; a cell is not a module, so
   \`import … from\` statements do not work.
 - Agent tabs open in the background inside the agent tab group, which all agent sessions share. This
@@ -129,6 +135,9 @@ interface PlaywrightAPI {             // locators: getByRole/getByText/getByLabe
   reloaded and navigated, but not closed or discarded through the API (page scripts can still close it).
 - A JavaScript dialog blocks the page; handle it with \`getJsDialog()\`. Notifications about dialogs and new
   tabs opened by the page are appended to the tool result.
+- When a step needs the user on your tab, save \`const step = await tab.requestHandoff("login")\` and stop working
+  on it. Tell the user to open the toolbar popup, choose Show tab, do the step, then reopen it and choose Done.
+  Check \`await tab.handoffStatus()\` for the same id and done, then verify the page. Done grants no permissions.
 
 ## Safety
 

@@ -1,16 +1,28 @@
 :root {
+  scrollbar-gutter: stable;
   color-scheme: light dark;
+  --surface: light-dark(#fffdfa, #191718);
+  --ink: light-dark(#211b1d, #f8f6f3);
   --accent: light-dark(#650d26, #ffd05a);
   --accent-text: light-dark(#fff0cc, #470819);
-  --muted: color-mix(in srgb, currentColor 65%, transparent);
+  --muted: light-dark(#635a5d, #c8c0c2);
   --on: #22c55e;
   --off: #ef4444;
+  --space: 8px;
+  --touch: 28px;
+  --panel-limit: 190px;
+  background-color: var(--surface);
+  color: var(--ink);
   font: 13px/1.4 system-ui, sans-serif;
 }
 
 body {
   box-sizing: border-box;
-  width: 248px;
+  width: 292px;
+  max-width: 100%;
+  font: inherit;
+  background-color: var(--surface);
+  color: var(--ink);
   margin: 0;
   padding: 14px;
 }
@@ -75,7 +87,6 @@ body.paused #toggle {
 #hint {
   margin-top: 10px;
   color: var(--muted);
-  font-size: 12px;
 }
 
 details {
@@ -85,6 +96,8 @@ details {
 summary {
   cursor: pointer;
   font-weight: 600;
+  min-height: var(--touch);
+  line-height: var(--touch);
 }
 
 .check {
@@ -92,10 +105,63 @@ summary {
   align-items: center;
   gap: 6px;
   margin-top: 8px;
+  min-height: var(--touch);
+  cursor: pointer;
+}
+
+.check input {
+  margin: 0;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
 }
 
 #sharing {
   margin-top: 12px;
+}
+
+#handoffs {
+  margin-top: calc(2 * var(--space));
+}
+
+#waiting {
+  margin: 0;
+  font: inherit;
+  font-weight: 600;
+}
+
+#requests {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: var(--panel-limit);
+  overflow: auto;
+}
+
+#requests li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space);
+  align-items: center;
+  padding: var(--space) 0;
+}
+
+#requests small {
+  display: block;
+  color: var(--muted);
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+
+#requests button {
+  min-height: var(--touch);
+}
+
+@media (max-width: 260px) {
+  #requests li {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 #sharing ul {
@@ -109,7 +175,6 @@ summary {
   align-items: center;
   gap: 6px;
   margin-top: 4px;
-  font-size: 12px;
 }
 
 #sharing li span {
@@ -126,11 +191,12 @@ button.secondary {
 
 button:disabled {
   cursor: default;
-  opacity: 0.6;
+  opacity: 0.75;
 }
 
 button.link {
   width: auto;
+  min-height: var(--touch);
   padding: 2px 0;
   background: none;
   color: var(--accent);
@@ -145,5 +211,4 @@ fieldset {
 legend {
   padding: 0;
   color: var(--muted);
-  font-size: 12px;
 }

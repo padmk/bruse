@@ -52,7 +52,7 @@ let queue = Promise.resolve();
  * @param {() => T | Promise<T>} task
  * @returns {Promise<T>}
  */
-function serialized(task) {
+export function serialized(task) {
   const result = queue.then(task, task);
   queue = result.catch(ignore("the task's caller handles its failure; the queue only keeps the order"));
   return result;
@@ -466,33 +466,9 @@ async function groupAgentTabsNow(tabIds, sessionId) {
   }
 }
 
-/**
- * @param {number} tabId
- * @param {string | null} mark
- * @param {() => Promise<void>} check throws when the request may no longer mark the tab
- * @returns {Promise<null>}
- */
-export function markTab(tabId, mark, check) {
-  return serialized(() => markTabNow(tabId, mark, check));
-}
-
-/**
- * @param {number} tabId
- * @param {string | null} mark
- * @param {() => Promise<void>} check throws when the request may no longer mark the tab, such as after a cancel
- */
-async function markTabNow(tabId, mark, check) {
-  const state = await load();
-  // Asked right before the write, since the request may have waited for earlier changes of the state.
-  await check();
-  state.tabs[tabId] ??= { sessionId: null, mark: null };
-  state.tabs[tabId].mark = mark;
-  await save(state);
-  return null;
-}
-
 /** @returns {Promise<Record<string, AgentTabEntry>>} */
 export async function agentTabs() {
+  await restoredTabs;
   return (await load()).tabs;
 }
 
@@ -750,19 +726,25 @@ async function endPausedEnds() {
     }
   }
 }
-// Tabs that an end was closing when the service worker stopped (an extension reload) go back to their
-// session, so that its next end, or the sweep for its absence, closes them; see AgentState.closing.
-async function returnClosingTabs() {
+// A reload can interrupt a session end or the cleanup of a closed tab. Give
+// unfinished entries back to their sessions, keeping only tabs Chrome still has.
+// A failed query leaves the stored state intact for the next worker.
+async function reconcileTabs() {
   const state = await load();
-  const entries = Object.entries(state.closing);
-  if (!entries.length) return;
-  for (const [tabId, entry] of entries) {
-    if (!state.tabs[tabId] && (await chrome.tabs.get(Number(tabId)).then(() => true, () => false))) state.tabs[tabId] = entry;
-  }
+  let changed = Object.keys(state.closing).length > 0;
+  state.tabs = { ...state.closing, ...state.tabs };
   state.closing = {};
-  await save(state);
+  const ids = Object.keys(state.tabs).map(Number);
+  if (!ids.length) return;
+  const open = new Set((await chrome.tabs.query({})).map((tab) => tab.id));
+  for (const id of ids) {
+    if (open.has(id)) continue;
+    delete state.tabs[id];
+    changed = true;
+  }
+  if (changed) await save(state);
 }
-serialized(returnClosingTabs).catch(logFailure("Returning the tabs of an unfinished session end"));
+const restoredTabs = serialized(reconcileTabs).catch(logFailure("Restoring agent tabs"));
 
 onPausedChange((/** @type {boolean} */ paused) => {
   if (paused) return;

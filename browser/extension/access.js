@@ -25,6 +25,7 @@ export const ALL_TABS = "all-tabs";
  * optional) is reachable and rearrangeable only in "all tabs" mode.
  * @typedef {object} AccessReading
  * @property {(sessionId: string | null, tabId: number | undefined) => boolean} reaches
+ * @property {(sessionId: string | null, tabId: number) => string | undefined} nameFor
  * @property {(sessionId: string | null, tabId: number | undefined) => boolean} rearranges
  * @property {(sessionId: string | null, windowTabs: chrome.tabs.Tab[]) => boolean} ownsWindow
  */
@@ -124,6 +125,8 @@ async function accessReading() {
    */
   const owns = (sessionId, tabId) => Boolean(sessionId) && tabId !== undefined && tabs[tabId]?.sessionId === sessionId;
   return {
+    // Sharing a page, even in all-tabs mode, never shares the session's name for it.
+    nameFor: (sessionId, tabId) => owns(sessionId, tabId) ? tabs[tabId].name : undefined,
     // Whether the session may use the tab.
     reaches: (sessionId, tabId) => mode === ALL_TABS || (tabId !== undefined && shared.has(tabId)) || owns(sessionId, tabId),
     // Whether it may also close, discard, pin, move or group it. Those change the user's tab strip or lose
@@ -309,10 +312,10 @@ export async function seesWindow(sessionId, windowId) {
  * @template {{ id?: number }} T
  * @param {string | null} sessionId
  * @param {T[]} tabs
- * @returns {Promise<{ shown: T[], hidden: number }>}
+ * @returns {Promise<{ shown: T[], hidden: number, nameFor: (id: number) => string | undefined }>}
  */
 export async function visibleTabs(sessionId, tabs) {
   const reading = await accessReading();
   const shown = tabs.filter((tab) => reading.reaches(sessionId, tab.id));
-  return { shown, hidden: tabs.length - shown.length };
+  return { shown, hidden: tabs.length - shown.length, nameFor: (id) => reading.nameFor(sessionId, id) };
 }

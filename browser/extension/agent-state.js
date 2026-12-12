@@ -1,6 +1,8 @@
 // The stored record of agent sessions' tabs (see AgentState). sessions.js keeps it; this module only
 // reads and writes it, without listeners, so the popup can use it.
 
+import { isHandoffReason, isTabName } from "./shared.js";
+
 /** @typedef {import("./shared.js").AgentTabEntry} AgentTabEntry */
 
 /**
@@ -47,7 +49,14 @@ function tabEntries(value) {
   const entries = {};
   if (!isRecord(value)) return entries;
   for (const [tabId, entry] of Object.entries(value)) {
-    if (isRecord(entry)) entries[tabId] = { sessionId: stringOrNull(entry.sessionId), mark: stringOrNull(entry.mark) };
+    if (!isRecord(entry)) continue;
+    const { handoff } = entry;
+    const sessionId = stringOrNull(entry.sessionId);
+    entries[tabId] = { sessionId, mark: stringOrNull(entry.mark) };
+    if (sessionId && isTabName(entry.name)) entries[tabId].name = entry.name;
+    if (sessionId && entry.mark === "handoff" && isRecord(handoff) && typeof handoff.id === "string" && isHandoffReason(handoff.reason) && typeof handoff.done === "boolean") {
+      entries[tabId].handoff = { id: handoff.id, reason: handoff.reason, done: handoff.done };
+    }
   }
   return entries;
 }
@@ -90,4 +99,14 @@ export function saveAgentState(state) {
  */
 export async function tabOwner(tabId) {
   return (await loadAgentState()).tabs[tabId]?.sessionId ?? null;
+}
+
+export async function waitingHandoffs() {
+  const { tabs } = await loadAgentState();
+  return Object.entries(tabs).flatMap(([id, { handoff }]) => handoff && !handoff.done ? [{ tabId: Number(id), ...handoff }] : []);
+}
+
+/** @param {chrome.tabs.Tab} tab */
+export function handoffOrigin(tab) {
+  return tab.url && /^https?:/.test(tab.url) ? new URL(tab.url).origin : "";
 }

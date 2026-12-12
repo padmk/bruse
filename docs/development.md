@@ -21,9 +21,11 @@ MCP server (hub) ◀──WebSocket 127.0.0.1:47615──▶ extension ──chr
   downloads. `cdp.js` relays DevTools Protocol commands through `chrome.debugger`, including the
   sessions of cross-origin frames (`frame-sessions.js` remembers which frame and tab each belongs to), and
   tracks dialogs and console output. `sessions.js` keeps the tabs
-  of all agent sessions in one tab group per window, tracks which session owns each tab and closes a
-  session's unmarked tabs when it ends, or when the hub has not listed it among the live sessions for
-  a while. `downloads.js` pairs downloads with the tabs that started
+  of all agent sessions in one tab group per window. `tab-metadata.js` uses the session queue for names, marks
+  and handoff requests. Writes check that the tab still exists before and after saving. At startup
+  the worker reconciles stored entries against open tabs. Only the popup can acknowledge a pending request, with its ID and current origin.
+  `sessions.js` tracks tab ownership and closes unmarked tabs when their session ends or the hub
+  stops listing the session for a while. `downloads.js` pairs downloads with the tabs that started
   them, and `created-tabs.js` tells which tabs of a new window the window's creation opened. `shared.js` is the one owner of what the extension and the MCP server must agree on (hub
   port, the requests the extension takes and how each is checked, management method allow-list, which input counts as the agent's press and for how long,
   password manager element names, the unresponsive-page error, the extension code fingerprint that

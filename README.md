@@ -193,6 +193,16 @@ await form.markDeliverable();                                               // k
 
 The full API is in [browser/mcp/cua/docs.mjs](browser/mcp/cua/docs.mjs).
 
+### When a tab needs you
+
+A number on the toolbar icon means an agent has asked you to sign in, complete verification or
+review a page. Open the popup, choose **Show tab**, check the address in the browser and do the step.
+Open the popup on that tab and choose **Done**. The tab stays open if the session ends.
+
+The request is a notification. Agents are instructed to wait, but still have access. Use **Pause agents**
+when you want to stop access during your step. **Done** acknowledges only the request. It leaves
+permissions and the pause switch unchanged and does not approve any further action.
+
 ## For AI agents
 
 If you are an agent asked to install Bruse: follow
@@ -246,6 +256,14 @@ The `js` tool repeats these rules in its documentation, which the first call ret
 - **Printing.** `const pdf = await tab.pdf({pageRanges: "1-3, 5", printBackground: true})` returns
   PDF bytes in memory, up to 32 MiB. Defaults are all pages, A4 portrait, 10 mm margins and scale 1.
   The browser runs the site's print styles and print handlers. Select fewer pages for large reports.
+- **Named tabs.** Use `await tab.setName("orders")` on your own tab and `await cua.getTab({name:"orders"})`
+  to find it again after `js_reset`. Names are case-sensitive, appear only in the owning session's
+  `cua.listTabs()` and expire with the tab or session. Clear a name with `await tab.setName(null)`.
+  Use short descriptive identifiers without secrets.
+- **User steps.** `const step = await tab.requestHandoff("login")` returns immediately and marks
+  your tab to stay open. Other reasons are `"verification"` and `"review"`. Stop using the tab and tell
+  the user where to find it. When they return, check that `await tab.handoffStatus()` has the same
+  `id` and `done: true`, then check the page. A null result means no request is available.
 
 ## Security and privacy
 

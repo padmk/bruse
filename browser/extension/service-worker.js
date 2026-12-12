@@ -6,7 +6,8 @@ import { ALL_TABS, accessMode, anyoneMayAccess, audienceOf, bothAudiences, endSh
 import { attachedTabIds, cdp, closeTab, consoleLogs, detach, hasNoPage, networkRequests, onCdpEvent, openDialog, setDebugGate, tabState } from "./cdp.js";
 import { waitForDownload } from "./downloads.js";
 import { PAUSED_ERROR, isPaused } from "./pause.js";
-import { agentTabs, createAgentTab, createAgentTabs, endSession, markTab, onTabOpened, openingSession, setLiveSessions } from "./sessions.js";
+import { agentTabs, createAgentTab, createAgentTabs, endSession, onTabOpened, openingSession, setLiveSessions } from "./sessions.js";
+import { finishHandoff, markTab, nameTab, requestHandoff } from "./tab-metadata.js";
 import { tabsOpenedByWindowCreate } from "./created-tabs.js";
 import { checkPageUrl, checkRequest, checkTab } from "./guard.js";
 import { beginRequest, cancelSessionRequests } from "./requests.js";
@@ -43,6 +44,15 @@ const storageRestriction = Promise.all([
 );
 
 const LOAD_TIMEOUT_MS = 20_000;
+
+// Only the extension's own popup can acknowledge a request. This does not
+// change permissions, resume paused agents or signal approval of an action.
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("popup.html")) return false;
+  if (!isRecord(message) || message.type !== "handoff.done" || typeof message.tabId !== "number" || typeof message.id !== "string" || typeof message.origin !== "string") return false;
+  finishHandoff(message.tabId, message.id, message.origin).then(reply, () => reply(false));
+  return true;
+});
 // CDP events the MCP server reacts to; the rest stay inside the extension.
 const FORWARDED_EVENTS = new Set(["Page.javascriptDialogOpening", "Page.javascriptDialogClosed", "Page.fileChooserOpened", "Page.windowOpen"]);
 
@@ -265,7 +275,15 @@ const handlers = {
     };
   },
 
-  "tabs.list": async (_, { session }) => (await visibleTabs(session, await chrome.tabs.query({}))).shown.map(tabInfo),
+  "tabs.list": async (_, { session }) => {
+    const { shown, nameFor } = await visibleTabs(session, await chrome.tabs.query({}));
+    return shown.map((tab) => {
+      const info = tabInfo(tab);
+      const name = nameFor(info.id);
+      if (name) info.name = name;
+      return info;
+    });
+  },
 
   "tabs.get": async ({ tabId }, request) => reportTab(await chrome.tabs.get(tabId), request),
 
@@ -336,7 +354,9 @@ const handlers = {
     return null;
   },
 
-  "tabs.mark": ({ tabId, mark }, request) => markTab(tabId, mark, () => requireAgentEffect(request, { reach: [tabId] })),
+  "tabs.mark": ({ tabId, mark }, request) => markTab(tabId, mark, request),
+  "tabs.handoff": ({ tabId, reason }, request) => requestHandoff(tabId, reason, request),
+  "tabs.name": ({ tabId, name }, request) => nameTab(tabId, name, request),
   // The session's own tabs and their marks.
   "tabs.agent": async (_, { session }) => Object.fromEntries(Object.entries(await agentTabs()).filter(([, entry]) => entry.sessionId === session)),
   "session.end": (_, { session }) => endSession(session),

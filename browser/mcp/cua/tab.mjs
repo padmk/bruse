@@ -610,8 +610,20 @@ export class Tab {
   async markDeliverable() {
     await this.context.call("tabs.mark", { tabId: this.tabId, mark: "deliverable" });
   }
+  /** @param {string | null} name */
+  async setName(name) {
+    await this.context.call("tabs.name", { tabId: this.tabId, name });
+  }
   async markHandoff() {
     await this.context.call("tabs.mark", { tabId: this.tabId, mark: "handoff" });
+  }
+  /** @param {import("../../extension/shared.js").HandoffReason} reason */
+  async requestHandoff(reason) {
+    return this.context.call("tabs.handoff", { tabId: this.tabId, reason });
+  }
+  async handoffStatus() {
+    const tabs = await this.context.call("tabs.agent");
+    return tabs[this.tabId]?.handoff ?? null;
   }
 
   async getJsDialog() {
