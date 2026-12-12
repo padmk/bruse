@@ -10,7 +10,7 @@ operated in the background: input does not move the user's cursor or focus the b
 \`\`\`typescript
 type Vec2 = [x: number, y: number];
 type ObservationOptions = { emit?: boolean };              // emit: false returns without displaying
-type StateOptions = ObservationOptions & { disableDiffing?: boolean };
+type StateOptions = ObservationOptions & { disableDiffing?: boolean; interactiveOnly?: boolean };
 type Direction = "up" | "down" | "left" | "right" | "u" | "d" | "l" | "r";
 type MouseButton = "left" | "right" | "middle" | "l" | "r" | "m";
 type ClickOptions = { mouseButton?: MouseButton; clickCount?: number; key?: string /* modifier chord, e.g. "shift" */; durationMs?: number; force?: boolean /* click an element even if another element covers it */; fast?: boolean /* jump and click at once, ~0.2 s quicker; some sites (Gemini) then treat the page as automated */ };
@@ -20,14 +20,15 @@ declare const cua: {
   listBrowsers(options?: ObservationOptions): Promise<BrowserInfo[]>;
   listTabs(options?: { browser?: string } & ObservationOptions): Promise<TabInfo[]>;
   getBrowser(options?: { id?: string }): Promise<Browser>;
-  createBrowserTab(browserId: string, url?: string, options?: { emit?: boolean }): Promise<Tab>; // opens a background tab in the agent tab group and shows its state
-  getTab(reference: string | { url: string }, options?: { browser?: string; emit?: boolean }): Promise<Tab>;            // binds an existing tab (ID or exact URL) and shows its state
+  createBrowserTab(browserId: string, url?: string, options?: StateOptions): Promise<Tab>; // opens a background tab in the agent tab group and shows its state
+  getTab(reference: string | { url: string }, options?: { browser?: string } & StateOptions): Promise<Tab>; // binds an existing tab (ID or exact URL) and shows its state
   rewriteDocumentation(): Promise<void>;
 };
 
 interface Tab {
   readonly id: string;
   getAXState(options?: StateOptions): Promise<string>;        // numbered accessibility tree; later calls show a diff
+  waitForChange(options?: ObservationOptions & { timeoutMs?: number }): Promise<string>; // next observed change since last AX state, same view, default 5 s
   getScreenshot(options?: ObservationOptions): Promise<Uint8Array>;   // CSS pixels: points in the full-size image are click([x, y]) points; a client may show it downscaled
   getAXStateAndScreenshot(options?: StateOptions): Promise<{ state: string; screenshot?: Uint8Array }>;
   click(target: number | Vec2, options?: ClickOptions): Promise<void>;
@@ -100,11 +101,15 @@ interface PlaywrightAPI {             // locators: getByRole/getByText/getByLabe
   the user's tabs, ask the user to switch to it and click "Share this tab" in the toolbar popup.
 - Element numbers come from the latest \`getAXState()\` of that tab and stay stable for the same element
   while the page does not navigate. After actions, call \`getAXState()\`: it shows only what changed.
-  Use \`{ disableDiffing: true }\` to see the full tree again.
+  Use \`{ disableDiffing: true }\` to see the full tree again. On long pages, \`await tab.getAXState({ interactiveOnly: true })\`
+  lists controls, focusable elements and up to 40 extra elements for alerts and status messages. The filtered count covers the current
+  snapshot, even in a diff. Switching views gives a fresh list with the same element numbers.
 - Batch deterministic steps in one call, e.g. \`await tab.typeText(12, "query"); await tab.pressKey(null, "Return"); await tab.getAXState();\`.
   Repeat a check over many elements in a loop within one call and print a summary, e.g.
   \`for (const n of [6, 7, 8]) { const since = new Date().toISOString(); await tab.click(n); nodeRepl.write({ n, logs: (await tab.dev.logs()).filter((l) => l.timestamp >= since) }); }\`.
 - Prefer element indexes over coordinates. Use screenshots when the tree does not show what you need.
+- For delayed updates use \`await tab.click(n); await tab.waitForChange()\` after an AX read. It ignores focus alone
+  and filtered text. Verify the outcome. A timeout preserves the previous view and does not mean the action failed.
 - \`getAXState()\`, \`getScreenshot()\` and \`getState()\` display their result; use \`nodeRepl.write(value)\` and
   \`await nodeRepl.emitImage(bytes)\` for anything else.
 - REPL state persists across calls: \`const tab = …\` at the top level stays available. \`js_reset\` clears it.
@@ -124,7 +129,8 @@ interface PlaywrightAPI {             // locators: getByRole/getByText/getByLabe
 - Confirm with the user right before irreversible or outward-facing steps the user did not explicitly ask
   for: sending messages, submitting forms, purchases, deleting data, changing permissions or passwords,
   uploading personal files, or typing sensitive data into a site.
-- Do not bypass browser security warnings or CAPTCHAs on the user's behalf.
+- Do not bypass browser security warnings or CAPTCHAs on the user's behalf. Verification and access
+  hints in the tree are estimates. Check the page and ask the user to handle any human verification.
 - When a call fails because the user paused agents in the browser, stop and tell the user; do not retry
   until they say they resumed.
 - History and bookmarks work only after the user turns them on in the toolbar popup; when a call says so,

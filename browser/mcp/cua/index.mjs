@@ -285,7 +285,7 @@ export function createCua() {
     async createBrowserTab(browserId, url, options = {}) {
       const tab = await createBrowserTab(browserId, url);
       showDocumentation();
-      if (options.emit !== false) await tab.getAXState();
+      if (options.emit !== false) await tab.getAXState(options);
       return tab;
     },
     async getTab(reference, options = {}) {
@@ -297,7 +297,7 @@ export function createCua() {
       if (/^(chrome|brave):\/\/newtab\/?$/.test(url ?? "")) emitText(`Browser tab: ${tab.id}, Title: "New Tab", URL: ${JSON.stringify(url)}. Use tab.goto(url) to load a page.`);
       else {
         // A tab whose page is gone (crashed or discarded) is bound all the same, so that the agent can load it again.
-        await tab.getAXState().catch((error) => {
+        await tab.getAXState(options).catch((error) => {
           if (!isPageGoneError(error.message)) throw error;
           emitText(`Browser tab: ${tab.id}, URL: ${JSON.stringify(url ?? "")}. ${error.message}`);
         });

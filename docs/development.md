@@ -74,7 +74,8 @@ MCP server (hub) ◀──WebSocket 127.0.0.1:47615──▶ extension ──chr
     call). The hub tells the extension which sessions are live.
   - `cua/`: the browser API. `index.mjs` (`cua` object, browser and management capability), `tab.mjs`
     (tab methods), `ax-tree.mjs` (accessibility snapshots across frames with stable element numbers and
-    diffs), `aria-snapshot.mjs` (Playwright-style ARIA snapshot for `domSnapshot()`), `locator.mjs` and `page-scripts.mjs` (locators and in-page helpers), `elements.mjs` (pointer
+    diffs), `change-wait.mjs` (DOM events trigger earlier reads, periodic reads catch silent changes,
+    and only a changed view advances the snapshot), `aria-snapshot.mjs` (Playwright-style ARIA snapshot for `domSnapshot()`), `locator.mjs` and `page-scripts.mjs` (locators and in-page helpers), `elements.mjs` (pointer
     input), `keys.mjs` (xdotool-style key chords), `content.mjs` (YouTube transcript and Google
     Workspace exports), `docs.mjs` (documentation shown to the agent), `output.mjs`.
 - `bin/bruse.mjs`: the `bruse` command; `installer/doctor.mjs` and `installer/uninstall.mjs` hold its

@@ -5,6 +5,9 @@
 import { PASSWORD_MANAGER_ELEMENTS } from "../../extension/shared.js";
 
 const MAX_LINES = 3000;
+// A transcript can be one large status region. Give feedback its own allowance
+// so that it cannot displace a control in the compact view.
+const MAX_MESSAGE_LINES = 40;
 // Text fields and the focused element still listed after MAX_LINES; see keepPastLimit.
 const MAX_KEPT_PAST_LIMIT = 20;
 const MAX_TEXT = 300;
@@ -62,6 +65,11 @@ const EXTENSION_UI_TAGS = new RegExp(PASSWORD_MANAGER_ELEMENTS, "i");
 const EXTENSION_UI_IDS = /^(1p-|op-button|__lpform|bit-notification|protonpass-)/i;
 const STRUCTURAL_ROLES = new Set(["row", "cell", "gridcell", "generic", "group", "list", "listitem", "LayoutTable", "LayoutTableRow", "LayoutTableCell", "paragraph", "section", "region", "rowgroup", "table"]);
 const SETTABLE_ROLES = new Set(["textbox", "searchbox", "combobox", "spinbutton", "slider", "checkbox", "radio", "switch", "listbox", "ComboBoxMenuButton"]);
+const CONTROL_ROLES = new Set([...SETTABLE_ROLES, "button", "link", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "treeitem", "DisclosureTriangle", "PopUpButton"]);
+
+function interactive(node) {
+  return CONTROL_ROLES.has(node.role?.value) || property(node, "focusable") || property(node, "focused") || property(node, "editable");
+}
 const STATE_NAMES = { disabled: "disabled", checked: "checked", selected: "selected", pressed: "pressed", required: "required", readonly: "read only", invalid: "invalid" };
 
 export function clip(text, max = MAX_TEXT) {
@@ -378,8 +386,9 @@ export class AXTracker {
     return this.indexByKey.get(key);
   }
 
-  // Returns { text, focused } for a fetched page; text is a full tree or a diff.
-  render(page, { disableDiffing = false } = {}) {
+  // An unchanged poll returns null before recording a snapshot. In particular, hidden nodes
+  // that appeared since the last state the agent read still count as new for findReplacement.
+  render(page, { disableDiffing = false, interactiveOnly = false, changesOnly = false } = {}) {
     if (page.loaderId !== this.loaderId) this.reset(page.loaderId);
     const root = simplifyTree(page);
     let pageHost = "";
@@ -389,18 +398,19 @@ export class AXTracker {
       // A page without a URL of its own (about:blank) shortens no link.
     }
     if (!root) return { text: "The page has no accessibility tree yet.", focusedLine: null };
-    const identities = this.recordSnapshot(root, page.domNodes);
-
     const current = new Map();
     const order = [];
-    // Only elements in this snapshot can be acted on directly.
-    const before = this.backendByIndex;
-    this.backendByIndex = new Map();
+    const indexed = new Map();
     const lastChildOf = new Map(); // parent key -> key of the previous sibling seen
     let focusedLine = null;
+    let overflowFocus = null;
     let truncated = false;
+    const overflow = [];
     const positionalCounts = new Map();
-    const visit = (element, depth, parentKey = null) => {
+    let filtered = 0;
+    let messageLines = 0;
+    let messagesClipped = false;
+    const visit = (element, depth, parentKey = null, inMessage = false) => {
       // AX node IDs change between snapshots, so a node without a DOM node is keyed by parent, role, name and order.
       if (element.key === null) {
         const base = `${parentKey}>${element.node.role?.value}:${element.node.name?.value ?? ""}`;
@@ -408,28 +418,42 @@ export class AXTracker {
         positionalCounts.set(base, count + 1);
         element.key = `${base}#${count}`;
       }
-      if (order.length >= MAX_LINES) {
+      // Form errors and confirmations often have no accessible name of their own.
+      // Keep their text descendants even in a compact snapshot.
+      const role = element.node.role?.value;
+      const message = inMessage || role === "alert" || role === "status";
+      const extra = interactiveOnly && depth > 0 && !interactive(element.node);
+      if (extra) {
+        if (!message || messageLines >= MAX_MESSAGE_LINES) {
+          filtered++;
+          messagesClipped ||= message;
+          for (const child of element.children) visit(child, depth, parentKey, message);
+          return;
+        }
+        messageLines++;
+      }
+      if (!extra && order.length - messageLines >= MAX_LINES) {
         truncated = true;
         // A chat's composer comes after its whole history in document order; keep text fields and the
         // focused element reachable past the limit so the page can still be typed into.
-        if (kept < MAX_KEPT_PAST_LIMIT && keepPastLimit(element)) {
-          kept += 1;
-          record(element, depth, parentKey);
+        // Compare the same extra rows the agent saw. Otherwise moving focus alone can add a
+        // button past the cutoff or displace the last field from the extra allowance.
+        const focused = property(element.node, "focused");
+        if (focused) overflowFocus = element.key;
+        const priority = changesOnly && this.previous ? this.overflowFocus === element.key : focused;
+        if (priority || keepPastLimit(element)) {
+          if (overflow.length < MAX_KEPT_PAST_LIMIT) overflow.push({ element, depth, parentKey });
+          else if (priority) overflow[MAX_KEPT_PAST_LIMIT - 1] = { element, depth, parentKey };
         }
-        for (const child of element.children) visit(child, depth + 1, element.key);
-        return;
+      } else {
+        record(element, depth, parentKey);
       }
-      record(element, depth, parentKey);
-      for (const child of element.children) visit(child, depth + 1, element.key);
+      for (const child of element.children) visit(child, depth + 1, element.key, message);
     };
-    let kept = 0;
     const record = (element, depth, parentKey) => {
       const index = this.indexFor(element.key, depth === 0);
       const line = `${index} ${describe(element, pageHost)}`;
-      if (element.node.backendDOMNodeId !== undefined) {
-        const unique = Boolean(element.node.name?.value) && identities.get(identityOf(element)) === 1;
-        this.backendByIndex.set(index, { ...nodeRefOf(element), snapshot: this.snapshot, unique });
-      }
+      if (element.node.backendDOMNodeId !== undefined) indexed.set(index, element);
       const previousSibling = lastChildOf.get(parentKey) ?? null;
       lastChildOf.set(parentKey, element.key);
       current.set(element.key, { index, depth, line, parent: parentKey, previousSibling });
@@ -437,10 +461,11 @@ export class AXTracker {
       if (property(element.node, "focused")) focusedLine = line;
     };
     visit(root, 0);
+    for (const { element, depth, parentKey } of overflow) record(element, depth, parentKey);
 
     const format = ({ depth, line }) => `${"\t".repeat(depth)}${line}`;
     let text;
-    if (!this.previous || disableDiffing) {
+    if (!this.previous || disableDiffing || this.previousInteractive !== interactiveOnly) {
       text = order.map((key) => format(current.get(key))).join("\n");
     } else {
       const changes = [];
@@ -453,16 +478,32 @@ export class AXTracker {
         else if (before.line !== now.line || before.parent !== now.parent || this.reordered(before, now, current)) changes.push(`~${format(now)}`);
       }
       const removed = [...this.previous.entries()].filter(([key]) => !current.has(key)).map(([, value]) => value.index).sort((a, b) => a - b);
-      if (!changes.length && !removed.length) text = "There has been no change in the accessibility tree.";
-      else if (changes.length > order.length * 0.6) text = order.map((key) => format(current.get(key))).join("\n");
+      if (!changes.length && !removed.length) {
+        if (changesOnly) return null;
+        text = interactiveOnly ? "There has been no change in the listed elements." : "There has been no change in the accessibility tree.";
+      } else if (changes.length > order.length * 0.6) text = order.map((key) => format(current.get(key))).join("\n");
       else {
         text = "The following is a diff from the previous accessibility tree with ~ and + representing changed and added elements, respectively. Removed elements are summarized by ID range.\n" + changes.join("\n");
         if (removed.length) text += `\nRemoved: ${summarizeRanges(removed)}`;
       }
     }
-    if (truncated) text += `\n… truncated after ${MAX_LINES} elements (text fields and the focused element further on are still listed); scroll or use playwright locators for the rest.`;
+    // A real change should include the new focus, even when it moved beyond the cutoff.
+    if (changesOnly && this.previous && this.overflowFocus !== overflowFocus) return this.render(page, { interactiveOnly });
+    this.overflowFocus = overflowFocus;
+    if (messagesClipped) text += `\nAlerts and status messages limited to ${MAX_MESSAGE_LINES} extra elements.`;
+    if (filtered) text += `\nFiltered out ${filtered} element${filtered === 1 ? "" : "s"} in the compact view. Use getAXState() for the full view.`;
+    if (truncated) text += `\n… truncated after ${MAX_LINES} elements (up to ${MAX_KEPT_PAST_LIMIT} extra fields, prioritizing focus). ${interactiveOnly ? "Use playwright locators for the rest." : "Try getAXState({ interactiveOnly: true }) for controls."}`;
     if (page.unavailableFrames.length) text += `\nCross-origin frames not included: ${page.unavailableFrames.map(shortUrl).join(", ")}`;
+    // Only elements in this snapshot can be acted on directly.
+    const identities = this.recordSnapshot(root, page.domNodes);
+    const before = this.backendByIndex;
+    this.backendByIndex = new Map();
+    for (const [index, element] of indexed) {
+      const unique = Boolean(element.node.name?.value) && identities.get(identityOf(element)) === 1;
+      this.backendByIndex.set(index, { ...nodeRefOf(element), snapshot: this.snapshot, unique });
+    }
     this.previous = current;
+    this.previousInteractive = interactiveOnly;
     for (const [index, ref] of before) if (!this.backendByIndex.has(index)) this.departedByIndex.set(index, ref);
     for (const index of this.backendByIndex.keys()) this.departedByIndex.delete(index);
     return { text, focusedLine };
@@ -537,8 +578,7 @@ const roleFamily = (role) => (TEXT_ENTRY_ROLES.has(role) ? "text entry" : role);
 // Elements listed even past MAX_LINES: the focused one and fields that take typed text (a chat's composer).
 function keepPastLimit(element) {
   const { node } = element;
-  if (node.ignored || property(node, "disabled")) return false;
-  return property(node, "focused") || property(node, "editable") || TEXT_ENTRY_ROLES.has(node.role?.value ?? "");
+  return !property(node, "disabled") && (property(node, "editable") || TEXT_ENTRY_ROLES.has(node.role?.value ?? ""));
 }
 
 // What tells an element apart from the others of its document: the document (its frame and that frame's

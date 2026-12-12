@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Wait for a visible result.** `tab.waitForChange()` returns the next change since the last accessibility snapshot in the same view. Quiet pages need fewer full reads. A failed silent screenshot leaves the next change available.
+- **See controls and feedback on a long page.** Pass `{ interactiveOnly: true }` to `getAXState()`, `getAXStateAndScreenshot()`, `createBrowserTab()` or `getTab()`. Alerts and status messages stay visible. The view counts the elements it filters out, which take no space in the element limit. Switching views gives a fresh list with stable numbers. Focus has priority when the extra fields fill up.
+- Accessibility snapshots flag likely human verification and access denial on short English and Polish pages, including in compact views and diffs.
 - Long `js` replies keep both ends, including recent errors and notifications, and identify the omitted range.
 - Closing a tab through `tab.close()` releases its stored accessibility tree.
 - **Check the target after hover.** Numbered and locator clicks and drags check the starting element again before pressing, so a menu that opens under the pointer can stop the action. Nested links and buttons count as separate targets.

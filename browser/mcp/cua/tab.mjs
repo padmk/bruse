@@ -10,6 +10,8 @@ import { modifierMask, pressChord } from "./keys.mjs";
 import { clickAt, dragBetween, moveTo } from "./pointer.mjs";
 import { Locator, functionSource, isRegExp } from "./locator.mjs";
 import { emitImage, emitText } from "./output.mjs";
+import { waitForChange } from "./change-wait.mjs";
+import { pageNotice } from "./page-notice.mjs";
 import { FOCUSED_FRAME, PASTE_INTO_FOCUSED, SELECT_TEXT, SET_VALUE } from "./page-scripts.mjs";
 import { ignore } from "../../extension/shared.js";
 
@@ -314,21 +316,55 @@ export class Tab {
 
   // --- Observation ---
 
-  async renderState(options = {}) {
+  // Read without touching the tracker. A timed-out read can finish after a later call.
+  /** @param {() => number} [remaining] */
+  async readState(remaining) {
     let [info, state] = await Promise.all([this.info(), this.pageState()]);
-    if (await this.settle(info, state)) [info, state] = await Promise.all([this.info(), this.pageState()]);
+    if (!remaining && await this.settle(info, state)) [info, state] = await Promise.all([this.info(), this.pageState()]);
     const header = `Browser tab: ${this.id}, Title: ${JSON.stringify(info.title ?? "")}, URL: ${JSON.stringify(info.url ?? "")}.`;
+    let page = null;
+    if (!state.dialog) {
+      try {
+        const sender = (sessionId) => this.cdpSender(sessionId, { timeoutMs: Math.min(PAGE_CODE_MS, remaining?.() ?? PAGE_CODE_MS) });
+        page = await fetchPageTree(sender, state.frames);
+      } catch (error) {
+        // A dialog can open between page.state and the first tree command.
+        if (!error.message.includes("getJsDialog()")) throw error;
+        remaining?.();
+        state = await this.pageState();
+        if (!state.dialog) throw error;
+      }
+    }
     if (state.dialog) {
       const { type, message } = state.dialog;
-      return `${header}\nA JavaScript ${type} dialog is open: ${JSON.stringify(message)}. Handle it with \`const dialog = await tab.getJsDialog()\` and \`dialog.accept()\` or \`dialog.dismiss()\`.`;
+      return { header: `${header}\nA JavaScript ${type} dialog is open: ${JSON.stringify(message)}. Handle it with \`const dialog = await tab.getJsDialog()\` and \`dialog.accept()\` or \`dialog.dismiss()\`.`, page: null };
     }
-    const page = await fetchPageTree((sessionId) => this.cdpSender(sessionId, { timeoutMs: PAGE_CODE_MS }), state.frames);
-    const { text, focusedLine } = this.tracker.render(page, options);
-    return `${header}\n${text}${focusedLine ? `\nThe focused UI element is ${focusedLine}` : ""}`;
+    const notice = pageNotice(page);
+    return { header: notice ? `${header}\n${notice}` : header, page };
   }
 
-  async getAXState({ emit = true, disableDiffing = false } = {}) {
-    const text = await this.renderState({ disableDiffing });
+  renderState({ header, page }, { interactiveOnly = false, disableDiffing = false } = {}, waiting = false) {
+    const changesOnly = waiting && header === this.lastAX?.header;
+    let text = header;
+    if (page) {
+      // A navigation during the read leaves the frame without a reliable loader.
+      if (waiting && !page.trees.some((tree) => tree.main && tree.loaderId && tree.nodes.length)) return null;
+      const tree = this.tracker.render(page, { disableDiffing, interactiveOnly, changesOnly });
+      if (!tree) return null;
+      text += `\n${tree.text}${tree.focusedLine ? `\nThe focused UI element is ${tree.focusedLine}` : ""}`;
+    } else if (changesOnly) return null;
+    this.lastAX = { header, interactiveOnly };
+    return text;
+  }
+
+  async getAXState({ emit = true, disableDiffing = false, interactiveOnly = false } = {}) {
+    const text = this.renderState(await this.readState(), { disableDiffing, interactiveOnly });
+    if (emit) emitText(text);
+    return text;
+  }
+
+  async waitForChange({ timeoutMs = 5_000, emit = true } = {}) {
+    const text = await waitForChange(this, timeoutMs);
     if (emit) emitText(text);
     return text;
   }
@@ -360,11 +396,17 @@ export class Tab {
     return bytes;
   }
 
-  async getAXStateAndScreenshot({ emit = true, disableDiffing = false } = {}) {
-    const state = await this.getAXState({ emit, disableDiffing });
-    // The state names an open dialog; there is no picture of the page behind it.
-    if ((await this.pageState()).dialog) return { state };
-    const screenshot = await this.captureScreenshot();
+  async getAXStateAndScreenshot({ emit = true, ...options } = {}) {
+    const previous = this.lastAX;
+    const snapshot = await this.readState();
+    // An emitted state reaches the agent even if the image fails. A silent read only
+    // reaches it with the return value, so defer committing that diff until then.
+    const published = emit ? this.renderState(snapshot, options) : null;
+    if (published) emitText(published);
+    const screenshot = snapshot.page && !(await this.pageState()).dialog ? await this.captureScreenshot() : null;
+    if (!emit && previous !== this.lastAX) throw new Error("The accessibility state changed during capture. Read it again.");
+    const state = published ?? this.renderState(snapshot, options);
+    if (!screenshot) return { state };
     if (emit) emitImage(screenshot, "image/jpeg");
     return { state, screenshot };
   }
@@ -564,6 +606,7 @@ export class Tab {
     this.context.forget(this.id);
     // REPL variables can still hold this tab after the browser confirmed its removal.
     this.tracker.reset(null);
+    this.lastAX = null;
   }
   async markDeliverable() {
     await this.context.call("tabs.mark", { tabId: this.tabId, mark: "deliverable" });
