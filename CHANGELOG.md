@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.29.0
 
 - **Wait for a visible result.** `tab.waitForChange()` returns the next change since the last accessibility snapshot in the same view. Quiet pages need fewer full reads. A failed silent screenshot leaves the next change available.
 - **Compare screenshots.** `tab.screenshotBaseline()` and `tab.compareScreenshot()` report the number of changed pixels and the rectangle to inspect. Viewport captures wait up to 10 seconds for a frame. Captures are withheld if access ends during capture.
