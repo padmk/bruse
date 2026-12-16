@@ -177,6 +177,10 @@ proposal for a REPL with restricted permissions, which that test is meant to jud
 
 ## Releasing
 
+If GitHub cannot assign a runner or pull a service image, the recovery workflow retries
+the affected jobs once while the branch or tag still points to the same commit.
+Test failures and runs that started publishing require inspection.
+
 1. Move the `Unreleased` entries of `CHANGELOG.md` under a `## X.Y.Z` heading, set `X.Y.Z` as the
    `version` in `browser/extension/manifest.json` and `package.json`, and commit.
 2. Once `ci` passed for that commit on `main`, tag it `vX.Y.Z` and push the tag.
