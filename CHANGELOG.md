@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep the first connected browser profile active and retry hub election if the listener exits during startup.
+- Use the tab ID in tab summaries even after navigation. Refuse raw `Page.crash` on pinned tabs and report conflicting debuggers before starting a session.
+- Setup warns before clearing manual shares and uses the running Node.js when PATH points elsewhere. Uninstall works with a damaged installation. Linux now writes restore information to the Trash and skips Finder instructions.
+
 - **Share this tab** now checks that the original tab is still active. If you switched tabs, reopen the popup before sharing.
 
 ## 0.30.0

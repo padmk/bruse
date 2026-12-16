@@ -56,6 +56,8 @@ before(async () => {
     PATH: `${fakeBrowsers}:/usr/bin:/bin`,
     INSTALL_NODE: process.execPath,
   };
+  if (process.platform === "darwin") environment.BROWSER_CONTROL_TRASH_DIR = join(home, "trash");
+  else delete environment.BROWSER_CONTROL_TRASH_DIR;
   delete environment.XDG_DATA_HOME;
   delete environment.XDG_CONFIG_HOME;
   delete environment.COPILOT_HOME;
@@ -91,8 +93,15 @@ test("version prints the manifest version", async () => {
   assert.match(result.output, new RegExp(JSON.parse(readFileSync(join(copy.extensionDir, "manifest.json"), "utf8")).version.replaceAll(".", "\\.")));
 });
 test("setup, reload, doctor and uninstall", { timeout: 180_000 }, async () => {
+  const oldNode = join(fakeBrowsers, "node");
+  writeFileSync(oldNode, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  delete environment.INSTALL_NODE;
   const setup = run("setup");
+  environment.INSTALL_NODE = process.execPath;
   await until(() => setup.output().includes("Waiting for the extension to connect"), { timeoutMs: 60_000, message: "setup to wait" });
+  renameSync(oldNode, oldNode + ".unused");
+  assert.ok(setup.output().includes(process.execPath), setup.output());
+  if (process.platform === "linux") assert.doesNotMatch(setup.output(), /Finder/);
   assert.match(setup.output(), /No supported agent client found/);
   // A first install says what agents can reach before any client gets the server.
   assert.match(setup.output(), /meant for agents you trust/);
@@ -110,6 +119,7 @@ test("setup, reload, doctor and uninstall", { timeout: 180_000 }, async () => {
   const second = await run("setup").done;
   assert.equal(second.code, 0, second.output);
   assert.match(second.output, /Reloaded in/);
+  assert.match(second.output, /clears manually shared tabs/);
   assert.doesNotMatch(second.output, /meant for agents you trust/);
   assert.match(second.output, /is ready/);
   assert.equal(readFileSync(secretPath, "utf8"), secret);
@@ -131,9 +141,19 @@ test("setup, reload, doctor and uninstall", { timeout: 180_000 }, async () => {
   assert.match(doctor.output, /Connected to/);
   assert.match(doctor.output, /No supported agent client found/);
   assert.match(doctor.output, /Everything looks right/);
+  const config = join(installed, "browser", "mcp", "config.mjs");
+  renameSync(config, config + ".missing");
   const uninstall = await run("uninstall").done;
   assert.equal(uninstall.code, 0, uninstall.output);
   assert.equal(existsSync(installed), false);
+  if (process.platform === "linux") {
+    const trash = join(home, ".local", "share", "Trash");
+    const entries = readdirSync(join(trash, "files"));
+    assert.ok(entries.some((name) => {
+      const info = readFileSync(join(trash, "info", name + ".trashinfo"), "utf8");
+      return info.includes(`Path=${installed}\nDeletionDate=`);
+    }));
+  }
   assert.match(uninstall.output, /Remove the .* extension on the extensions page of the browser you loaded it in/);
 });
 test("setup reconnects a leftover extension and preserves pairing on extension reinstall", { timeout: 120_000 }, async () => {

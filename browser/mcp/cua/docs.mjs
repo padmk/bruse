@@ -23,7 +23,7 @@ declare const cua: {
   listTabs(options?: { browser?: string } & ObservationOptions): Promise<TabInfo[]>;
   getBrowser(options?: { id?: string }): Promise<Browser>;
   createBrowserTab(browserId: string, url?: string, options?: StateOptions): Promise<Tab>; // opens a background tab in the agent tab group and shows its state
-  getTab(reference: string | { url: string } | { name: string }, options?: { browser?: string } & StateOptions): Promise<Tab>; // existing ID, exact URL or session name
+  getTab(reference: string | { id: string } | { url: string } | { name: string }, options?: { browser?: string } & StateOptions): Promise<Tab>; // existing ID (including a tab summary), unique normalized URL or session name
   rewriteDocumentation(): Promise<void>;
 };
 

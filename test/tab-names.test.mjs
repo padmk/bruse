@@ -14,6 +14,20 @@ after(async () => {
 const read = async (s, code) => lastJson(await s.js(`nodeRepl.write(JSON.stringify(await (${code})))`));
 const open = () => `cua.createBrowserTab('1', '${site.origin}/')`;
 
+test("a summary binds its ID even after navigation and origin URLs compare canonically", async () => {
+  const s = await env.session();
+  await s.js(`const one = await ${open()}`);
+  const id = await read(s, "one.id");
+  assert.equal(await read(s, `(await cua.getTab({url:"${site.origin}"},{emit:false})).id`), id);
+  await s.js(`const saved = (await cua.listTabs({emit:false})).find(t => t.id === one.id); const two = await ${open()}`);
+  await assert.rejects(s.js(`await cua.getTab({url:"${site.origin}"})`), /found 2/);
+  await s.js(`await one.goto("${site.origin}/#new")`);
+  assert.equal(await read(s, "(await cua.getTab(saved,{emit:false})).id"), id);
+  await s.js("await one.close()");
+  await assert.rejects(s.js("await cua.getTab(saved)"));
+  await s.close();
+});
+
 test("name lookup survives js_reset, navigation and duplicate URLs and never opens a missing tab", async () => {
   const s = await env.session();
   await s.js(`const order = await ${open()}`);

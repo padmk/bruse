@@ -94,7 +94,12 @@ function trustNotice() {
 const stableNode = (path) => (path?.includes("/fnm_multishells/") ? realpathSync(path) : path);
 
 // A stable path such as /opt/homebrew/bin/node keeps working after Node upgrades; process.execPath is versioned.
-const nodePath = () => stableNode(process.env.INSTALL_NODE || onPath("node")) || process.execPath;
+function nodePath() {
+  if (process.env.INSTALL_NODE) return stableNode(process.env.INSTALL_NODE);
+  const candidate = onPath("node");
+  // Only keep a stable alias for the runtime that passed requireNode().
+  return candidate && realpathSync(candidate) === realpathSync(process.execPath) ? stableNode(candidate) : process.execPath;
+}
 
 // The clients to register with: --clients names them; in a terminal the user picks from the list.
 // Without a terminal (an agent or a script runs setup), an update keeps the clients that already have the
@@ -178,7 +183,7 @@ function openExtensionsPage() {
   note(`2. Click Load unpacked and select this folder:`);
   note(`   ${extensionDir}`);
   if (copied) note(`   Its path is on your clipboard: in the dialog press Cmd+Shift+G, Cmd+V, Return, then Select.`);
-  note(`   Or drag the "extension" folder from the Finder window onto the page.`);
+  if (platform() === "darwin") note(`   Or drag the "extension" folder from the Finder window onto the page.`);
   note(`Setup continues by itself once the extension connects.`);
   if (platform() !== "darwin" || process.env.BRUSE_NO_OPEN) return;
   spawnSync("open", ["-R", extensionDir]);
@@ -242,6 +247,7 @@ const pausedMessage = (info, consequence) =>
 async function reloadExtension(callBrowser, connected, build) {
   step("Updating the extension");
   if (connected.paused) fail(pausedMessage(connected, "so the extension cannot be updated"));
+  note("Reloading clears manually shared tabs. Use Share this tab again for each one you still want to share.");
   // The reload ends the extension's connection, so the call may fail although the reload happened;
   // the wait below decides by what the extension reports afterwards.
   await callBrowser("extension.reload").catch(ignore("the wait below checks the reload"));

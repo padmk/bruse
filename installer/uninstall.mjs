@@ -4,13 +4,12 @@
 
 import { installedPairingHosts } from "./native-host.mjs";
 import { existsSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { STATE_DIR } from "../browser/mcp/config.mjs";
+import { resolve, sep } from "node:path";
 import { agentClients, fail, failureReason, installRoot, installed, installedBrowser, moveToTrash, note, product, showPage, source, step } from "./lib.mjs";
 
 export async function uninstall() {
   step(`Uninstalling ${product}`);
-  const browserDir = existsSync(installed) ? installed : source;
-  const { STATE_DIR } = await import(join(browserDir, "mcp", "config.mjs"));
   let failed = 0;
   for (const client of agentClients()) {
     const registration = client.registration();

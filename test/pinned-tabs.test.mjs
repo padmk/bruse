@@ -37,6 +37,7 @@ test("no route closes or unpins a tab the user pinned; unpinned tabs still close
   await assert.rejects(s.js(`await m.tabs.remove(${id});`), PINNED);
   await assert.rejects(s.js(`await m.tabs.remove([${id}]);`), PINNED);
   await assert.rejects(s.js(`await p.cdpSender()("Page.close");`), PINNED);
+  await assert.rejects(s.js(`await p.cdpSender()("Page.crash");`), PINNED);
   await assert.rejects(s.js(`await m.tabs.update(${id}, { pinned: false });`), PIN_CHANGE);
   assert.equal((await tabOf(pinnedUrl)).pinned, true);
   assert.equal(await present(pinnedUrl), true);

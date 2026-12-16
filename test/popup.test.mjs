@@ -44,7 +44,7 @@ test("toolbar popup follows the connection, grows for Access and offers one Stop
     await click("#shared button");
     await wait("!document.querySelector('#share').hidden && !document.querySelector('#shared button')");
     await click("#toggle");
-    await wait("document.querySelector('#mascot').dataset.mood === 'paused'");
+    await wait("document.querySelector('#mascot').dataset.mood === 'paused' && !document.querySelector('#toggle').disabled");
     await click("#toggle");
     await wait("document.querySelector('#mascot').dataset.mood === 'ready'");
     await session.close();

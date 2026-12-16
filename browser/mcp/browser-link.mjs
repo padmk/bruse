@@ -120,14 +120,11 @@ function writePrivate(path, value) {
 }
 
 function link() {
-  role ??= becomeHub().catch((error) => {
-    if (error.code !== "EADDRINUSE") throw error;
-    return becomeClient();
-  });
-  return role.catch((error) => {
+  role ??= elect().catch((error) => {
     role = null;
     throw error;
   });
+  return role;
 }
 
 // `wanted` is asked before the request is sent, also before each resend: a request of a REPL that was
@@ -177,7 +174,6 @@ function becomeHub() {
     const extensionWaiters = new Set();
     const clients = new Map(); // authenticated client connection -> its session id, once it said hello
     const pending = new Map(); // hub request id -> { settle(reply), peer: the extension connection it went to }
-    hubPending = pending;
     let nextId = 1;
     // Why an extension last failed to authenticate, and when: { cause, at }. A failing extension tries
     // again at least once every AUTH_TIMEOUT_MS plus its retry delay, which is within EXTENSION_WAIT_MS,
@@ -279,13 +275,14 @@ function becomeHub() {
       peer.send(JSON.stringify({ type: "challenge", nonce }));
 
       const activate = (secret, extensionNonce) => {
+        // The hub exposes one browser. A second paired profile must not take
+        // over live tab IDs. Leave it on the bounded handshake retry timer.
+        if (extension) return;
         authenticated = true;
         pairingFailure = null;
         admitted.authenticated();
         peer.send(JSON.stringify({ type: "auth-ok", mac: hmac(secret, `hub:${extensionNonce}`) }));
-        const previous = extension;
         extension = peer;
-        previous?.close();
         reportSessions();
         for (const waiter of [...extensionWaiters]) waiter();
       };
@@ -330,7 +327,7 @@ function becomeHub() {
         pending.delete(message.id);
         entry.settle(message);
       });
-      // The requests a connection had in flight end with it, also when a newer connection replaced it.
+      // The requests a connection had in flight end with it.
       peer.on("close", () => {
         if (extension === peer) extension = null;
         for (const [id, entry] of pending) {
@@ -363,6 +360,7 @@ function becomeHub() {
     });
     server.once("error", reject);
     server.listen(PORT, "127.0.0.1", () => {
+      hubPending = pending;
       writePrivate(TOKEN_PATH, token);
       // Messages keep the extension's service worker alive while the hub exists.
       setInterval(() => extension?.send(JSON.stringify({ type: "keepalive" })), KEEPALIVE_MS).unref();
@@ -440,8 +438,14 @@ function reconnectSoon(delayMs = 100 + Math.random() * 400) {
 
 // A new hub writes its token right after binding the port, so a client that races it retries briefly.
 // A hub of another version will not let it in, so that is reported at once.
-async function becomeClient() {
+async function elect() {
   for (let attempt = 0; ; attempt++) {
+    // The listener may have gone away after the port was found busy.
+    try {
+      return await becomeHub();
+    } catch (error) {
+      if (error.code !== "EADDRINUSE") throw error;
+    }
     try {
       return await connectClient();
     } catch (error) {
@@ -535,7 +539,7 @@ function connectClient() {
       clearTimeout(authTimer);
       if (!verified) {
         // A refused upgrade may come from a hub of another version, which the probe tells. A hub that
-        // closes during authentication may have written a new token since it was read; becomeClient retries.
+        // closes during authentication may have written a new token since it was read; elect retries.
         if (opened) reject(new Error("The browser hub closed the connection during authentication"));
         else refusalReason().then(reject, reject);
         return;

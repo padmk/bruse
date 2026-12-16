@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -75,5 +75,22 @@ test("a client names the version mismatch when the hub refuses its handshake", {
   } finally {
     await session.close();
     await fake.close();
+  }
+});
+
+test("a hub exiting during the first handshake triggers election in the same call", { timeout: 30_000 }, async () => {
+  let closing;
+  const fake = await fakeHub({ onUpgrade: (_req, socket) => {
+    socket.destroy();
+    closing = fake.close();
+  } });
+  const session = await startSession(copy.serverPath, { stateDir });
+  try {
+    await assert.rejects(session.js("await cua.getState();", 20_000), /extension/i);
+    await closing;
+    assert.equal(fake.seen.urls.length, 1);
+    assert.notEqual(readFileSync(join(stateDir, "hub-token"), "utf8").trim(), token);
+  } finally {
+    await session.close();
   }
 });

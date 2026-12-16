@@ -102,7 +102,8 @@ The one manual step, on first install only, takes three clicks on the extensions
 
 Setup continues by itself once the extension connects. Chromium browsers let no installer load an
 extension from a folder, so this step stays with you, or with an agent that has a desktop control tool
-and your permission. Later updates need no manual step: `bruse setup` reloads the extension.
+and your permission. Updates reload the extension and clear manual tab shares.
+Use **Share this tab** again for any tabs you still want to share.
 
 A zip downloaded from the internet is quarantined: macOS refuses to open the unsigned
 `Install Bruse.command` until you allow it in System Settings › Privacy & Security (**Open Anyway**).
@@ -300,7 +301,7 @@ The `js` tool repeats these rules in its documentation, which the first call ret
   screenshots, page text) is returned to the agent and so reaches the provider of the model it runs on.
   The server and the extension themselves talk only over `127.0.0.1`; code the agent runs in the `js`
   tool can still reach the network.
-- **One browser.** The hub talks to one paired extension, in one browser profile, at a time.
+- **One browser.** The hub talks to one paired extension, in one browser profile, at a time. The first connected profile keeps the connection until it disconnects. Enable Bruse in just the profile you want to use.
 - **Agents use their own tabs and the tabs you share.** By default an agent session sees and uses
   only the tabs it opened (and tabs their pages opened from its input), plus the tabs you share: click
   the Bruse icon on a tab and **Share this tab**; **Stop** ends the share and detaches the debugger at
@@ -322,7 +323,7 @@ The `js` tool repeats these rules in its documentation, which the first call ret
   - Tabs an agent opens through the browser's management functions (a new window, a duplicated tab)
     are its own, like the tabs it opens directly, and close when its session ends.
   - Pinned tabs stay open. In every access mode, agents cannot close, unpin, move to another window,
-    group or discard a tab you pinned, or close a window that holds one, and they cannot pin tabs
+    group, crash or discard a tab you pinned, or close a window that holds one, and they cannot pin tabs
     themselves. An agent tab you pin stays when its session ends. Page scripts can still call `window.close()`, as above.
 
   Under **Access** in the popup you can let agents use all tabs instead. Shares end when the browser

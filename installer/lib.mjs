@@ -3,9 +3,9 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cliActions, moreClients, registrationOf, runClient } from "./clients.mjs";
 import { DATA_DIR } from "../browser/mcp/config.mjs";
@@ -139,8 +139,20 @@ export function moveToTrash(path) {
   } else if (platform() === "darwin") {
     execFileSync("osascript", ["-e", `tell application "Finder" to delete (POSIX file ${JSON.stringify(path)} as alias)`], { stdio: "ignore" });
   } else {
-    const trash = join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "Trash", "files");
-    mkdirSync(trash, { recursive: true });
-    renameSync(path, join(trash, `${product.toLowerCase()}-${Date.now()}-${randomUUID()}`));
+    const data = process.env.XDG_DATA_HOME;
+    const trash = join(data && isAbsolute(data) ? data : join(homedir(), ".local", "share"), "Trash");
+    for (const dir of ["files", "info"]) mkdirSync(join(trash, dir), { recursive: true, mode: 0o700 });
+    const name = `${product.toLowerCase()}-${randomUUID()}`;
+    const info = join(trash, "info", name + ".trashinfo");
+    const now = new Date();
+    const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+    const original = resolve(path).split("/").map(encodeURIComponent).join("/");
+    writeFileSync(info, `[Trash Info]\nPath=${original}\nDeletionDate=${local}\n`, { flag: "wx", mode: 0o600 });
+    try {
+      renameSync(path, join(trash, "files", name));
+    } catch (error) {
+      unlinkSync(info);
+      throw error;
+    }
   }
 }

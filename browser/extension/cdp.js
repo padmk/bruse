@@ -340,6 +340,13 @@ async function attachNow(tabId) {
   } catch (error) {
     // The service worker may have restarted while this extension's session stayed attached.
     if (!(error instanceof Error && /already attached/i.test(error.message))) throw error;
+    // Chrome gives the same error when another debugger owns the tab.
+    // Prove this extension can send commands before recording a session.
+    try {
+      await rawSend(tabId, "Page.getFrameTree", {}, undefined, 3000);
+    } catch (cause) {
+      throw new Error("Cannot access the attached debugger. Close DevTools or the other debugger and retry.", { cause });
+    }
     reattached = true;
   }
   /** @type {DebuggerSession} */
@@ -394,13 +401,12 @@ export async function detach(tabId) {
 // A pinned tab is the user's to close: closeTab refuses it on every route (an agent's close, a window's
 // close, raw Page.close, a session's cleanup), checked with the pause right before the tab goes.
 /** @param {number} tabId */
-export const pinnedError = (tabId) => `Refused: tab ${tabId} is pinned by the user, so agents cannot close, unpin, move, group or discard it. Leave it open; only the user can unpin it.`;
+export const pinnedError = (tabId) => `Refused: tab ${tabId} is pinned by the user, so agents cannot close, crash, unpin, move, group or discard it. Leave it open; only the user can unpin it.`;
 
 /** @param {number} tabId */
 async function requireUnpinned(tabId) {
-  // A tab that is gone already fails at its removal instead, which reports it.
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (tab?.pinned) throw new Error(pinnedError(tabId));
+  const tab = await chrome.tabs.get(tabId);
+  if (tab.pinned) throw new Error(pinnedError(tabId));
 }
 
 // How long a tab gets to close before closeTab reports that it stayed open.
@@ -919,6 +925,7 @@ function requirePageContext(session, method, params = {}, sessionId) {
  */
 async function sendChecked(tabId, session, method, params, sessionId, timeoutMs, caller) {
   await requireDebugAccess(tabId, caller);
+  if (method === "Page.crash") await requireUnpinned(tabId);
   // The session may have been detached while access was checked; withDebuggerAccess then attaches anew,
   // which asks the gate again.
   if (sessions.get(tabId) !== session) throw new Error("Debugger is not attached to the tab");

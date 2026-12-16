@@ -186,8 +186,8 @@ export function createCua() {
     let info;
     if (typeof reference === "object" && reference && "name" in reference && !("id" in reference || "mention" in reference)) {
       info = await namedTab(call, reference);
-    } else if (typeof reference === "object" && reference?.url) {
-      const matches = (await call("tabs.list")).filter((tab) => tabUrl(tab) === reference.url);
+    } else if (typeof reference === "object" && reference?.url && !("id" in reference || "mention" in reference)) {
+      const matches = (await call("tabs.list")).filter((tab) => sameUrl(tabUrl(tab), reference.url));
       if (matches.length !== 1) {
         const note = matches.length ? null : hiddenTabsNote((await browserInfo()).hiddenTabs);
         throw new Error(`Expected exactly one tab with URL ${reference.url}, found ${matches.length}.${note ? ` ${note}` : ""}`);

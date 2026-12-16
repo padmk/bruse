@@ -298,3 +298,21 @@ test("controls past long histories have stable numbers and switching views reset
   const pair = await json("(async () => { const {state, screenshot} = await chat.getAXStateAndScreenshot({emit:false, disableDiffing:true, interactiveOnly:true}); return [state.includes('button Sent'),state.includes('Message 0'),screenshot.length > 0] })()");
   assert.deepEqual(pair, [true, false, true]);
 });
+
+test("a conflicting debugger does not leave a phantom session", async (t) => {
+  const worker = await env.worker();
+  t.after(async () => {
+    await worker.evaluate("globalThis.restoreAttach?.()");
+    await worker.close();
+  });
+  await session.js(`var conflict = await cua.createBrowserTab('1', "${site.origin}/pointer", {emit:false});`);
+  await worker.evaluate(`(() => {
+    const original = chrome.debugger.attach;
+    globalThis.restoreAttach = () => { chrome.debugger.attach = original; };
+    chrome.debugger.attach = async () => { throw new Error("Another debugger is already attached"); };
+  })()`);
+  await assert.rejects(session.js("await conflict.getAXState();"), /Close DevTools/);
+  await worker.evaluate("restoreAttach()");
+  assert.match(await session.js("await conflict.getAXState();"), /Target/);
+  await session.js("await conflict.close();");
+});
