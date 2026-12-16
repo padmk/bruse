@@ -1,12 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.30.1
 
-- Keep the first connected browser profile active and retry hub election if the listener exits during startup.
-- Use the tab ID in tab summaries even after navigation. Refuse raw `Page.crash` on pinned tabs and report conflicting debuggers before starting a session.
-- Setup warns before clearing manual shares and uses the running Node.js when PATH points elsewhere. Uninstall works with a damaged installation. Linux now writes restore information to the Trash and skips Finder instructions.
-
-- **Share this tab** now checks that the original tab is still active. If you switched tabs, reopen the popup before sharing.
+- **Share this tab** checks that the original tab is still active. If you switched tabs, reopen the popup before sharing.
+- Bruse keeps the first connected browser profile active and retries hub election if the listener exits during startup.
+- Tab summaries keep the tab ID across navigation. Bruse refuses raw `Page.crash` on pinned tabs and reports a conflicting debugger before starting a session.
+- Setup warns before clearing manual shares and uses the running Node.js when PATH points elsewhere. Uninstall works with a damaged installation. On Linux, Bruse writes restore information to the Trash and skips Finder instructions.
 
 ## 0.30.0
 
