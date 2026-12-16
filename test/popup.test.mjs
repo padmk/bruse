@@ -57,6 +57,13 @@ test("toolbar popup follows the connection, grows for Access and offers one Stop
     await next.js('await order.requestHandoff("review")');
     await wait("document.querySelector('#mascot').dataset.mood === 'waiting'");
     assert.ok(await read("document.querySelector('#requests button').textContent === 'Show tab'"));
+    // A real tab switch can destroy the popup. Simulate a stale popup that
+    // survives the switch and receives a click before it closes.
+    await read("chrome.tabs.query = async () => [{ id: -1 }]");
+    await click("#share");
+    await wait("!!document.querySelector('#error').textContent || !!document.querySelector('#shared button')");
+    assert.equal(await read("document.querySelectorAll('#shared button').length"), 0);
+    assert.match(await read("document.querySelector('#error').textContent"), /tab changed/i);
   } finally {
     await worker.close();
   }

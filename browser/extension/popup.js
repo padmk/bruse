@@ -94,6 +94,13 @@ async function changeShare(button, tabId, shared) {
   button.disabled = true;
   error.textContent = "";
   try {
+    if (shared) {
+      const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (active?.id !== tabId) {
+        error.textContent = "The active tab changed. Reopen the popup to share it.";
+        return;
+      }
+    }
     await setShared(tabId, shared);
   } catch {
     error.textContent = "Could not confirm sharing. Reopen the popup to check.";

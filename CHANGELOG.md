@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Share this tab** now checks that the original tab is still active. If you switched tabs, reopen the popup before sharing.
+
 ## 0.30.0
 
 - **Pinned tabs stay open.** Agents get "Refused: tab … is pinned by the user" when they try to close, unpin, move to another window, group or discard a tab you pinned, through `tab.close()`, management calls or raw `Page.close`. Closing a window that holds a pinned tab is refused before any of its tabs close. An agent tab you pin stays when its session ends. Agents can no longer pin or unpin tabs.
