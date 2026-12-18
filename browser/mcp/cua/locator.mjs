@@ -124,24 +124,28 @@ export class Locator {
   // taking the matched elements and `arg`). Returns the CDP result object.
   async runEngine({ sessionId, rootId }, steps, consume, arg, options, timeoutMs) {
     const cdp = this.tab.cdpSender(sessionId, timeoutMs ? { timeoutMs } : undefined);
-    const call = `function (steps, arg) {
-      const root = this.nodeType === 9 ? this : this.contentDocument;
-      if (!root) return (${consume})([], arg);
-      return (${consume})((${LOCATOR_ENGINE})(steps, root), arg);
-    }`;
+    const run = `(root, steps, arg) => (root ? (${consume})((${LOCATOR_ENGINE})(steps, root), arg) : (${consume})([], arg))`;
+    // Without a frame root the engine runs on the page's document in one command. The steps and the
+    // argument go in as JSON literals, the values Runtime.callFunctionOn would pass.
+    if (!rootId) {
+      const { result, exceptionDetails } = await cdp("Runtime.evaluate", {
+        expression: `(${run})(document, ${JSON.stringify(steps)}, ${JSON.stringify(arg ?? null)})`,
+        awaitPromise: true,
+        ...options,
+      });
+      if (exceptionDetails) throw pageException(exceptionDetails);
+      return result;
+    }
     // A frame's document resolves in the frame's own context, so this also works for a cross-origin
     // frame that shares the parent's process (same site), whose contentDocument the parent cannot read.
     const objectGroup = options.objectGroup ?? `engine-${Math.random().toString(36).slice(2)}`;
-    let objectId;
-    if (rootId) {
-      const { node } = await cdp("DOM.describeNode", { backendNodeId: rootId });
-      const documentId = node.contentDocument?.backendNodeId ?? rootId;
-      objectId = (await cdp("DOM.resolveNode", { backendNodeId: documentId, objectGroup })).object.objectId;
-    } else objectId = (await cdp("Runtime.evaluate", { expression: "document", objectGroup })).result.objectId;
+    const { node } = await cdp("DOM.describeNode", { backendNodeId: rootId });
+    const documentId = node.contentDocument?.backendNodeId ?? rootId;
+    const { objectId } = (await cdp("DOM.resolveNode", { backendNodeId: documentId, objectGroup })).object;
     try {
       const { result, exceptionDetails } = await cdp("Runtime.callFunctionOn", {
         objectId,
-        functionDeclaration: call,
+        functionDeclaration: `function (steps, arg) { return (${run})(this.nodeType === 9 ? this : this.contentDocument, steps, arg); }`,
         arguments: [{ value: steps }, { value: arg ?? null }],
         awaitPromise: true,
         ...options,
@@ -199,6 +203,27 @@ export class Locator {
     }
   }
 
+  // Waits for exactly one match and returns, by value, what `functionDeclaration` returns when called
+  // with the element as `this` and `args`, as callOn does. Matching and reading take one engine run per
+  // attempt. JSON has no undefined, so the arguments that are undefined are listed apart.
+  /** @param {string} functionDeclaration @param {unknown[]} [args] @param {TimeoutOptions} [options] @param {number} [commandTimeoutMs] */
+  async readOne(functionDeclaration, args = [], { timeoutMs = DEFAULT_TIMEOUT_MS } = {}, commandTimeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    const consume = `async (elements, { values, absent }) => {
+      if (elements.length !== 1) return { count: elements.length };
+      return { value: await (${functionDeclaration}).apply(elements[0], values.map((value, i) => (absent.includes(i) ? undefined : value))) };
+    }`;
+    const passed = { values: args.map((value) => value ?? null), absent: args.flatMap((value, i) => (value === undefined ? [i] : [])) };
+    for (;;) {
+      const scope = await this.scope();
+      const { value: read } = await this.runEngine(scope, scope.steps, consume, passed, { returnByValue: true }, commandTimeoutMs);
+      if (!("count" in read)) return read.value;
+      if (read.count > 1) throw new Error(`Locator matched ${read.count} elements; narrow it with filter(), nth(), first() or a more specific selector`);
+      if (Date.now() > deadline) throw new Error(`Locator matched no element within ${timeoutMs} ms: ${JSON.stringify(this.steps)}`);
+      await sleep(POLL_MS);
+    }
+  }
+
   async count() {
     const scope = await this.scope();
     return (await this.runEngine(scope, scope.steps, "(elements) => elements.length", null, { returnByValue: true })).value;
@@ -211,8 +236,7 @@ export class Locator {
   // The agent's own code may take its time; it gets the long command limit.
   /** @param {Function | string} fn @param {unknown} [arg] @param {TimeoutOptions} [options] */
   async evaluate(fn, arg, { timeoutMs } = {}) {
-    const { id, sessionId } = await this.resolveOne({ timeoutMs });
-    return callOn(this.tab.cdpSender(sessionId, { timeoutMs: PAGE_CODE_MS }), id, `function (arg) { return (${functionSource(fn, "element, arg")})(this, arg); }`, [arg]);
+    return this.readOne(`function (arg) { return (${functionSource(fn, "element, arg")})(this, arg); }`, [arg], { timeoutMs }, PAGE_CODE_MS);
   }
   async evaluateAll(fn, arg) {
     const scope = await this.scope();
@@ -302,8 +326,7 @@ export class Locator {
   }
 
   async isChecked(options) {
-    const { id, cdp } = await this.resolveOne(options);
-    return (await callOn(cdp, id, CHECKED_STATE)) === true;
+    return (await this.readOne(CHECKED_STATE, [], options)) === true;
   }
 
   /** @param {boolean} checked @param {TimeoutOptions & { force?: boolean, fast?: boolean }} [options] */

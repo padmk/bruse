@@ -98,6 +98,17 @@ test("locators identify and operate elements, and enforce strictness", async () 
   );
 });
 
+test("locator reads find and read the element in one step with the same rules", async () => {
+  await assert.rejects(session.js(`await tab.playwright.getByRole('button',{name:'Duplicate'}).textContent({timeoutMs:200});`), /matched 2 elements/);
+  await assert.rejects(session.js(`await tab.playwright.locator('#missing').getAttribute('id',{timeoutMs:300});`), /matched no element within 300 ms/);
+  assert.deepEqual(await json(`tab.playwright.locator('.item').first().evaluate((el, arg) => [arg === undefined, el.isConnected])`), [true, true]);
+  assert.deepEqual(await json(`tab.playwright.locator('.item').first().evaluate((el, arg) => arg, [1, null, 'x'])`), [1, null, "x"]);
+  await session.js(`await tab.playwright.evaluate(() => setTimeout(() => document.body.append(Object.assign(document.createElement('p'), {id:'late', textContent:'Late'})), 300));`);
+  assert.equal(await json(`tab.playwright.locator('#late').textContent()`), "Late");
+  await assert.rejects(session.js(`await tab.playwright.locator('#late').isChecked();`), /Expected a checkable element/);
+  await assert.rejects(session.js(`await tab.playwright.locator('#late').evaluate(async () => { throw new Error('Thrown by the page'); });`), /Thrown by the page/);
+});
+
 test("overlay prevents click unless forced", async () => {
   await assert.rejects(session.js(`await tab.playwright.locator('#covered').click({timeoutMs:1000});`), /overlay/i);
   await session.js(`await tab.playwright.locator('#covered').click({force:true});`);

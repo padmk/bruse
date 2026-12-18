@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Locator reads (`textContent()`, `innerText()`, `getAttribute()`, `isChecked()`, `isEnabled()`, `evaluate()`) and `count()` find and read the element in one call to the page instead of up to seven.
+
 ## 0.30.1
 
 - **Share this tab** checks that the original tab is still active. If you switched tabs, reopen the popup before sharing.
