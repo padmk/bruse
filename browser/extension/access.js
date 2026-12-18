@@ -303,8 +303,7 @@ export function requireOwnTab(request, tabId) {
  * @returns {Promise<boolean>}
  */
 export async function seesWindow(sessionId, windowId) {
-  for (const tab of await chrome.tabs.query({ windowId })) if (await mayAccess(sessionId, tab.id)) return true;
-  return false;
+  return (await visibleTabs(sessionId, await chrome.tabs.query({ windowId }))).shown.length > 0;
 }
 
 /**
