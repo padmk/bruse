@@ -218,6 +218,8 @@ test("text output is capped", async () => {
 
 test("unresponsive page commands time out", { timeout: 60000 }, async () => {
   await assert.rejects(session.js(`await tab.playwright.getByRole('button',{name:'Hang',exact:true}).click();`, 40000), /did not respond within 8 s/);
+  const reads = await json(`Promise.allSettled(['textContent','innerText','getAttribute','isEnabled'].map((read) => tab.playwright.getByRole('button',{name:'Hang',exact:true})[read]('id'))).then((all) => all.map((read) => read.reason?.message ?? 'answered'))`);
+  for (const message of reads) assert.match(message, /did not respond within 8 s/);
   const start = Date.now();
   await assert.rejects(session.js(`await tab.pressKey(null, 'Tab');`, 40000), /respond|timed out/i);
   assert.ok(Date.now() - start < 20000);

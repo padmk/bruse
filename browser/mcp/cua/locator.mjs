@@ -243,23 +243,27 @@ export class Locator {
     return (await this.runEngine(scope, scope.steps, functionSource(fn, "elements, arg"), arg, { returnByValue: true }, PAGE_CODE_MS)).value;
   }
 
+  // The built-in reads keep the quick command limit, so a stuck page fails as fast as it does for a click.
+  /** @param {TimeoutOptions} [options] */
   async textContent(options) {
-    return this.evaluate((el) => el.textContent, undefined, options);
+    return this.readOne("function () { return this.textContent; }", [], options);
   }
+  /** @param {TimeoutOptions} [options] */
   async innerText(options) {
-    return this.evaluate((el) => el.innerText, undefined, options);
+    return this.readOne("function () { return this.innerText; }", [], options);
   }
   async allTextContents() {
     return this.evaluateAll((els) => els.map((el) => el.textContent));
   }
+  /** @param {string} name @param {TimeoutOptions} [options] */
   async getAttribute(name, options) {
-    return this.evaluate((el, attribute) => el.getAttribute(attribute), name, options);
+    return this.readOne("function (name) { return this.getAttribute(name); }", [name], options);
   }
   async isVisible() {
     return (await this.first().filter({ visible: true }).count()) > 0;
   }
   async isEnabled() {
-    return this.evaluate((el) => !el.disabled && el.getAttribute("aria-disabled") !== "true");
+    return this.readOne(`function () { return !this.disabled && this.getAttribute("aria-disabled") !== "true"; }`);
   }
 
   async waitFor({ state = "visible", timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {

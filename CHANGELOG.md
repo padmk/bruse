@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `textContent()`, `innerText()`, `getAttribute()` and `isEnabled()` on a page that stopped responding fail after 8 seconds again, not 30. `evaluate()`, which runs the agent's own code, keeps the 30-second limit.
+
 ## 0.30.2
 
 - Locator reads (`textContent()`, `innerText()`, `getAttribute()`, `isChecked()`, `isEnabled()`, `evaluate()`) and `count()` find and read the element in one call to the page instead of up to seven. Listing windows through `browser.manage` checks access once per window instead of once per tab.
