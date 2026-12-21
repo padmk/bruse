@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A new PR revision supersedes only earlier runs of that PR.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   checks:
     # The supported Node.js line.
@@ -15,6 +20,7 @@ jobs:
       matrix:
         node: [26]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,6 +28,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
+          cache: npm
       # The type checker and linter; the server and the extension themselves have no dependencies.
       - run: npm ci --ignore-scripts
       - run: node scripts/check.mjs
@@ -34,6 +41,8 @@ jobs:
         node: [26]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      PLAYWRIGHT_VERSION: "1.64.1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +50,10 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: chromium-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}
       # Chrome for Testing with its system libraries; the tests load the extension into it.
-      - run: npx --yes playwright@1.64.1 install --with-deps chromium
+      - run: npx --yes "playwright@$PLAYWRIGHT_VERSION" install --with-deps --no-shell chromium
       - run: npm test
