@@ -10,7 +10,19 @@ const MAX_LINES = 3000;
 const MAX_MESSAGE_LINES = 40;
 // Text fields and the focused element still listed after MAX_LINES; see keepPastLimit.
 const MAX_KEPT_PAST_LIMIT = 20;
+// A listing longer than SHORTEN_FROM characters shows only the ends of its long lists and tables: a chat's
+// latest messages are at the end, a table's order shows at the start.
+const SHORTEN_FROM = 10_000;
+const LONG_LIST = 20;
+const SHOWN_FIRST = 6;
+const SHOWN_LAST = 4;
+// Runs of these are content of their own, not items of a list.
+const NOT_ITEMS = new Set(["StaticText", "heading", "paragraph", "link", "button"]);
 const MAX_TEXT = 300;
+// A text is shown up to this length when the whole reply stays short, as an answer in a chat should be read in
+// one go. Changes past MAX_TEXT count in any case.
+const MAX_LONG_TEXT = 6_000;
+const SHORT_REPLY = 10_000;
 const MAX_HELP = 80;
 const SKIPPED_ROLES = new Set(["InlineTextBox", "LineBreak", "ListMarker"]);
 // Wrappers without their own meaning; unnamed ones are flattened unless they group several children.
@@ -312,6 +324,13 @@ export function simplifyTree(page) {
   return root ?? null;
 }
 
+// The line of a text whose full wording says more than `describe` shows, or null.
+function longText({ node }) {
+  if (node.role?.value !== "StaticText") return null;
+  const text = clip(node.name?.value ?? "", MAX_LONG_TEXT);
+  return text.length > MAX_TEXT + 1 ? `text ${text}` : null;
+}
+
 function describe(element, pageHost) {
   const { node, attrs } = element;
   const role = node.role?.value ?? "unknown";
@@ -347,6 +366,45 @@ function describe(element, pageHost) {
   if (attrs.id && (SETTABLE_ROLES.has(role) || role === "button" || editable)) parts.push(`ID: ${attrs.id}`);
 
   return `${label}${states.length ? ` (${states.join(", ")})` : ""}${parts.length ? ` ${parts.join(", ")}` : ""}`;
+}
+
+// Lines with their long texts in full when that stays a short reply.
+/** @param {(full: boolean) => string[]} lines */
+function shortReply(lines) {
+  const full = lines(true).join("\n");
+  return full.length <= SHORT_REPLY ? full : lines(false).join("\n");
+}
+
+// The lines of a whole view. With `shorten`, long runs of the same kind of item in a large view show their
+// first and last items; the elements left out keep their numbers.
+function listing(order, current, format, shorten) {
+  const full = shortReply((long) => order.map((key) => format(current.get(key), long)));
+  if (!shorten || full.length < SHORTEN_FROM) return full;
+  const childrenOf = new Map();
+  for (const key of order) {
+    const { parent } = current.get(key);
+    if (!childrenOf.has(parent)) childrenOf.set(parent, []);
+    childrenOf.get(parent).push(key);
+  }
+  const notes = new Map(); // key of the first item left out -> the line in place of the run
+  const hidden = new Set();
+  const hide = (key) => {
+    hidden.add(key);
+    for (const child of childrenOf.get(key) ?? []) hide(child);
+  };
+  for (const [parent, keys] of childrenOf) {
+    for (let from = 0, to; from < keys.length; from = to) {
+      const { role, depth } = current.get(keys[from]);
+      to = from + 1;
+      while (to < keys.length && current.get(keys[to]).role === role) to++;
+      if (to - from <= LONG_LIST || NOT_ITEMS.has(role)) continue;
+      const left = keys.slice(from + SHOWN_FIRST, to - SHOWN_LAST);
+      left.forEach(hide);
+      const container = current.get(parent)?.index;
+      notes.set(left[0], `${"\t".repeat(depth)}… ${left.length} more of ${to - from} items: find(text) shows the one you need, getAXState({ within: ${container} }) all of them`);
+    }
+  }
+  return order.flatMap((key) => [...(notes.has(key) ? [notes.get(key)] : []), ...(hidden.has(key) ? [] : [format(current.get(key))])]).join("\n");
 }
 
 function hostOf(page) {
@@ -466,34 +524,35 @@ export class AXTracker {
       if (element.node.backendDOMNodeId !== undefined) indexed.set(index, element);
       const previousSibling = lastChildOf.get(parentKey) ?? null;
       lastChildOf.set(parentKey, element.key);
-      current.set(element.key, { index, depth, line, parent: parentKey, previousSibling });
+      const long = longText(element);
+      current.set(element.key, { index, depth, line, long: long && `${index} ${long}`, parent: parentKey, previousSibling, role: element.node.role?.value });
       order.push(element.key);
       if (property(element.node, "focused")) focusedLine = line;
     };
     visit(root, 0);
     for (const { element, depth, parentKey } of overflow) record(element, depth, parentKey);
 
-    const format = ({ depth, line }) => `${"\t".repeat(depth)}${line}`;
+    const format = ({ depth, line, long }, full = false) => `${"\t".repeat(depth)}${(full && long) || line}`;
     let text;
     if (!this.previous || disableDiffing || this.previousInteractive !== interactiveOnly) {
-      text = order.map((key) => format(current.get(key))).join("\n");
+      text = listing(order, current, format, !disableDiffing && !interactiveOnly);
     } else {
       const changes = [];
       for (const key of order) {
         const now = current.get(key);
         const before = this.previous.get(key);
-        if (!before) changes.push(`+${format(now)}`);
+        if (!before) changes.push({ sign: "+", now });
         // A node that moved to another parent or position counts as changed. A new previous sibling that
         // was only inserted or removed next to it is not a move.
-        else if (before.line !== now.line || before.parent !== now.parent || this.reordered(before, now, current)) changes.push(`~${format(now)}`);
+        else if (before.line !== now.line || before.long !== now.long || before.parent !== now.parent || this.reordered(before, now, current)) changes.push({ sign: "~", now });
       }
       const removed = [...this.previous.entries()].filter(([key]) => !current.has(key)).map(([, value]) => value.index).sort((a, b) => a - b);
       if (!changes.length && !removed.length) {
         if (changesOnly) return null;
         text = interactiveOnly ? "There has been no change in the listed elements." : "There has been no change in the accessibility tree.";
-      } else if (changes.length > order.length * 0.6) text = order.map((key) => format(current.get(key))).join("\n");
+      } else if (changes.length > order.length * 0.6) text = listing(order, current, format, !interactiveOnly);
       else {
-        text = "The following is a diff from the previous accessibility tree with ~ and + representing changed and added elements, respectively. Removed elements are summarized by ID range.\n" + changes.join("\n");
+        text = "The following is a diff from the previous accessibility tree with ~ and + representing changed and added elements, respectively. Removed elements are summarized by ID range.\n" + shortReply((full) => changes.map(({ sign, now }) => sign + format(now, full)));
         if (removed.length) text += `\nRemoved: ${summarizeRanges(removed)}`;
       }
     }
@@ -542,7 +601,7 @@ export class AXTracker {
         if (lines.length >= maxLines) more++;
         else {
           const index = this.indexFor(element.key, element === root);
-          lines.push(`${"\t".repeat(depth)}${index} ${describe(element, pageHost)}`);
+          lines.push(`${"\t".repeat(depth)}${index} ${longText(element) ?? describe(element, pageHost)}`);
           if (element.node.backendDOMNodeId !== undefined) {
             const unique = Boolean(element.node.name?.value) && identities.get(identityOf(element)) === 1;
             this.backendByIndex.set(index, { ...nodeRefOf(element), snapshot: this.snapshot, unique });

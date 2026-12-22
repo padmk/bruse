@@ -120,6 +120,7 @@ export class Tab {
     this.tracker = new AXTracker();
     this.lastActionAt = 0;
     this.changeExpected = false;
+    this.usable = false; // whether the last wait for a page still loading ended as it could be used
     this.playwright = this.createPlaywright();
     // The locators and waits agents know from Playwright's page, also on the tab itself.
     this.evaluate = this.playwright.evaluate;
@@ -213,7 +214,8 @@ export class Tab {
   }
 
   async waitUntilUsable() {
-    await this.context.call("tabs.waitForLoad", { tabId: this.tabId, timeoutMs: SETTLE_LOAD_MS, usable: true }).catch(ignore("settling is best effort: the state is read as it is"));
+    const end = await this.context.call("tabs.waitForLoad", { tabId: this.tabId, timeoutMs: SETTLE_LOAD_MS, usable: true }).catch(ignore("settling is best effort: the state is read as it is"));
+    this.usable = Boolean(end?.loaded);
   }
 
   // Returns whether there was an answer to wait for.
@@ -394,7 +396,7 @@ export class Tab {
   async readState(remaining) {
     let [info, state] = await Promise.all([this.info(), this.pageState()]);
     if (!remaining && await this.settle(info, state)) [info, state] = await Promise.all([this.info(), this.pageState()]);
-    const loading = info.status === "loading" ? "The page is still loading; more content may come." : "";
+    const loading = info.status !== "loading" ? "" : this.usable ? "Its text and controls are ready; images or other files still load." : "The page is still loading; more content may come.";
     const header = `Browser tab: ${this.id}, Title: ${JSON.stringify(info.title ?? "")}, URL: ${JSON.stringify(info.url ?? "")}.`;
     let page = null;
     if (!state.dialog) {
@@ -471,10 +473,13 @@ export class Tab {
   }
 
   // Waits for a text to appear or go away, or for the page to stop changing, and then reads the state.
-  /** @param {string | RegExp | import("./change-wait.mjs").WaitCondition & { timeoutMs?: number, emit?: boolean }} condition */
-  async waitFor(condition) {
+  /**
+   * @param {string | RegExp | import("./change-wait.mjs").WaitCondition & { timeoutMs?: number, emit?: boolean }} condition
+   * @param {{ timeoutMs?: number, emit?: boolean }} [more] the options, also accepted apart, as Playwright takes them
+   */
+  async waitFor(condition, more = {}) {
     /** @type {import("./change-wait.mjs").WaitCondition & { timeoutMs?: number, emit?: boolean }} */
-    const options = typeof condition === "string" || isRegExp(condition) ? { text: condition } : condition;
+    const options = { ...more, ...(typeof condition === "string" || isRegExp(condition) ? { text: condition } : condition) };
     const { timeoutMs = DEFAULT_WAIT_MS, emit = true, ...wanted } = options;
     await waitForCondition(this, wanted, this.waitTime(timeoutMs));
     this.changeExpected = false;

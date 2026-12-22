@@ -16,7 +16,7 @@ await cua.getState(); const tab = await cua.getTab(id)  // or finds a tab the us
 await tab.getAXState()         // numbered elements; later only what changed. Options: interactiveOnly (long pages), within: 12, disableDiffing (all again)
 await tab.find("Invoice 4711") // only the parts with this text, numbered: use it on large pages
 await tab.click(12)            // or a point [x, y] of a screenshot; also hover(12), typeText(12, text), setValue(12, value), pressKey(null, "Return"), scroll(null, "down"), paste(null, text)
-await tab.waitFor("Saved")     // or { gone: "Loading" }, { quietMs: 2000 }, with timeoutMs; then shows the changes
+await tab.waitFor("Saved")     // then shows the changes; also { gone: "Stop generating" } for a chat's answer, { quietMs: 2000 }, with timeoutMs
 await tab.getByRole("button", { name: "Save" }).click()  // Playwright locators, also locator(css), getByText, getByLabel…
 await tab.evaluate(() => document.title)  // also goto, back, reload, close, url, title, getScreenshot, screenshot, pdf, getJsDialog
 nodeRepl.write(value)          // shows any other value; variables stay for later calls
@@ -171,6 +171,8 @@ const CHECKS = `- Element numbers come from the latest \`getAXState()\` of that 
   Use \`{ disableDiffing: true }\` to see the full tree again. On long pages, \`await tab.getAXState({ interactiveOnly: true })\`
   lists controls, focusable elements and up to 40 extra elements for alerts and status messages. The filtered count covers the current
   snapshot, even in a diff. Switching views gives a fresh list with the same element numbers.
+- A large page shows only the first and last items of a long list or table, with a line for the rest: use \`find(text)\`, or
+  \`evaluate\` to compute over all of them. \`{ disableDiffing: true }\` shows everything, up to 30,000 characters.
 - Prefer element indexes over coordinates. Use screenshots when the tree does not show what you need.
 - For pixel changes keep \`const before = await tab.screenshotBaseline()\` and print \`await tab.compareScreenshot(before)\`
   on the same tab and viewport. A channel difference above threshold (0 to 255, default 0) counts as a change.

@@ -58,7 +58,12 @@ test("find shows a row of a large table by itself, and its numbers work", async 
   assert.ok(after.length < 700, after);
   assert.match(await session.js("await tab.find(/Invoice 43\\d\\d/, { limit: 2 });"), /100 matches for .*the first 2 are shown/);
   assert.match(await session.js('await tab.find("nowhere");'), /Nothing on the page matches "nowhere"/);
-  // The whole page was not shown yet, so the first full read shows all of it.
+  // A large page read as a whole shows the ends of its long table, unless all of it is asked for.
+  const whole = await session.js("await tab.getAXState();");
+  assert.match(whole, /Invoice 4300[\s\S]*… 390 more of 400 items: find\(text\)[\s\S]*Invoice 4699/);
+  assert.ok(whole.length < 3_000, `${whole.length} characters`);
+  assert.match(await session.js("await tab.getAXState({ disableDiffing: true });"), /Invoice 4350/);
+  // The compact view lists every control.
   assert.match(await session.js("await tab.getAXState({ interactiveOnly: true });"), /button Delete[\s\S]*button Delete/);
 });
 
@@ -78,12 +83,21 @@ test("waitFor waits out an answer that takes a moment to begin", async () => {
   await open("/chat");
   assert.match(await session.js(`await tab.getByRole("button", { name: "Send" }).click(); await tab.waitFor({ quietMs: 600, text: "word0" });`), /word8/);
   await assert.rejects(session.js('await tab.waitFor({ text: "Never", timeoutMs: 400 });'), /Still waiting after \d+ ms: "Never" is not on the page/);
+  await assert.rejects(session.js('await tab.waitFor("Never", { timeoutMs: 300 });'), /Still waiting after [234]\d\d ms/);
   await assert.rejects(session.js('await tab.waitFor({ timeoutMs: 400 });'), /needs a condition/);
+});
+
+test("a long text is shown in full in a short reply, and a change at its end counts", async () => {
+  await open("/split");
+  await session.js('await tab.evaluate(() => { const p = document.createElement("p"); p.id = "long"; p.textContent = "word ".repeat(200) + "end one"; document.body.append(p); });');
+  assert.match(await session.js("await tab.getAXState();"), /\+.*word word .*end one/);
+  await session.js('await tab.evaluate(() => { document.querySelector("#long").firstChild.data = "word ".repeat(200) + "end two"; });');
+  assert.match(await session.js("await tab.getAXState();"), /~.*end two/);
 });
 
 test("a page opens before its last image has loaded, and one that asks at once can be answered", async () => {
   const start = Date.now();
-  assert.match(await session.js(`const pictures = await cua.createBrowserTab("1", "${site.origin}/image");`), /still loading[\s\S]*Content/);
+  assert.match(await session.js(`const pictures = await cua.createBrowserTab("1", "${site.origin}/image");`), /files still load[\s\S]*Content/);
   assert.ok(Date.now() - start < 4_500, `${Date.now() - start} ms`);
   assert.match(await session.js(`const asks = await cua.createBrowserTab("1", "${site.origin}/asks");`), /alert dialog is open: "Read me"/);
   assert.match(await session.js("await (await asks.getJsDialog()).accept(); await asks.getAXState();"), /after/);
