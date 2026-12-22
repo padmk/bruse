@@ -80,6 +80,7 @@ export const logFailure = (what) => (error) => {
  * @property {FrameInfo[]} frames
  * @property {number} inflightRequests
  * @property {number} networkQuietMs
+ * @property {number[]} [dataRequestAges] How long ago (ms) the scripts, fetch and XHR requests in flight started; older extensions leave it out
  */
 
 /**
@@ -134,7 +135,7 @@ export function isTabName(name) {
  *   "tabs.create": { params: { url?: string, sessionId?: string }, result: TabInfo },
  *   "tabs.navigate": { params: TabParams & { url: string }, result: TabInfo },
  *   "tabs.history": { params: TabParams & { direction: "back" | "forward" | "reload" }, result: TabInfo },
- *   "tabs.waitForLoad": { params: TabParams & { timeoutMs?: number }, result: LoadEnd },
+ *   "tabs.waitForLoad": { params: TabParams & { timeoutMs?: number, usable?: boolean }, result: LoadEnd },
  *   "tabs.close": { params: TabParams, result: null },
  *   "tabs.mark": { params: TabParams & { mark: string | null }, result: null },
  *   "tabs.handoff": { params: TabParams & { reason: HandoffReason }, result: Handoff },

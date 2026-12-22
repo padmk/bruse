@@ -41,8 +41,8 @@ export async function hasNoPage(tabId) {
 
 /**
  * A request that has not finished: the child session it started in (null for the tab's own target), its
- * frame, the document load it belongs to and its URL.
- * @typedef {{ session: string | null, frameId: string | undefined, loaderId: string, url: string }} InflightRequest
+ * frame, the document load it belongs to, its URL, its resource type and when it started.
+ * @typedef {{ session: string | null, frameId: string | undefined, loaderId: string, url: string, type: string | undefined, startedAt: number }} InflightRequest
  */
 /** @typedef {NetworkEntry & { id: string }} RequestEntry */
 /**
@@ -125,6 +125,12 @@ function enableChildSession(tabId, sessionId) {
   for (const [method, params] of commands) {
     rawSend(tabId, method, params, sessionId).catch(ignore("a frame that cannot be enabled is gone or reports less; its commands fail on their own"));
   }
+  // A frame attached before its document came has no address yet, and may get it before its events are on.
+  rawSend(tabId, "Page.getFrameTree", {}, sessionId).then((reply) => {
+    const { frameTree } = /** @type {CdpResult<"Page.getFrameTree">} */ (reply); // the type the protocol defines
+    const frame = sessions.get(tabId)?.frames.get(frameTree.frame.id);
+    if (frame && !frame.url) frame.url = frameTree.frame.url;
+  }, ignore("a frame that is gone needs no address"));
 }
 
 chrome.debugger.onEvent.addListener(({ tabId, sessionId: source }, name, data) => {
@@ -160,7 +166,9 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId: source }, name, data) =
   } else if (method === "Page.frameNavigated") {
     // Requests of a document that was left report no end either. A new main document ends those of every
     // frame of the page before it; its own requests carry its loader.
-    const { id, loaderId, parentId } = params.frame;
+    const { id, loaderId, parentId, url } = params.frame;
+    const frame = session.frames.get(id);
+    if (frame) frame.url = url;
     dropRequests(session, (r) => r.loaderId !== loaderId && ((!source && !parentId) || r.frameId === id));
   } else if (method === "Page.javascriptDialogOpening") {
     session.dialog = { type: params.type, message: params.message, defaultPrompt: params.defaultPrompt, url: params.url };
@@ -199,7 +207,7 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId: source }, name, data) =
   } else if (method === "Network.requestWillBeSent") {
     // Keyed by request ID alone: a frame's document request can start in the parent's session and
     // finish in the session of the frame's new process.
-    session.inflight.set(params.requestId, { session: source ?? null, frameId: params.frameId, loaderId: params.loaderId, url: params.request.url });
+    session.inflight.set(params.requestId, { session: source ?? null, frameId: params.frameId, loaderId: params.loaderId, url: params.request.url, type: params.type, startedAt: Date.now() });
     session.networkActivityAt = Date.now();
     session.requests.push({ id: params.requestId, method: params.request.method, url: params.request.url, type: params.type, timestamp: new Date().toISOString() });
     if (session.requests.length > MAX_REQUESTS) session.requests.shift();
@@ -357,6 +365,9 @@ function attach(tabId) {
   return pending;
 }
 
+// How long an attach waits for a page that does not answer.
+const ATTACH_WAIT_MS = 3_000;
+
 /** @param {number} tabId @returns {Promise<DebuggerSession>} */
 async function attachNow(tabId) {
   // An attach is shared by concurrent callers, so it asks whether any session may use the tab; each
@@ -401,10 +412,14 @@ async function attachNow(tabId) {
     await rawSend(tabId, "Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).catch(ignore("the reset only makes the browser report frames again; the next command turns auto-attach on"));
     await rawSend(tabId, "Runtime.disable").catch(ignore("the reset only makes the browser report contexts again; Runtime.enable follows"));
   }
-  await rawSend(tabId, "Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(ignore("without auto-attach the tab works, only its cross-origin frames get no session"));
+  // First and without waiting: a dialog the page opens before this reaches the browser is reported to nobody
+  // and leaves the page stuck. The waits below are bounded for such a page, whose commands then time out.
+  const pageEnabled = rawSend(tabId, "Page.enable");
+  pageEnabled.catch(ignore("handled with the other domains below"));
+  await rawSend(tabId, "Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, undefined, ATTACH_WAIT_MS).catch(ignore("without auto-attach the tab works, only its cross-origin frames get no session"));
   // Background tabs are throttled and may skip rendering; keep them live for input and screenshots.
   const enabled = Promise.all([
-    rawSend(tabId, "Page.enable"),
+    pageEnabled,
     rawSend(tabId, "Runtime.enable"),
     rawSend(tabId, "Log.enable"),
     rawSend(tabId, "Network.enable"),
@@ -418,7 +433,11 @@ async function attachNow(tabId) {
   // the other commands only once the dialog is answered; the session is ready for that answer.
   /** @type {(() => void) | undefined} */
   let waiter;
-  await Promise.race([enabled, new Promise((resolve) => session.dialogWaiters.push((waiter = () => resolve(undefined))))]);
+  await Promise.race([
+    enabled,
+    new Promise((resolve) => session.dialogWaiters.push((waiter = () => resolve(undefined)))),
+    new Promise((resolve) => setTimeout(resolve, ATTACH_WAIT_MS)),
+  ]);
   session.dialogWaiters = session.dialogWaiters.filter((w) => w !== waiter);
   return session;
 }
@@ -1075,12 +1094,16 @@ async function executeWithDialog(tabId, session, method, params, sessionId, time
   }
 }
 
+// Requests whose answer usually changes what the page shows.
+const DATA_REQUESTS = new Set(["XHR", "Fetch", "Script"]);
+
 /** @param {number} tabId @param {Caller} caller @returns {Promise<PageState>} */
 export function tabState(tabId, caller) {
   return withDebuggerAccess(tabId, async (session) => {
     const frames = [...session.frames].map(([frameId, frame]) => ({ frameId, ...frame }));
     const quietMs = session.inflight.size ? 0 : Date.now() - (session.networkActivityAt ?? session.attachedAt);
-    return { dialog: session.dialog, frames, inflightRequests: session.inflight.size, networkQuietMs: quietMs };
+    const dataRequestAges = [...session.inflight.values()].filter(({ type }) => type !== undefined && DATA_REQUESTS.has(type)).map(({ startedAt }) => Date.now() - startedAt);
+    return { dialog: session.dialog, frames, inflightRequests: session.inflight.size, networkQuietMs: quietMs, dataRequestAges };
   }, caller);
 }
 

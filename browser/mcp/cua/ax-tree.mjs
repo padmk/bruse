@@ -349,6 +349,27 @@ function describe(element, pageHost) {
   return `${label}${states.length ? ` (${states.join(", ")})` : ""}${parts.length ? ` ${parts.join(", ")}` : ""}`;
 }
 
+function hostOf(page) {
+  try {
+    return new URL(page.url).host;
+  } catch {
+    return ""; // a page without a URL of its own (about:blank) shortens no link
+  }
+}
+
+// Gives the elements visited in document order their keys: AX node IDs change between snapshots, so one
+// without a DOM node is keyed by parent, role, name and order.
+function keySetter() {
+  const counts = new Map();
+  return (element, parentKey) => {
+    if (element.key !== null) return;
+    const base = `${parentKey}>${element.node.role?.value}:${element.node.name?.value ?? ""}`;
+    const count = counts.get(base) ?? 0;
+    counts.set(base, count + 1);
+    element.key = `${base}#${count}`;
+  };
+}
+
 // Per-tab snapshot state: stable element numbers and the previous snapshot for diffs.
 export class AXTracker {
   constructor() {
@@ -391,12 +412,7 @@ export class AXTracker {
   render(page, { disableDiffing = false, interactiveOnly = false, changesOnly = false } = {}) {
     if (page.loaderId !== this.loaderId) this.reset(page.loaderId);
     const root = simplifyTree(page);
-    let pageHost = "";
-    try {
-      pageHost = new URL(page.url).host;
-    } catch {
-      // A page without a URL of its own (about:blank) shortens no link.
-    }
+    const pageHost = hostOf(page);
     if (!root) return { text: "The page has no accessibility tree yet.", focusedLine: null };
     const current = new Map();
     const order = [];
@@ -406,18 +422,12 @@ export class AXTracker {
     let overflowFocus = null;
     let truncated = false;
     const overflow = [];
-    const positionalCounts = new Map();
+    const setKey = keySetter();
     let filtered = 0;
     let messageLines = 0;
     let messagesClipped = false;
     const visit = (element, depth, parentKey = null, inMessage = false) => {
-      // AX node IDs change between snapshots, so a node without a DOM node is keyed by parent, role, name and order.
-      if (element.key === null) {
-        const base = `${parentKey}>${element.node.role?.value}:${element.node.name?.value ?? ""}`;
-        const count = positionalCounts.get(base) ?? 0;
-        positionalCounts.set(base, count + 1);
-        element.key = `${base}#${count}`;
-      }
+      setKey(element, parentKey);
       // Form errors and confirmations often have no accessible name of their own.
       // Keep their text descendants even in a compact snapshot.
       const role = element.node.role?.value;
@@ -492,7 +502,7 @@ export class AXTracker {
     this.overflowFocus = overflowFocus;
     if (messagesClipped) text += `\nAlerts and status messages limited to ${MAX_MESSAGE_LINES} extra elements.`;
     if (filtered) text += `\nFiltered out ${filtered} element${filtered === 1 ? "" : "s"} in the compact view. Use getAXState() for the full view.`;
-    if (truncated) text += `\n… truncated after ${MAX_LINES} elements (up to ${MAX_KEPT_PAST_LIMIT} extra fields, prioritizing focus). ${interactiveOnly ? "Use playwright locators for the rest." : "Try getAXState({ interactiveOnly: true }) for controls."}`;
+    if (truncated) text += `\n… truncated after ${MAX_LINES} elements (up to ${MAX_KEPT_PAST_LIMIT} extra fields, prioritizing focus). ${interactiveOnly ? "Use playwright locators for the rest." : "Use find(text) for a part or getAXState({ interactiveOnly: true }) for controls."}`;
     if (page.unavailableFrames.length) text += `\nCross-origin frames not included: ${page.unavailableFrames.map(shortUrl).join(", ")}`;
     // Only elements in this snapshot can be acted on directly.
     const identities = this.recordSnapshot(root, page.domNodes);
@@ -507,6 +517,45 @@ export class AXTracker {
     for (const [index, ref] of before) if (!this.backendByIndex.has(index)) this.departedByIndex.set(index, ref);
     for (const index of this.backendByIndex.keys()) this.departedByIndex.delete(index);
     return { text, focusedLine };
+  }
+
+  // The parts of the page that `pick` chooses from the element tree, as numbered lines. The state later
+  // reads are compared with stays, since the agent has not seen the rest of this one.
+  /** @param {object} page @param {(root: object, indexOf: (element: object) => number | undefined) => { parts: object[], note: string }} pick @param {number} maxLines per part */
+  renderParts(page, pick, maxLines) {
+    if (page.loaderId !== this.loaderId) this.reset(page.loaderId);
+    const root = simplifyTree(page);
+    if (!root) return "The page has no accessibility tree yet.";
+    const setKey = keySetter();
+    const setKeys = (element, parentKey) => {
+      setKey(element, parentKey);
+      for (const child of element.children) setKeys(child, element.key);
+    };
+    setKeys(root, null);
+    const { parts, note } = pick(root, (element) => this.indexByKey.get(element.key));
+    const identities = this.recordSnapshot(root, page.domNodes);
+    const pageHost = hostOf(page);
+    const blocks = parts.map((part) => {
+      const lines = [];
+      let more = 0;
+      const visit = (element, depth) => {
+        if (lines.length >= maxLines) more++;
+        else {
+          const index = this.indexFor(element.key, element === root);
+          lines.push(`${"\t".repeat(depth)}${index} ${describe(element, pageHost)}`);
+          if (element.node.backendDOMNodeId !== undefined) {
+            const unique = Boolean(element.node.name?.value) && identities.get(identityOf(element)) === 1;
+            this.backendByIndex.set(index, { ...nodeRefOf(element), snapshot: this.snapshot, unique });
+            this.departedByIndex.delete(index);
+          }
+        }
+        for (const child of element.children) visit(child, depth + 1);
+      };
+      visit(part, 0);
+      if (more) lines.push(`… ${more} more elements in this part.`);
+      return lines.join("\n");
+    });
+    return [note, ...blocks].filter(Boolean).join("\n");
   }
 
   // Numbers a new snapshot, notes the DOM elements it is the first to have, and returns how many of its

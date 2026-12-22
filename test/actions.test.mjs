@@ -319,6 +319,8 @@ test("a conflicting debugger does not leave a phantom session", async (t) => {
     await worker.close();
   });
   await session.js(`var conflict = await cua.createBrowserTab('1', "${site.origin}/pointer", {emit:false});`);
+  // The tab was attached while it opened.
+  await session.js("nodeRepl.write(conflict.id);").then((id) => worker.evaluate(`chrome.debugger.detach({ tabId: ${Number(id)} })`));
   await worker.evaluate(`(() => {
     const original = chrome.debugger.attach;
     globalThis.restoreAttach = () => { chrome.debugger.attach = original; };

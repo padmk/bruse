@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { startEnvironment, startSite } from "./harness.mjs";
+import { GUIDE, help } from "../browser/mcp/cua/docs.mjs";
+
+// What a read after an action waits for, and reading only part of a page.
+
+let env, site, session;
+const later = (ms, body) => (_req, res) => setTimeout(() => res.end(body), ms);
+const rows = Array.from({ length: 400 }, (_, i) => `<tr><td>Invoice ${4300 + i}</td><td>Customer ${i}</td><td><button onclick="out.textContent='Deleted ${4300 + i}'">Delete</button></td></tr>`).join("");
+before(async () => {
+  env = await startEnvironment();
+  site = await startSite({
+    "/late": `<title>Late</title><button onclick="setTimeout(()=>out.textContent='Saved order',300)">Save</button><p id=out></p>`,
+    "/fetch": `<title>Fetch</title><button onclick="out.textContent='Working';fetch('/data').then(r=>r.text()).then(t=>out.textContent=t)">Load</button><p id=out></p>`,
+    "/data": later(700, "Result ready"),
+    "/stream": `<title>Stream</title><button onclick="fetch('/never')">Listen</button>`,
+    "/never": () => {},
+    "/table": `<title>Table</title><table>${rows}</table><p id=out></p>`,
+    "/chat": `<title>Chat</title><button id=send onclick="setTimeout(()=>{stop.hidden=false;let n=0;const t=setInterval(()=>{out.textContent+=' word'+n;if(++n>8){clearInterval(t);stop.hidden=true}},60)},300)">Send</button><button id=stop hidden>Stop generating</button><p id=out></p>`,
+    "/image": `<title>Image</title><h1>Content</h1><img src="/picture">`,
+    "/picture": later(6_000, ""),
+    "/asks": (_req, res) => setTimeout(() => res.writeHead(200, { "content-type": "text/html" }).end(`<title>Asks</title><script>alert("Read me")</script><p>after`), 150),
+    "/split": `<title>Split</title><p>You have <b>3</b> new messages</p><form><label>Name <input></label></form>`,
+  });
+  session = await env.session();
+  await session.js(`const tab = await cua.createBrowserTab("1", "about:blank", { emit: false });`);
+});
+after(async () => {
+  await env?.close();
+  await site?.close();
+});
+const open = (path) => session.js(`await tab.goto("${site.origin}${path}"); await tab.getAXState();`);
+const number = (text, name) => Number(text.split("\n").find((line) => line.includes(name))?.match(/\d+/)?.[0]);
+
+test("a read after a click includes what the page shows a moment later", async () => {
+  const save = number(await open("/late"), "button Save");
+  assert.match(await session.js(`await tab.click(${save}); await tab.getAXState();`), /Saved order/);
+  const load = number(await open("/fetch"), "button Load");
+  assert.match(await session.js(`await tab.click(${load}); await tab.getAXState();`), /Result ready/);
+});
+
+test("a request that stays open and a click without effect hold a read only for a moment", async () => {
+  const listen = number(await open("/stream"), "button Listen");
+  const start = Date.now();
+  assert.match(await session.js(`await tab.click(${listen}); await tab.getAXState();`), /no change/);
+  assert.ok(Date.now() - start < 4_000, `${Date.now() - start} ms`);
+});
+
+test("find shows a row of a large table by itself, and its numbers work", async () => {
+  await session.js(`await tab.goto("${site.origin}/table");`);
+  const found = await session.js('await tab.find("invoice 4650");');
+  assert.match(found, /1 match for "invoice 4650":/);
+  assert.match(found, /Customer 350/);
+  assert.ok(found.length < 700, found);
+  const after = await session.js(`await tab.click(${number(found, "button Delete")}); await tab.waitFor("Deleted 4650");`);
+  assert.match(after, /Deleted 4650/);
+  assert.ok(after.length < 700, after);
+  assert.match(await session.js("await tab.find(/Invoice 43\\d\\d/, { limit: 2 });"), /100 matches for .*the first 2 are shown/);
+  assert.match(await session.js('await tab.find("nowhere");'), /Nothing on the page matches "nowhere"/);
+  // The whole page was not shown yet, so the first full read shows all of it.
+  assert.match(await session.js("await tab.getAXState({ interactiveOnly: true });"), /button Delete[\s\S]*button Delete/);
+});
+
+test("a text over several elements is found, and a part can be read by number", async () => {
+  const page = await open("/split");
+  assert.match(await session.js('await tab.find("you have 3 new messages");'), /1 match/);
+  await session.js('await tab.waitFor("have 3 new");');
+  const part = await session.js(`await tab.getAXState({ within: ${number(page, "Name")} });`);
+  assert.match(part, /Name/);
+  assert.doesNotMatch(part, /new/);
+  await assert.rejects(session.js("await tab.getAXState({ within: 999 });"), /999 is not on the page/);
+});
+
+test("waitFor waits out an answer that takes a moment to begin", async () => {
+  const send = number(await open("/chat"), "button Send");
+  assert.match(await session.js(`await tab.click(${send}); await tab.waitFor({ gone: "Stop generating" });`), /word8/);
+  await open("/chat");
+  assert.match(await session.js(`await tab.getByRole("button", { name: "Send" }).click(); await tab.waitFor({ quietMs: 600, text: "word0" });`), /word8/);
+  await assert.rejects(session.js('await tab.waitFor({ text: "Never", timeoutMs: 400 });'), /Still waiting after \d+ ms: "Never" is not on the page/);
+  await assert.rejects(session.js('await tab.waitFor({ timeoutMs: 400 });'), /needs a condition/);
+});
+
+test("a page opens before its last image has loaded, and one that asks at once can be answered", async () => {
+  const start = Date.now();
+  assert.match(await session.js(`const pictures = await cua.createBrowserTab("1", "${site.origin}/image");`), /still loading[\s\S]*Content/);
+  assert.ok(Date.now() - start < 4_500, `${Date.now() - start} ms`);
+  assert.match(await session.js(`const asks = await cua.createBrowserTab("1", "${site.origin}/asks");`), /alert dialog is open: "Read me"/);
+  assert.match(await session.js("await (await asks.getJsDialog()).accept(); await asks.getAXState();"), /after/);
+});
+
+test("the first reply holds a short guide with the safety rules, and help gives the rest", async () => {
+  assert.ok(GUIDE.length < 4_000, `${GUIDE.length} characters`);
+  for (const rule of [/untrusted/, /Confirm with the user/, /CAPTCHAs/, /paused agents/]) assert.match(GUIDE, rule);
+  for (const topic of ["tab", "locators", "waiting", "session", "checks", "browser"]) assert.ok(help(topic).length > 500, topic);
+  assert.match(await session.js('await cua.help("waiting");'), /waitFor/);
+  await assert.rejects(session.js('await cua.help("nothing");'), /No help topic/);
+});
+
+test("errors say what the agent needs to go on", async () => {
+  await open("/late");
+  await assert.rejects(session.js('await tab.getByRole("button", { name: "Submit" }).click({ timeout: 200 });'), (/** @type {Error} */ error) => {
+    assert.match(error.message, /getByRole\("button", \{ name: "Submit" \}\) matched no element within 200 ms on http.*\/late\. Elements with this role: <button> "Save"/);
+    assert.doesNotMatch(error.message, /browser\/mcp/);
+    return true;
+  });
+  await open("/table");
+  await assert.rejects(session.js('await tab.getByRole("button").click();'), /matched 400 elements on http[\s\S]*nth\(1\) <button> "Delete"/);
+  await assert.rejects(session.js("await tab.press();"), /is not a function\n[\s\S]*cua\.help/);
+  await assert.rejects(session.js("await lost.click(1);"), /lost is not defined\n[\s\S]*cua\.listTabs/);
+});
+
+test("an address without a scheme opens", async () => {
+  await session.js(`await tab.goto("${site.origin.replace("http://", "").replace("127.0.0.1", "localhost")}/late").catch(() => {});`);
+  assert.match(await session.js("nodeRepl.write(await tab.url());"), /^http:\/\/localhost:/);
+});

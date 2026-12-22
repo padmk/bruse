@@ -3,9 +3,9 @@
 import { MANAGEMENT_METHODS, isPageGoneError, isTabName } from "../../extension/shared.js";
 import { callBrowser, onBrowserEvent, sessionId } from "../browser-port.mjs";
 import { PRODUCT_NAME, VERSION } from "../config.mjs";
-import { BROWSER_DOCUMENTATION } from "./docs.mjs";
+import { GUIDE, help } from "./docs.mjs";
 import { emitText } from "./output.mjs";
-import { Tab } from "./tab.mjs";
+import { Tab, withScheme } from "./tab.mjs";
 
 const BROWSER_ID = "1";
 // How long a call waits for the tab of an opening its page reported. The extension may wait 300 ms for
@@ -98,6 +98,26 @@ async function namedTab(call, reference) {
   return matches[0];
 }
 
+/**
+ * @param {import("../../extension/shared.js").BrowserCall} call
+ * @param {{ queries?: string[], from?: string | number | Date, to?: string | number | Date, limit?: number }} [options]
+ */
+async function searchHistory(call, { queries, from, to, limit = 100 } = {}) {
+  const search = async (text) =>
+    call("history.search", {
+      text,
+      startTime: from ? new Date(from).getTime() : 0,
+      endTime: to ? new Date(to).getTime() : undefined,
+      maxResults: limit,
+    });
+  const results = queries?.length ? (await Promise.all(queries.map(search))).flat() : await search("");
+  const unique = [...new Map(results.map((entry) => [entry.url, entry])).values()];
+  return unique
+    .sort((a, b) => (b.lastVisitTime ?? 0) - (a.lastVisitTime ?? 0))
+    .slice(0, limit)
+    .map((entry) => ({ url: entry.url, title: entry.title, dateVisited: entry.lastVisitTime === undefined ? null : new Date(entry.lastVisitTime).toISOString() }));
+}
+
 // One instance per REPL session: tracks bound tabs (so element numbers persist), shown documentation
 // and notifications to report after each call. After dispose() every browser call of the instance
 // fails, so code left over from a reset REPL (timers, un-awaited promises) sends no more requests; the
@@ -174,7 +194,7 @@ export function createCua() {
   function showDocumentation() {
     if (documentationShown) return;
     documentationShown = true;
-    emitText(BROWSER_DOCUMENTATION);
+    emitText(GUIDE);
   }
 
   async function listTabs() {
@@ -203,31 +223,20 @@ export function createCua() {
     return tab;
   }
 
-  async function createBrowserTab(browserId, url) {
+  async function createBrowserTab(browserId, address) {
     checkBrowser(browserId);
+    const url = withScheme(address);
     const info = await call("tabs.create", { url, sessionId });
-    return bind(info);
+    const tab = bind(info);
+    tab.navigated();
+    return tab;
   }
 
   function makeBrowser() {
     return {
       browserId: BROWSER_ID,
-      documentation: async () => BROWSER_DOCUMENTATION,
-      history: async (/** @type {{ queries?: string[], from?: string | number | Date, to?: string | number | Date, limit?: number }} */ { queries, from, to, limit = 100 } = {}) => {
-        const search = async (text) =>
-          call("history.search", {
-            text,
-            startTime: from ? new Date(from).getTime() : 0,
-            endTime: to ? new Date(to).getTime() : undefined,
-            maxResults: limit,
-          });
-        const results = queries?.length ? (await Promise.all(queries.map(search))).flat() : await search("");
-        const unique = [...new Map(results.map((entry) => [entry.url, entry])).values()];
-        return unique
-          .sort((a, b) => (b.lastVisitTime ?? 0) - (a.lastVisitTime ?? 0))
-          .slice(0, limit)
-          .map((entry) => ({ url: entry.url, title: entry.title, dateVisited: entry.lastVisitTime === undefined ? null : new Date(entry.lastVisitTime).toISOString() }));
-      },
+      documentation: async () => help("all"),
+      history: (options) => searchHistory(call, options),
       tabs: {
         list: listTabs,
         get: (id) => getTab(id),
@@ -316,6 +325,12 @@ export function createCua() {
         });
       }
       return tab;
+    },
+    /** @param {string} [topic] */
+    async help(topic) {
+      const text = help(topic);
+      emitText(text);
+      return text;
     },
     async rewriteDocumentation() {
       documentationShown = false;

@@ -75,8 +75,10 @@ test("a pause that comes while the frames to remove are listed leaves the page a
   await session.js("await cua.getState();");
   const client = await hubClient(env.port, env.stateDir);
   t.after(() => client.close());
-  const { id: tabId } = await client.call("tabs.create", { url: `${site.origin}/?pause#menu` });
+  const { id: tabId } = await client.call("tabs.create", { url: `${site.origin}/?pause` });
   const menus = () => env.inPopup(`chrome.scripting.executeScript({ target: { tabId: ${tabId} }, func: () => document.querySelector("#shadow-host")?.shadowRoot?.querySelectorAll("com-1password-menu").length ?? 0 }).then(([injection]) => injection.result)`);
+  // The menu cuts off the debugger attached while the page opened; the next read meets it.
+  await env.inPopup(`chrome.scripting.executeScript({ target: { tabId: ${tabId} }, func: () => postMessage("show-menu", "*") })`);
   await until(async () => (await menus()) === 1, { message: "the menu to show" });
   // Holds the list of the page's frames, after the removal's check of access and before its scripts.
   const hold = await env.holdCall("chrome.webNavigation.getAllFrames", "true", { answered: true });

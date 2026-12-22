@@ -44,6 +44,9 @@ const storageRestriction = Promise.all([
 );
 
 const LOAD_TIMEOUT_MS = 20_000;
+// How long a page must have been ready to use, while the rest of it loads, for a wait to end.
+const USABLE_AFTER_MS = 1_000;
+const USABLE_CHECK_MS = 250;
 
 // Only the extension's own popup can acknowledge a request. This does not
 // change permissions, resume paused agents or signal approval of an action.
@@ -91,18 +94,14 @@ async function requirePermission(permission, what) {
 // A page that opens a JavaScript dialog loads nothing until the dialog is answered (a page asking whether
 // to leave holds the navigation back), so the wait ends there. It also ends when the tab closes (as one
 // whose address turns out to be a download does) or its page crashes.
-/** @param {number} tabId @param {number} [timeoutMs] @returns {Promise<boolean>} */
-async function waitForLoad(tabId, timeoutMs = LOAD_TIMEOUT_MS) {
-  return (await loadEnd(tabId, timeoutMs)).loaded;
-}
-
-// The same wait, with why it ended when the page did not load.
-/** @param {number} tabId @param {number} [timeoutMs] @returns {Promise<LoadEnd>} */
-function loadEnd(tabId, timeoutMs = LOAD_TIMEOUT_MS) {
+// With `request` the wait also ends once the page can be used though it is still loading (see isUsable).
+/** @param {number} tabId @param {number} [timeoutMs] @param {AgentRequest} [request] @returns {Promise<LoadEnd>} */
+function waitForLoad(tabId, timeoutMs = LOAD_TIMEOUT_MS, request) {
   return new Promise((resolve) => {
     /** @param {LoadEnd} end */
     const done = (end) => {
       clearTimeout(timer);
+      clearInterval(usableTimer);
       chrome.tabs.onUpdated.removeListener(listener);
       chrome.tabs.onRemoved.removeListener(onRemoved);
       stopCdpWatch();
@@ -120,12 +119,27 @@ function loadEnd(tabId, timeoutMs = LOAD_TIMEOUT_MS) {
     /** @param {number} id */
     const onRemoved = (id) => id === tabId && done({ loaded: false, reason: "closed" });
     const timer = setTimeout(() => done({ loaded: false, reason: "timeout" }), timeoutMs);
+    const usableTimer = request && setInterval(() => {
+      isUsable(tabId, request).then((usable) => usable && done({ loaded: true }), ignore("a page that cannot be asked is waited for"));
+    }, USABLE_CHECK_MS);
     chrome.tabs.onUpdated.addListener(listener);
     chrome.tabs.onRemoved.addListener(onRemoved);
     if (openDialog(tabId)) return done({ loaded: false, reason: "dialog" });
     chrome.tabs.get(tabId).then((tab) => tab.status === "complete" && done({ loaded: true }), () => done({ loaded: false, reason: "closed" }));
   });
 }
+
+// Whether the page has had its document and scripts for a while and only waits for the rest, such as a slow
+// image or an advertisement. The document being left is complete, so it never counts.
+/** @param {number} tabId @param {AgentRequest} request */
+async function isUsable(tabId, request) {
+  const { result } = await cdp(tabId, "Runtime.evaluate", { expression: READY_FOR_MS, returnByValue: true }, undefined, USABLE_CHECK_MS * 4, request);
+  return Number(result.value) >= USABLE_AFTER_MS;
+}
+const READY_FOR_MS = `(() => {
+  const ready = performance.getEntriesByType("navigation")[0]?.domContentLoadedEventEnd;
+  return document.readyState === "interactive" && ready ? performance.now() - ready : -1;
+})()`;
 
 // Attaches the debugger before a navigation the browser itself performs. A page may ask whether to leave
 // (beforeunload, after input); only an attached debugger learns of that dialog and can answer it, and
@@ -296,7 +310,10 @@ const handlers = {
 
   "tabs.create": async ({ url }, request) => {
     const tabId = idOf(await createAgentTab(request.session, () => openBackgroundTab(url ?? "about:blank", () => requireAgentEffect(request))));
-    if (url) await waitForLoad(tabId);
+    // Attached first, so that a dialog the page opens while loading ends the wait and can be answered, and the
+    // page's requests are known from the start.
+    if (url) await cdp(tabId, "Network.enable", {}, undefined, undefined, request).catch(ignore("a page the debugger cannot attach to loads as it is"));
+    if (url) await waitForLoad(tabId, undefined, request);
     const opened = await chrome.tabs.get(tabId).catch(() => null);
     // The browser closes a new tab whose address turns out to be a file to download.
     if (!opened) throw new Error(`The tab opened for ${url} closed right away, as the browser does when an address is a file, which it downloads instead of showing. ${DOWNLOAD_HINT}`);
@@ -318,7 +335,7 @@ const handlers = {
       if (errorText && /^data:/i.test(url)) throw new Error(`Navigation to a data: address failed (${errorText}): the browser opens such an address only in a new tab. Use cua.createBrowserTab("1", url) instead.`);
       if (errorText) throw new Error(`Navigation to ${url} failed: ${errorText}`);
     }
-    await waitForLoad(tabId);
+    await waitForLoad(tabId, undefined, request);
     return reportTab(await chrome.tabs.get(tabId), request);
   },
 
@@ -343,11 +360,11 @@ const handlers = {
       await cdp(tabId, "Page.navigateToHistoryEntry", { entryId }, undefined, undefined, request);
       await historyStepBegun(tabId, entryId);
     }
-    await waitForLoad(tabId);
+    await waitForLoad(tabId, undefined, request);
     return reportTab(await chrome.tabs.get(tabId), request);
   },
 
-  "tabs.waitForLoad": ({ tabId, timeoutMs }) => loadEnd(tabId, timeoutMs),
+  "tabs.waitForLoad": ({ tabId, timeoutMs, usable }, request) => waitForLoad(tabId, timeoutMs, usable ? request : undefined),
 
   "tabs.close": async ({ tabId }, request) => {
     await closeTab(tabId, { check: closeCheck(request, tabId) });

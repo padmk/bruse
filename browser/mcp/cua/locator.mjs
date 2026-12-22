@@ -12,6 +12,7 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const POLL_MS = 100;
 
 // Regular expressions created in the REPL come from another realm, so instanceof RegExp is false.
+/** @param {unknown} value @returns {value is RegExp} */
 export function isRegExp(value) {
   return Object.prototype.toString.call(value) === "[object RegExp]";
 }
@@ -43,6 +44,28 @@ function actionTimeout(options, extra = "") {
 
 /** @typedef {{ has?: Locator, hasNot?: Locator, hasText?: TextMatcher, hasNotText?: TextMatcher, visible?: boolean }} FilterOptions */
 /** @typedef {KeyOptions & { button?: string, modifiers?: string[], clickCount?: number, force?: boolean, fast?: boolean, trial?: boolean, position?: { x: number, y: number } }} ClickOptions */
+
+const MAX_LISTED = 6;
+const LIST_ELEMENTS = `(elements, max) => elements.slice(0, max).map((el) => {
+  const text = (el.getAttribute("aria-label") || el.innerText || el.getAttribute("placeholder") || el.getAttribute("name") || "").replace(/\\s+/g, " ").trim();
+  return "<" + el.localName + (el.id ? "#" + el.id : "") + "> " + JSON.stringify(text.length > 60 ? text.slice(0, 60) + "…" : text);
+})`;
+
+// A locator's steps as the code that makes them.
+function describeSteps(steps) {
+  const matcher = (value) => (value && typeof value === "object" ? `/${value.regex}/${value.flags}` : JSON.stringify(value));
+  return steps.map((step) => {
+    if (step.kind === "css") return `locator(${matcher(step.selector)})`;
+    if (step.kind === "role") return `getByRole(${matcher(step.role)}${step.name === undefined ? "" : `, { name: ${matcher(step.name)} }`})`;
+    if (step.kind === "text") return `getByText(${matcher(step.text)})`;
+    if (step.kind === "label") return `getByLabel(${matcher(step.text)})`;
+    if (step.kind === "placeholder") return `getByPlaceholder(${matcher(step.text)})`;
+    if (step.kind === "testid") return `getByTestId(${matcher(step.id)})`;
+    if (step.kind === "frame") return `frameLocator(${matcher(step.selector)})`;
+    if (step.kind === "nth") return `nth(${step.index})`;
+    return `${step.kind}(…)`;
+  }).join(".") || "The locator";
+}
 
 export class Locator {
   constructor(tab, steps) {
@@ -206,8 +229,7 @@ export class Locator {
       const scope = await this.scope();
       const { count, id } = await this.matchOneIn(scope, scope.steps);
       if (count === 1) return { id, sessionId: scope.sessionId, cdp: this.tab.cdpSender(scope.sessionId) };
-      if (count > 1) throw new Error(`Locator matched ${count} elements; narrow it with filter(), nth(), first() or a more specific selector`);
-      if (Date.now() > deadline) throw new Error(`Locator matched no element within ${timeoutMs} ms: ${JSON.stringify(this.steps)}`);
+      if (count > 1 || Date.now() > deadline) throw await this.mismatch(scope, count, timeoutMs);
       await sleep(POLL_MS);
     }
   }
@@ -227,10 +249,24 @@ export class Locator {
       const scope = await this.scope();
       const { value: read } = await this.runEngine(scope, scope.steps, consume, passed, { returnByValue: true }, commandTimeoutMs);
       if (!("count" in read)) return read.value;
-      if (read.count > 1) throw new Error(`Locator matched ${read.count} elements; narrow it with filter(), nth(), first() or a more specific selector`);
-      if (Date.now() > deadline) throw new Error(`Locator matched no element within ${timeoutMs} ms: ${JSON.stringify(this.steps)}`);
+      if (read.count > 1 || Date.now() > deadline) throw await this.mismatch(scope, read.count, timeoutMs);
       await sleep(POLL_MS);
     }
+  }
+
+  // The error for a locator that matched no or several elements, with what the agent needs to correct it:
+  // the page's address and the elements that matched, or those a role locator would match without its name.
+  /** @param {{ sessionId: string | null, rootId: number | null, steps: any[] }} scope @param {number} count @param {number} timeoutMs */
+  async mismatch(scope, count, timeoutMs) {
+    const last = scope.steps.at(-1);
+    const nearby = !count && last?.kind === "role" && last.name !== undefined ? [...scope.steps.slice(0, -1), { ...last, name: undefined }] : null;
+    const steps = count ? scope.steps : nearby;
+    const seen = steps ? await this.runEngine(scope, steps, LIST_ELEMENTS, MAX_LISTED, { returnByValue: true }).then(({ value }) => value, () => []) : [];
+    const url = await this.tab.url().catch(() => undefined);
+    const what = describeSteps(this.steps);
+    if (count) return new Error(`${what} matched ${count} elements on ${url}; add filter(), nth() or a more specific name:\n${seen.map((text, i) => `  nth(${i}) ${text}`).join("\n")}`);
+    const others = seen.length ? ` Elements with this role: ${seen.join(", ")}.` : "";
+    return new Error(`${what} matched no element within ${timeoutMs} ms on ${url}.${others}`);
   }
 
   async count() {

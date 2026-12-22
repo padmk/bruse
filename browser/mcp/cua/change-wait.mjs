@@ -1,5 +1,7 @@
 // A DOM event only wakes the reader. A change must still be visible in the same AX view.
 // Periodic reads cover subframes, shadow trees and values assigned without an event.
+import { pageText, textMatcher } from "./find.mjs";
+
 /** @typedef {import("./tab.mjs").Tab} Tab */
 const WATCH = `ms => new Promise(resolve => {
   const finish = () => {
@@ -69,5 +71,58 @@ export async function waitForChange(tab, timeoutMs) {
     }
   } finally {
     clearTimeout(timer);
+  }
+}
+
+// How long after an action a text that should go away may take to appear first, such as a chat's Stop button.
+const APPEAR_MS = 2_000;
+
+/**
+ * What waitFor() waits for; all conditions given must hold.
+ * @typedef {object} WaitCondition
+ * @property {string | RegExp} [text] on the page
+ * @property {string | RegExp} [gone] not on the page
+ * @property {number} [quietMs] the page's text has not changed for this long
+ */
+
+/** @param {Tab} tab @param {WaitCondition} condition @param {number} timeoutMs */
+export async function waitForCondition(tab, { text, gone, quietMs }, timeoutMs) {
+  if (text === undefined && gone === undefined && quietMs === undefined) throw new Error('waitFor needs a condition, e.g. { text: "Saved" }, { gone: "Loading" } or { quietMs: 2000 }');
+  if (quietMs !== undefined && !(Number.isFinite(quietMs) && quietMs > 0)) throw new Error("quietMs must be a positive number of milliseconds");
+  const present = text === undefined ? null : textMatcher(text);
+  const absent = gone === undefined ? null : textMatcher(gone);
+  const start = Date.now();
+  const deadline = start + timeoutMs;
+  const appearUntil = tab.lastActionAt + APPEAR_MS;
+  let goneSeen = false;
+  let last = null;
+  let changedAt = start;
+  let unmet = [];
+  const remaining = () => Math.max(1, deadline - Date.now());
+  const stillWaiting = () => new Error(`Still waiting after ${Date.now() - start} ms: ${unmet.join("; ") || "the page has not answered"}. The page was not acted on; read it, or wait again (a longer wait needs a longer timeout_ms).`);
+  for (let minDelay = 100; ; minDelay = Math.min(600, minDelay * 1.5)) {
+    const readAt = Date.now();
+    const state = await tab.readState(remaining).catch((error) => {
+      throw Date.now() >= deadline ? stillWaiting() : error;
+    });
+    // An open dialog hides the page, and the agent has to answer it.
+    if (!state.page) return;
+    const now = pageText(state.page);
+    if (now !== last) changedAt = readAt;
+    last = now;
+    unmet = [];
+    if (present && !present(now)) unmet.push(`${JSON.stringify(String(text))} is not on the page`);
+    if (absent) {
+      const there = absent(now);
+      goneSeen ||= there;
+      if (there) unmet.push(`${JSON.stringify(String(gone))} is still on the page`);
+      else if (!goneSeen && Date.now() < appearUntil) unmet.push(`${JSON.stringify(String(gone))} may still appear`);
+    }
+    if (quietMs !== undefined && Date.now() - changedAt < quietMs) unmet.push(`the page changed ${Date.now() - changedAt} ms ago`);
+    if (!unmet.length) return;
+    // The next read needs about as long as this one did.
+    const left = deadline - Date.now() - (Date.now() - readAt) * 1.5;
+    if (left <= 50) throw stillWaiting();
+    await waitForSignal(tab, Math.min(left, quietMs === undefined ? 1200 : 300), Math.min(left, minDelay));
   }
 }

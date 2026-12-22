@@ -55,8 +55,19 @@ function limitText(items) {
       else if (suffix) kept.push({ type: "text", text: suffix });
     }
   }
-  gap.text += `\n… Output truncated. Omitted slice(${from}, ${to}) of ${total} UTF-16 units. REPL values are complete. For a single string s, read the gap in parts with nodeRepl.write(s.slice(${from}, ${Math.min(from + head, to)})).\n${afterGap}`;
+  gap.text += `\n… Output truncated. Omitted slice(${from}, ${to}) of ${total} UTF-16 units. REPL values are complete. On a page, tab.find(text) shows just the part with a text. For a single string s, read the gap in parts with nodeRepl.write(s.slice(${from}, ${Math.min(from + head, to)})).\n${afterGap}`;
   return kept;
+}
+
+// An error as the agent sees it: without the frames of this server's own files, which say nothing about the
+// agent's code, and with a pointer where the message alone does not tell how to go on.
+/** @param {string} stack */
+export function errorText(stack) {
+  const lines = stack.replace(/^Error: (?=\w*Error: )/, "").split("\n").filter((line) => !/^\s+at .*(node:internal|\/browser\/mcp\/)/.test(line));
+  const text = lines.slice(0, 6).join("\n");
+  if (/^TypeError: .* is not a function/.test(text)) return `${text}\nawait cua.help("tab") and cua.help("locators") list what there is.`;
+  if (/^ReferenceError: \w+ is not defined/.test(text)) return `${text}\nVariables last until the REPL restarts. For a tab, take its ID from cua.listTabs() and bind it with cua.getTab(id).`;
+  return text;
 }
 
 // The type of an image by its first bytes.
@@ -232,7 +243,7 @@ export class Repl {
       isError = true;
       // Errors thrown in the vm come from another realm, so instanceof Error does not apply.
       const text = typeof error?.stack === "string" ? error.stack : error?.message ?? String(error);
-      this.pushText(text.split("\n").filter((line) => !line.includes("node:internal")).slice(0, 6).join("\n"), output);
+      this.pushText(errorText(text), output);
       if (error?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT") timedOut = true;
     } finally {
       // Also when the vm timeout threw before the race began, so the timer does not reject unobserved.

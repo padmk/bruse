@@ -10,7 +10,8 @@ import { modifierMask, pressChord } from "./keys.mjs";
 import { clickAt, dragBetween, inputOptions, moveTo } from "./pointer.mjs";
 import { Locator, functionSource, isRegExp } from "./locator.mjs";
 import { emitImage, emitText } from "./output.mjs";
-import { waitForChange } from "./change-wait.mjs";
+import { waitForChange, waitForCondition } from "./change-wait.mjs";
+import { pickNumber, pickText } from "./find.mjs";
 import { pageNotice } from "./page-notice.mjs";
 import { printPdf } from "./pdf.mjs";
 import { captureScreenshot, screenshotBaseline, compareScreenshot, forgetScreenshots } from "./screenshot-diff.mjs";
@@ -24,6 +25,24 @@ const NAVIGATION_START_MS = 50;
 // SETTLE_WINDOW_MS from the action.
 const QUIET_MS = 60;
 const SETTLE_WINDOW_MS = 1_000;
+// They also wait for the answers of fetch, XHR and script requests, each for at most DATA_REQUEST_MS (a
+// request open for longer is a stream or a long poll), until DATA_WINDOW_MS from the action.
+const DATA_REQUEST_MS = 1_500;
+const DATA_WINDOW_MS = 3_000;
+const DEFAULT_WAIT_MS = 30_000;
+const MAX_FOUND_PARTS = 10;
+const MAX_FOUND_LINES = 40;
+const MAX_REGION_LINES = 1_000;
+// Resolves when nothing in the document has scrolled for a moment.
+const WAIT_FOR_SCROLL_END = `(quietMs, maxMs) => new Promise((resolve) => {
+  const done = () => { removeEventListener("scroll", moved, true); clearTimeout(timer); clearTimeout(limit); resolve(); };
+  const moved = () => { clearTimeout(timer); timer = setTimeout(done, quietMs); };
+  addEventListener("scroll", moved, true);
+  let timer = setTimeout(done, quietMs);
+  const limit = setTimeout(done, maxMs);
+})`;
+const SCROLL_QUIET_MS = 120;
+const SCROLL_MAX_MS = 1_500;
 const WAIT_FOR_QUIET_DOM = `(quietMs, maxMs) => new Promise((resolve) => {
   let timer;
   const done = () => { observer.disconnect(); clearTimeout(timer); clearTimeout(limit); resolve(); };
@@ -63,6 +82,15 @@ const DIRECTIONS = { up: [0, -1], u: [0, -1], down: [0, 1], d: [0, 1], left: [-1
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// An address as people write it gets the scheme a browser would give it; localhost:3000 alone would read as
+// an address of the scheme "localhost".
+/** @template T @param {T} address */
+export function withScheme(address) {
+  if (typeof address !== "string") return address;
+  if (/^(localhost|[\w-]+\.localhost|127(\.\d+){3}|\[::1\])(:\d+)?([/?#]|$)/i.test(address)) return `http://${address}`;
+  return /^[\w-]+(\.[\w-]+)+(:\d+)?([/?#]|$)/.test(address) ? `https://${address}` : address;
+}
+
 function urlMatches(url, pattern) {
   if (isRegExp(pattern)) return pattern.test(url);
   if (typeof pattern === "function") return pattern(new URL(url));
@@ -90,7 +118,23 @@ export class Tab {
     this.tabId = info.id;
     this.id = String(info.id);
     this.tracker = new AXTracker();
+    this.lastActionAt = 0;
+    this.changeExpected = false;
     this.playwright = this.createPlaywright();
+    // The locators and waits agents know from Playwright's page, also on the tab itself.
+    this.evaluate = this.playwright.evaluate;
+    this.locator = this.playwright.locator;
+    this.getByRole = this.playwright.getByRole;
+    this.getByText = this.playwright.getByText;
+    this.getByLabel = this.playwright.getByLabel;
+    this.getByPlaceholder = this.playwright.getByPlaceholder;
+    this.getByTestId = this.playwright.getByTestId;
+    this.frameLocator = this.playwright.frameLocator;
+    this.waitForURL = this.playwright.waitForURL;
+    this.waitForLoadState = this.playwright.waitForLoadState;
+    this.waitForEvent = this.playwright.waitForEvent;
+    this.waitForTimeout = this.playwright.waitForTimeout;
+    this.expectNavigation = this.playwright.expectNavigation;
     this.dev = { logs: (options) => this.logs(options), requests: (options) => this.requests(options) };
     this.clipboard = {
       readText: () => this.evaluateInPage("navigator.clipboard.readText()", { userGesture: true }),
@@ -145,25 +189,40 @@ export class Tab {
     return frame;
   }
 
-  // Waits for a loading page and, after a recent action, until the DOM has been quiet for a moment.
+  // Waits for a loading page (until it can be used) and, after a recent action, until the answers to its
+  // requests have come and the DOM has been quiet for a moment.
   // Returns whether anything may have changed while waiting.
   async settle(info, state) {
     // Behind an open dialog the page neither loads nor changes, so there is nothing to wait for.
     if ((state ?? (await this.pageState())).dialog) return false;
-    const sinceAction = Date.now() - (this.lastActionAt ?? 0);
+    const sinceAction = Date.now() - this.lastActionAt;
     const loading = (info ?? (await this.info())).status === "loading";
-    if (loading) await this.context.call("tabs.waitForLoad", { tabId: this.tabId, timeoutMs: SETTLE_LOAD_MS }).catch(ignore("settling is best effort: the state is read as it is"));
-    if (sinceAction < SETTLE_WINDOW_MS) {
-      await this.waitForQuietDom(SETTLE_WINDOW_MS - sinceAction);
+    if (loading) await this.waitUntilUsable();
+    if (sinceAction < DATA_WINDOW_MS) {
+      if (sinceAction < SETTLE_WINDOW_MS) await this.waitForQuietDom(SETTLE_WINDOW_MS - sinceAction);
+      if (await this.waitForData()) await this.waitForQuietDom(SETTLE_WINDOW_MS / 2);
       // The action may have started a navigation meanwhile (a form submission, a link): the new
       // document is read once it has loaded, not while it is being parsed.
       if ((await this.info()).status === "loading") {
-        await this.context.call("tabs.waitForLoad", { tabId: this.tabId, timeoutMs: SETTLE_LOAD_MS }).catch(ignore("settling is best effort: the state is read as it is"));
+        await this.waitUntilUsable();
         await this.waitForQuietDom(QUIET_MS);
       }
       return true;
     }
     return loading;
+  }
+
+  async waitUntilUsable() {
+    await this.context.call("tabs.waitForLoad", { tabId: this.tabId, timeoutMs: SETTLE_LOAD_MS, usable: true }).catch(ignore("settling is best effort: the state is read as it is"));
+  }
+
+  // Returns whether there was an answer to wait for.
+  async waitForData() {
+    for (let waited = false; ; waited = true) {
+      const { dialog, dataRequestAges = [] } = await this.pageState();
+      if (dialog || !dataRequestAges.some((age) => age < DATA_REQUEST_MS) || Date.now() - this.lastActionAt > DATA_WINDOW_MS) return waited;
+      await sleep(50);
+    }
   }
 
   waitForQuietDom(maxMs) {
@@ -173,15 +232,17 @@ export class Tab {
   // `mayNavigate`: the input was a click or key press, which may start a navigation (a link, a form
   // submission). The tab reports one within a few milliseconds; the call then waits until the new
   // page has loaded, as Playwright's click does, so that the next url(), evaluate() or state read sees it.
-  async afterInput({ mayNavigate = false } = {}) {
+  // `changes`: the input usually changes the page, so a read that finds no change waits for one.
+  async afterInput({ mayNavigate = false, changes = mayNavigate } = {}) {
     this.lastActionAt = Date.now();
+    this.changeExpected = changes;
     if (!mayNavigate) return;
     while (Date.now() - this.lastActionAt < NAVIGATION_START_MS) {
       // A click may also close the tab.
       const info = await this.info().catch(() => null);
       if (!info) return;
       if (info.status === "loading") {
-        await this.context.call("tabs.waitForLoad", { tabId: this.tabId, timeoutMs: SETTLE_LOAD_MS }).catch(ignore("settling is best effort: the state is read as it is"));
+        await this.waitUntilUsable();
         return;
       }
       await sleep(5);
@@ -333,6 +394,7 @@ export class Tab {
   async readState(remaining) {
     let [info, state] = await Promise.all([this.info(), this.pageState()]);
     if (!remaining && await this.settle(info, state)) [info, state] = await Promise.all([this.info(), this.pageState()]);
+    const loading = info.status === "loading" ? "The page is still loading; more content may come." : "";
     const header = `Browser tab: ${this.id}, Title: ${JSON.stringify(info.title ?? "")}, URL: ${JSON.stringify(info.url ?? "")}.`;
     let page = null;
     if (!state.dialog) {
@@ -349,15 +411,15 @@ export class Tab {
     }
     if (state.dialog) {
       const { type, message } = state.dialog;
-      return { header: `${header}\nA JavaScript ${type} dialog is open: ${JSON.stringify(message)}. Handle it with \`const dialog = await tab.getJsDialog()\` and \`dialog.accept()\` or \`dialog.dismiss()\`.`, page: null };
+      return { header: `${header}\nA JavaScript ${type} dialog is open: ${JSON.stringify(message)}. Handle it with \`const dialog = await tab.getJsDialog()\` and \`dialog.accept()\` or \`dialog.dismiss()\`.`, page: null, loading };
     }
     const notice = pageNotice(page);
-    return { header: notice ? `${header}\n${notice}` : header, page };
+    return { header: notice ? `${header}\n${notice}` : header, page, loading };
   }
 
-  renderState({ header, page }, { interactiveOnly = false, disableDiffing = false } = {}, waiting = false) {
+  renderState({ header, page, loading }, { interactiveOnly = false, disableDiffing = false } = {}, waiting = false) {
     const changesOnly = waiting && header === this.lastAX?.header;
-    let text = header;
+    let text = loading ? `${header}\n${loading}` : header;
     if (page) {
       // A navigation during the read leaves the frame without a reliable loader.
       if (waiting && !page.trees.some((tree) => tree.main && tree.loaderId && tree.nodes.length)) return null;
@@ -369,10 +431,55 @@ export class Tab {
     return text;
   }
 
-  async getAXState({ emit = true, disableDiffing = false, interactiveOnly = false } = {}) {
-    const text = this.renderState(await this.readState(), { disableDiffing, interactiveOnly });
+  // `within` shows only the part under an element number.
+  /** @param {{ emit?: boolean, disableDiffing?: boolean, interactiveOnly?: boolean, within?: number }} [options] */
+  async getAXState({ emit = true, disableDiffing = false, interactiveOnly = false, within } = {}) {
+    const text = within !== undefined
+      ? await this.readParts(pickNumber(within), MAX_REGION_LINES)
+      : this.renderState(await this.readState(), { disableDiffing, interactiveOnly }, !disableDiffing && this.awaitsChange(interactiveOnly))
+        ?? await this.lateChange()
+        ?? this.renderState(await this.readState(), { interactiveOnly });
+    this.changeExpected = false;
     if (emit) emitText(text);
     return text;
+  }
+
+  // Whether the last action is a recent press whose effect the agent has not read yet. A read that finds
+  // the page unchanged then waits a little for it, since many pages answer a click after a moment.
+  /** @param {boolean} interactiveOnly */
+  awaitsChange(interactiveOnly) {
+    return Boolean(this.changeExpected && this.lastAX && this.lastAX.interactiveOnly === interactiveOnly && Date.now() - this.lastActionAt < SETTLE_WINDOW_MS);
+  }
+
+  async lateChange() {
+    const left = Math.min(SETTLE_WINDOW_MS - (Date.now() - this.lastActionAt), this.waitTime(SETTLE_WINDOW_MS));
+    return left > QUIET_MS ? waitForChange(this, Math.round(left)).catch(() => null) : null;
+  }
+
+  // Numbered lines of the parts of the page that `pick` chooses (see find.mjs).
+  async readParts(pick, maxLines) {
+    const { header, page } = await this.readState();
+    return page ? `${header}\n${this.tracker.renderParts(page, pick, maxLines)}` : header;
+  }
+
+  // The elements that contain a text, each with the item or form part around it, instead of the whole page.
+  /** @param {string | RegExp} text @param {{ emit?: boolean, limit?: number }} [options] */
+  async find(text, { emit = true, limit = MAX_FOUND_PARTS } = {}) {
+    const found = await this.readParts(pickText(text, limit), MAX_FOUND_LINES);
+    if (emit) emitText(found);
+    return found;
+  }
+
+  // Waits for a text to appear or go away, or for the page to stop changing, and then reads the state.
+  /** @param {string | RegExp | import("./change-wait.mjs").WaitCondition & { timeoutMs?: number, emit?: boolean }} condition */
+  async waitFor(condition) {
+    /** @type {import("./change-wait.mjs").WaitCondition & { timeoutMs?: number, emit?: boolean }} */
+    const options = typeof condition === "string" || isRegExp(condition) ? { text: condition } : condition;
+    const { timeoutMs = DEFAULT_WAIT_MS, emit = true, ...wanted } = options;
+    await waitForCondition(this, wanted, this.waitTime(timeoutMs));
+    this.changeExpected = false;
+    // Without a state to compare with, the text found says enough; the whole page would only cost the agent.
+    return this.tracker.previous || !wanted.text ? this.getAXState({ emit }) : this.find(wanted.text, { emit });
   }
 
   async waitForChange({ timeoutMs = 5_000, emit = true } = {}) {
@@ -461,7 +568,7 @@ export class Tab {
   async hover(target) {
     await this.ensureNoDialog();
     await moveTo(this, await this.pointFor(target));
-    await this.afterInput();
+    await this.afterInput({ changes: true });
   }
 
   // Drags between element numbers or viewport points.
@@ -486,7 +593,9 @@ export class Tab {
     // The wheel turns where the pointer is.
     await moveTo(this, point);
     await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x: point[0], y: point[1], deltaX: vector[0] * distance, deltaY: vector[1] * distance });
-    await sleep(200);
+    await this.evaluateInPage(`(${WAIT_FOR_SCROLL_END})(${SCROLL_QUIET_MS}, ${SCROLL_MAX_MS})`).catch(() => sleep(SCROLL_QUIET_MS));
+    // What the page loads on scrolling is waited for like the effect of an action.
+    this.lastActionAt = Date.now();
   }
 
   /** @param {number} elementIndex @param {string} text @param {{ prefix?: string, suffix?: string, selectionType?: string }} [options] */
@@ -550,7 +659,8 @@ export class Tab {
     await this.ensureNoDialog();
     const verifyFocus = await this.focusTarget(elementIndex);
     await pressChord(this.cdpSender(), key, { ...options, verifyFocus });
-    await this.afterInput({ mayNavigate: true });
+    // Other keys, such as Tab and the arrows, often only move the focus.
+    await this.afterInput({ mayNavigate: true, changes: /^(return|enter|kp_enter|space)$/i.test(key) });
   }
 
   // Calls a function with `this` = the document that holds the keyboard focus and returns its value. A
@@ -615,16 +725,27 @@ export class Tab {
   // --- Navigation and lifecycle ---
 
   async goto(url) {
-    await this.context.call("tabs.navigate", { tabId: this.tabId, url });
+    await this.context.call("tabs.navigate", { tabId: this.tabId, url: withScheme(url) });
+    this.navigated();
   }
-  async back() {
-    await this.context.call("tabs.history", { tabId: this.tabId, direction: "back" });
+  /** @param {"back" | "forward" | "reload"} direction */
+  async moveInHistory(direction) {
+    await this.context.call("tabs.history", { tabId: this.tabId, direction });
+    this.navigated();
   }
-  async forward() {
-    await this.context.call("tabs.history", { tabId: this.tabId, direction: "forward" });
+  back() {
+    return this.moveInHistory("back");
   }
-  async reload() {
-    await this.context.call("tabs.history", { tabId: this.tabId, direction: "reload" });
+  forward() {
+    return this.moveInHistory("forward");
+  }
+  reload() {
+    return this.moveInHistory("reload");
+  }
+  // The next read waits for what the new page still fetches, as after an action.
+  navigated() {
+    this.lastActionAt = Date.now();
+    this.changeExpected = false;
   }
   async close() {
     await this.context.call("tabs.close", { tabId: this.tabId });
