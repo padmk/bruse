@@ -53,18 +53,18 @@ MCP server (hub) ◀──WebSocket 127.0.0.1:47615──▶ extension ──chr
   installed copy, using the same stable Node path as MCP registration. The extension manifest key
   pins `dcebpfjehgpkddgcdaipjemnndbdpmpc`, the ID used in `allowed_origins`. Native host manifests live outside versioned Homebrew paths.
 - `browser/mcp/`: MCP stdio server, no dependencies.
-  - `server.mjs`: the `js` and `js_reset` tools. It runs the REPL in a worker thread (`repl-worker.mjs`)
-    and replaces the worker whenever a call times out, the client cancels it (`notifications/cancelled`)
-    or the worker crashes, so nothing the call left running (an endless
-    loop, a timer, a pending request) can act on a page later. Each worker has a generation, which the
-    server sends with every request it relays from that worker. After a replacement it sends
-    `session.cancel` with the new worker's generation, which aborts the session's requests of earlier
+  - `server.mjs`: the `js` and `js_reset` tools. It runs the REPL in a worker thread (`repl-worker.mjs`).
+    A call that times out or that the client cancels (`notifications/cancelled`) is stopped inside the
+    worker, which keeps the REPL's variables: the cell's browser calls end in an error, now and later, and
+    its timers no longer fire (`stop()` in `repl.mjs`). A worker that does not confirm in time (an endless
+    loop) or crashed is replaced. Either way nothing the call left running can act on a page later.
+    Each worker has a generation, which the
+    server sends with every request it relays from that worker. After a stop, reset or replacement it moves
+    the generation on and sends `session.cancel` with it, which aborts the session's requests of earlier
     generations still in flight in the extension (`browser/extension/requests.js`): each is refused at
     its next check before an effect (`requireAgentEffect` in `access.js`, the debugger gate in `cdp.js`).
-    Then it releases the keys and mouse buttons the old worker held; the server's own requests carry no
-    generation, so no later cancel stops those releases. `js_reset` keeps a worker that confirms the reset in
-    time, but moves its generation on and cancels and releases the same way, since code from before the
-    reset may still have requests in flight. The browser connection stays in the main
+    Then it releases the keys and mouse buttons the stopped code held; the server's own requests carry no
+    generation, so no later cancel stops those releases. The browser connection stays in the main
     thread and survives the replacement; the worker reaches it through `browser-port.mjs`. The worker's
     standard output is piped to the server's standard error, because the server's own carries the protocol.
   - `repl.mjs`: the persistent REPL; `hoist.mjs`: turns top-level declarations of a cell into globals so

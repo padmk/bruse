@@ -107,13 +107,14 @@ export function createCua() {
   const notifications = [];
   let documentationShown = false;
   let disposed = false;
+  let deadline = Infinity;
 
   /** @type {import("../../extension/shared.js").BrowserCall} */
   const call = (method, ...params) => {
     if (disposed) return Promise.reject(new Error("This REPL session was reset; its browser objects no longer work"));
     return callBrowser(method, ...params);
   };
-  const context = { call, waitForEvent, forget: (id) => tabs.delete(id) };
+  const context = { call, waitForEvent, forget: (id) => tabs.delete(id), timeLeft: () => deadline - Date.now() };
   const capabilities = createCapabilities(call);
 
   // Page.windowOpen says a page opened a window; the browser's report of the new tab (tabs.opened, with
@@ -325,6 +326,10 @@ export function createCua() {
   return {
     cua,
     takeNotifications,
+    // When the running call's reply is due (a Date.now() time); waits end a moment before it.
+    setDeadline(at) {
+      deadline = at;
+    },
     dispose() {
       disposed = true;
       stopEvents();

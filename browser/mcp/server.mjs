@@ -57,7 +57,7 @@ const TOOLS = [
 
 // Time the worker gets beyond a call's timeout to report on its own before it is terminated.
 const TERMINATE_GRACE_MS = 500;
-// A reset the worker does not confirm in time (it is busy or stuck) replaces the worker instead.
+// A reset or stop the worker does not confirm in time (it is busy or stuck) replaces the worker instead.
 const RESET_WAIT_MS = 2_000;
 // Timers take at most 2^31 - 1 ms and run a longer delay at once, which would end the call as timed out.
 const MAX_TIMEOUT_MS = 2 ** 31 - 1 - TERMINATE_GRACE_MS;
@@ -69,14 +69,19 @@ function callTimeout(value) {
   return Math.min(value, MAX_TIMEOUT_MS);
 }
 
-// How long a replaced REPL waits for the extension to confirm that it cancelled the session's requests in flight.
+// How long a stopped call waits for the extension to confirm that it cancelled the session's requests in flight.
 const CANCEL_WAIT_MS = 3_000;
 // What the agent is told about the browser requests of code that was stopped, by whether the extension
 // confirmed their cancellation (see requests.js in the extension).
-const REQUESTS_CANCELLED = "browser requests it had in flight were cancelled and take no effect";
-const REQUESTS_UNCONFIRMED = "the browser extension did not confirm that browser requests it had in flight were cancelled (it is unreachable or older than this server), so one of them may still take effect: check the pages before repeating an action";
-const timedOutNote = (confirmed) => `The REPL was reset because the call timed out: code still running from it was stopped, and ${confirmed ? REQUESTS_CANCELLED : REQUESTS_UNCONFIRMED}. Bind tabs again with cua.getTab(id).`;
-const cancelledNote = (confirmed) => `The REPL was reset because the previous call was cancelled: its code was stopped, and ${confirmed ? REQUESTS_CANCELLED : REQUESTS_UNCONFIRMED}. Bind tabs again with cua.getTab(id).`;
+// A press or navigation that reached the page before the cancel stays done, so an action is never said to
+// have had no effect.
+const REQUESTS_CANCELLED = "the browser requests it was still waiting for were cancelled. An action it had already sent may have taken effect: check the page before repeating it";
+const REQUESTS_UNCONFIRMED = "the browser extension did not confirm that its browser requests were cancelled (it is unreachable or older than this server), so one of them may still take effect: check the page before repeating an action";
+const STATE_KEPT = "Variables and tabs from earlier calls are kept; cua.listTabs() also lists a tab this call was opening";
+const STATE_LOST = "Its variables are gone: bind tabs again with cua.getTab(id), IDs from cua.listTabs()";
+/** @typedef {{ confirmed: boolean, kept: boolean }} Stopped whether the extension confirmed the cancel, and whether the REPL kept its state */
+/** @param {string} what @param {Stopped} stopped */
+const stoppedNote = (what, { confirmed, kept }) => `${what} Its code was stopped, and ${confirmed ? REQUESTS_CANCELLED : REQUESTS_UNCONFIRMED}. ${kept ? STATE_KEPT : `The REPL had to be restarted. ${STATE_LOST}`}.`;
 
 // Has the extension cancel this session's requests in flight of REPLs before generation `current`, the
 // replacement's. Resolves with whether it confirmed.
@@ -142,7 +147,8 @@ function releaseInput(held) {
 }
 
 // Hosts the REPL worker and relays its browser calls and events through this thread's browser link.
-// A call that times out ends with the worker replaced, which stops everything the call left running.
+// A call that times out or is cancelled is stopped inside the worker, which keeps the REPL's state (see
+// repl.mjs); a worker that does not answer, busy in the call's code, is replaced.
 class ReplHost {
   // Set by start(), which the constructor and every replacement run.
   /** @type {Worker} */
@@ -194,7 +200,7 @@ class ReplHost {
       cancelInFlight(this.generation).then((confirmed) => {
         releaseInput(held);
         for (const resolve of settle) {
-          resolve({ content: [{ type: "text", text: `The REPL crashed (${reason}) and was started again; its state is gone, and ${confirmed ? REQUESTS_CANCELLED : REQUESTS_UNCONFIRMED}. Bind tabs again with cua.getTab(id).` }], isError: true });
+          resolve({ content: [{ type: "text", text: `The REPL crashed (${reason}) and was started again; ${confirmed ? REQUESTS_CANCELLED : REQUESTS_UNCONFIRMED}. ${STATE_LOST}.` }], isError: true });
         }
       }, logFailure("Cancelling the browser requests of a crashed REPL"));
     });
@@ -248,18 +254,24 @@ class ReplHost {
     });
   }
 
-  // Resolves with the call's result, or with { cancelled: whether the extension confirmed the cancel of
-  // its browser requests } when cancelRun() ended it. A call that timed out or was cancelled ends with the
-  // worker replaced and its browser requests cancelled, so nothing of it runs on.
+  // Resolves with the call's result, or with { cancelled: how it was stopped } when cancelRun() ended it.
+  // The code of a call that timed out or was cancelled is stopped and its browser requests cancelled, so
+  // nothing of it reaches the browser anymore.
   async run(code, timeoutMs) {
     // `replyBy` is when this call stops waiting less the grace; the worker's own waits end by then.
     const result = await this.request({ type: "run", code, timeoutMs, replyBy: Date.now() + timeoutMs }, timeoutMs + TERMINATE_GRACE_MS);
     this.runId = null;
-    if (result === CANCELLED) return { cancelled: await this.restart() };
+    if (result === CANCELLED) return { cancelled: await this.stop() };
     if (result !== undefined && !result.timedOut) return result;
-    const confirmed = await this.restart();
+    const stopped = await this.stop();
     const content = result?.content ?? [{ type: "text", text: `Execution timed out after ${timeoutMs} ms` }];
-    return { content: [...content, { type: "text", text: timedOutNote(confirmed) }], isError: true };
+    return { content: [...content, { type: "text", text: stoppedNote("The call timed out.", stopped) }], isError: true };
+  }
+
+  // Stops the code of the call that timed out or was cancelled.
+  /** @returns {Promise<Stopped>} */
+  async stop() {
+    return this.settle({ type: "stop" });
   }
 
   // Ends the js call that is running, if any, without waiting for its code.
@@ -269,18 +281,24 @@ class ReplHost {
     settle?.(CANCELLED);
   }
 
-  // Resets the REPL, in the same worker when it confirms in time, else by replacing it. As after a
-  // replacement, the extension cancels the browser requests of the code before the reset still in flight,
-  // and the keys and mouse buttons it held are released. Resolves with whether the extension confirmed the
-  // cancel (true when no request was sent since the last one).
   async reset() {
-    if ((await this.request({ type: "reset" }, RESET_WAIT_MS)) === undefined) return this.restart();
+    return (await this.settle({ type: "reset" })).confirmed;
+  }
+
+  // Has the worker stop the running call's code, or all code with the REPL's state (a reset); a worker
+  // that does not confirm in time is replaced. As after a replacement, the extension cancels the browser
+  // requests of that code still in flight, and the keys and mouse buttons it held are released. Resolves
+  // with whether the extension confirmed the cancel (true when no request was sent since the last one) and
+  // whether the worker was kept.
+  /** @param {{ type: "stop" | "reset" }} message @returns {Promise<Stopped>} */
+  async settle(message) {
+    if ((await this.request(message, RESET_WAIT_MS)) === undefined) return { confirmed: await this.restart(), kept: false };
     const used = this.relayedGeneration === this.generation;
     const held = this.pressed.take();
     ++this.generation;
     const confirmed = used ? await cancelInFlight(this.generation) : true;
     releaseInput(held);
-    return confirmed;
+    return { confirmed, kept: true };
   }
 }
 
@@ -298,8 +316,8 @@ function serialized(task) {
 // (notifications/cancelled, sent when the user interrupts the agent): a waiting call is skipped, and a
 // running one is stopped at once instead of acting on pages until its code or timeout ends.
 const jsCalls = new Map(); // request id -> { cancelled, running }
-// Set when a cancelled call took the REPL's state with it, until the next call has told the agent: the
-// note to add, which says whether the extension confirmed the cancel of the call's browser requests.
+// Set when a call was cancelled, until the next call has told the agent: the note to add on what became of
+// its browser requests and of the REPL's state.
 /** @type {string | null} */
 let pendingCancelNote = null;
 
@@ -315,7 +333,7 @@ async function runJs(call, code, timeoutMs) {
   call.running = true;
   const result = await repl.run(code, timeoutMs);
   if ("cancelled" in result) {
-    pendingCancelNote = cancelledNote(result.cancelled);
+    pendingCancelNote = stoppedNote("The previous call was cancelled.", result.cancelled);
     return CANCELLED;
   }
   // Cancelled after its code finished: its result is dropped, but nothing of it was stopped.

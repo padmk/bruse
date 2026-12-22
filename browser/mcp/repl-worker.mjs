@@ -1,5 +1,5 @@
-// Runs the REPL in a worker thread so that the server can stop code that outlives its call (an endless
-// loop, or a timer the code scheduled) by terminating the worker. Messages: run, reset.
+// Runs the REPL in a worker thread so that the server can stop code that never yields (an endless loop) by
+// terminating the worker. Messages: run, stop (the running call), reset.
 
 import { parentPort as threadPort } from "node:worker_threads";
 import { abandonPendingCalls } from "./browser-port.mjs";
@@ -8,12 +8,17 @@ import { Repl } from "./repl.mjs";
 if (!threadPort) throw new Error("repl-worker.mjs runs in a worker thread that server.mjs starts");
 const parentPort = threadPort;
 
+/** @type {Repl | undefined} */
+let repl;
+
 // Agent code can leave promises unhandled (an un-awaited call that later fails) or throw from a timer
-// callback; neither may end the worker.
+// callback; neither may end the worker, and the agent hears of it with the next output.
 process.on("unhandledRejection", (reason) => {
+  repl?.noteStrayError(reason);
   process.stderr.write(`[browser-control] Unhandled rejection: ${reason instanceof Error ? reason.stack : reason}\n`);
 });
 process.on("uncaughtException", (error) => {
+  repl?.noteStrayError(error);
   process.stderr.write(`[browser-control] Uncaught exception in REPL code: ${error?.stack ?? error}\n`);
 });
 
@@ -23,7 +28,7 @@ process.on("warning", (warning) => {
   if (warning.name !== "ExperimentalWarning") process.stderr.write(`${warning.stack ?? warning}\n`);
 });
 
-const repl = new Repl();
+repl = new Repl();
 
 parentPort.on("message", (message) => {
   if (message.type === "run") {
@@ -32,9 +37,12 @@ parentPort.on("message", (message) => {
       (result) => parentPort.postMessage({ id: message.id, result }),
       (error) => parentPort.postMessage({ id: message.id, result: { content: [{ type: "text", text: `The REPL failed: ${error instanceof Error ? error.stack : error}` }], isError: true, timedOut: false } }),
     );
+  } else if (message.type === "stop") {
+    repl.stop();
+    parentPort.postMessage({ id: message.id, result: null });
   } else if (message.type === "reset") {
     repl.reset();
-    abandonPendingCalls();
+    abandonPendingCalls("The REPL was reset");
     parentPort.postMessage({ id: message.id, result: null });
   }
 });

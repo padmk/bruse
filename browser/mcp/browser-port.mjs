@@ -2,6 +2,7 @@
 // server's main thread (browser-link.mjs), so replacing the worker never drops it; calls and events
 // cross the thread boundary as messages.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { parentPort as threadPort, workerData } from "node:worker_threads";
 
 if (!threadPort) throw new Error("browser-port.mjs runs in the REPL worker thread");
@@ -24,19 +25,32 @@ parentPort.on("message", (message) => {
   }
 });
 
+/**
+ * One `js` call as its code sees it. Once `stopped`, its code gets no further: each browser call it still
+ * waits for or makes stays unanswered, as its timers never fire (see repl.mjs).
+ * @typedef {{ stopped: boolean }} Cell
+ */
+/** @type {AsyncLocalStorage<Cell>} */
+export const currentCell = new AsyncLocalStorage();
+
 /** @type {import("../extension/shared.js").BrowserCall} */
 export function callBrowser(method, ...[params = {}]) {
-  return new Promise((resolve, reject) => {
+  const cell = currentCell.getStore();
+  if (cell?.stopped) return new Promise(() => {});
+  return new Promise((settle, fail) => {
+    const resolve = (result) => cell?.stopped || settle(result);
+    const reject = (error) => cell?.stopped || fail(error);
     const callId = nextId++;
     pending.set(callId, { resolve, reject });
     parentPort.postMessage({ type: "browser-call", callId, method, params });
   });
 }
 
-// Ends the calls still waiting for an answer, which a reset of the REPL stops the server from passing on, so
-// nothing of the code before the reset waits for ever.
-export function abandonPendingCalls() {
-  for (const { reject } of pending.values()) reject(new Error("The REPL was reset"));
+// Ends the calls still waiting for an answer, which a stop or reset of the REPL keeps the server from passing
+// on, so nothing of the code before it waits for ever (but that of a stopped call, see callBrowser).
+/** @param {string} reason */
+export function abandonPendingCalls(reason) {
+  for (const { reject } of pending.values()) reject(new Error(reason));
   pending.clear();
 }
 

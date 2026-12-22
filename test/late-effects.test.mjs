@@ -5,7 +5,7 @@ import { after, before, test } from "node:test";
 import { startEnvironment, tempDir, until } from "./harness.mjs";
 import { ignore } from "../browser/extension/shared.js";
 
-// A js call that times out or is cancelled ends with its REPL replaced. Browser requests it already sent
+// A js call that times out or is cancelled is stopped where it is. Browser requests it already sent
 // may still be waiting in the extension for their last check; they must not take effect after the call
 // has ended.
 
@@ -61,7 +61,7 @@ test("a close held at its last check when its call is cancelled does not happen 
   s.request("tools/call", { name: "js", arguments: { code: "await tab.close();" } }).catch(ignore("a cancelled call gets no reply"));
   await hold.held();
   s.notify("notifications/cancelled", { requestId: id });
-  // The cancellation replaces the REPL; a later call runs in the new one.
+  // The next call runs after the cancelled one was stopped, and says so.
   assert.match(await s.js("nodeRepl.write('next call');"), /previous call was cancelled/);
   await hold.release();
   assert.ok(await staysOpen(opened.id), "the tab stays open");

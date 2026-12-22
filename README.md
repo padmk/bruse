@@ -465,8 +465,9 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
   `getJsDialog()`. A screenshot of a page behind an open dialog fails at once with that pointer, since
   such a page answers no capture.
 - A `js` call that the client cancels (the user interrupts the agent) stops at once, like one that runs
-  into its timeout: the REPL worker is replaced, so its code acts on no page afterwards, and the next
-  call says that the REPL was reset. A cancelled call that was still waiting for its turn never runs.
+  into its timeout: its code acts on no page afterwards. Variables stay, unless the code never paused (an
+  endless loop); then the REPL starts afresh and the reply says so. The reply also says that an action
+  already sent may have taken effect. A cancelled call that was still waiting for its turn never runs.
   Browser requests that the stopped code had already sent are cancelled in the extension as well: one
   that has not reached its last check before acting takes no effect. The reply says when the extension
   could not confirm that (it is unreachable or older than the server).

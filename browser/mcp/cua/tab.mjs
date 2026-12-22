@@ -34,10 +34,13 @@ const WAIT_FOR_QUIET_DOM = `(quietMs, maxMs) => new Promise((resolve) => {
 })`;
 const SCROLL_PAGE_FRACTION = 0.85;
 const NETWORK_IDLE_MS = 500;
+const MAX_TIMER_MS = 2 ** 31 - 1;
 const QUICK_COMMAND_MS = 8_000;
 const DOWNLOAD_WAIT_MS = 30_000;
 // Default timeout of waits for loads, URLs and navigations, as in Playwright.
 const NAVIGATION_TIMEOUT_MS = 30_000;
+// How long before the running js call times out its waits end, so that they fail with what they saw instead.
+const WAIT_MARGIN_MS = 1_000;
 // The error of such a wait whose page did not reach `what` (a load state) within `timeoutMs`.
 const notReached = (what, timeoutMs) => new Error(`The page did not reach ${what} within ${timeoutMs} ms`);
 // The error of a load wait that ended without a load: why it ended, or the timeout when the extension gave no other reason.
@@ -75,6 +78,7 @@ function urlMatches(url, pattern) {
  * @typedef {object} TabContext
  * @property {import("../../extension/shared.js").BrowserCall} call
  * @property {(id: string) => void} forget
+ * @property {() => number} timeLeft milliseconds until the running js call times out
  * @property {(predicate: (event: BrowserEvent) => boolean, timeoutMs: number) => Promise<BrowserEvent>} waitForEvent
  */
 /** @typedef {{ tabId: number, method: string, params: Record<string, unknown>, sessionId?: string | null }} BrowserEvent */
@@ -117,6 +121,12 @@ export class Tab {
         this.context.call("cdp", { tabId: this.tabId, method, params, timeoutMs, ...(sessionId ? { sessionId } : {}) })
       );
     return send;
+  }
+
+  // `timeoutMs`, or less when the running js call ends before.
+  /** @param {number} timeoutMs */
+  waitTime(timeoutMs) {
+    return Math.max(1, Math.min(timeoutMs, Math.floor(this.context.timeLeft() - WAIT_MARGIN_MS)));
   }
 
   async info() {
@@ -677,6 +687,7 @@ export class Tab {
       waitForTimeout: (ms) => sleep(ms),
       // "networkidle" waits until the tab has had no request in flight for NETWORK_IDLE_MS.
       async waitForLoadState({ state = "load", timeoutMs = NAVIGATION_TIMEOUT_MS } = {}) {
+        timeoutMs = tab.waitTime(timeoutMs);
         const deadline = Date.now() + timeoutMs;
         const timedOut = (what) => notReached(what, timeoutMs);
         if (state === "domcontentloaded") {
@@ -697,9 +708,12 @@ export class Tab {
         }
       },
       async waitForURL(pattern, { timeoutMs = NAVIGATION_TIMEOUT_MS } = {}) {
+        timeoutMs = tab.waitTime(timeoutMs);
         const deadline = Date.now() + timeoutMs;
-        while (!urlMatches(await tab.url(), pattern)) {
-          if (Date.now() > deadline) throw new Error(`URL did not match ${pattern} within ${timeoutMs} ms`);
+        for (;;) {
+          const current = await tab.url();
+          if (urlMatches(current, pattern)) break;
+          if (Date.now() > deadline) throw new Error(`URL did not match ${pattern} within ${timeoutMs} ms; the page is at ${current}`);
           await sleep(100);
         }
         const end = await tab.context.call("tabs.waitForLoad", { tabId: tab.tabId, timeoutMs: Math.max(1, deadline - Date.now()) });
@@ -711,9 +725,10 @@ export class Tab {
         const loaderId = async () => (await tab.cdpSender()("Page.getFrameTree")).frameTree.frame.loaderId;
         const before = await loaderId();
         const result = await action();
+        timeoutMs = tab.waitTime(timeoutMs);
         const deadline = Date.now() + timeoutMs;
         while ((await loaderId().catch(() => before)) === before || (url && !urlMatches(await tab.url(), url))) {
-          if (Date.now() > deadline) throw new Error("No navigation happened in time");
+          if (Date.now() > deadline) throw new Error(`No new page loaded${url ? ` at ${url}` : ""} within ${timeoutMs} ms; the page is at ${await tab.url()}. If the page only changes its address or content, use waitForURL() instead.`);
           await sleep(100);
         }
         const end = await tab.context.call("tabs.waitForLoad", { tabId: tab.tabId, timeoutMs: Math.max(1, deadline - Date.now()) });
@@ -726,12 +741,20 @@ export class Tab {
           // Only a download this tab starts counts, not unrelated ones elsewhere in the browser.
           const download = tab.context.call("downloads.wait", { tabId: tab.tabId, timeoutMs: timeoutMs ?? DOWNLOAD_WAIT_MS });
           download.catch(ignore("the caller may never ask for the path; one who does gets the error"));
-          return { path: async () => (await download).path };
+          // The wait goes on after this call, so only asking for the path ends with it.
+          const pending = Symbol("pending");
+          return {
+            path: async () => {
+              const result = await Promise.race([download, sleep(tab.waitTime(MAX_TIMER_MS)).then(() => pending)]);
+              if (result === pending) throw new Error("The download has not finished within this call; ask for its path() again in the next one");
+              return /** @type {Awaited<typeof download>} */ (result).path;
+            },
+          };
         }
         if (event === "filechooser") {
           const cdp = tab.cdpSender();
           // Listening starts before interception does, since a chooser may open before its reply arrives.
-          const chooser = tab.context.waitForEvent((e) => e.tabId === tab.tabId && e.method === "Page.fileChooserOpened", timeoutMs ?? FILE_CHOOSER_WAIT_MS);
+          const chooser = tab.context.waitForEvent((e) => e.tabId === tab.tabId && e.method === "Page.fileChooserOpened", tab.waitTime(timeoutMs ?? FILE_CHOOSER_WAIT_MS));
           chooser.catch(ignore("a failed start of interception is the error the caller gets"));
           let opened;
           try {

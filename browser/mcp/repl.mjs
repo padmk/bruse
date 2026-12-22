@@ -6,8 +6,9 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { inspect } from "node:util";
+import { inspect, types } from "node:util";
 import vm from "node:vm";
+import { abandonPendingCalls, currentCell } from "./browser-port.mjs";
 import { createCua } from "./cua/index.mjs";
 import { hoistTopLevelDeclarations } from "./hoist.mjs";
 import { useOutput } from "./cua/output.mjs";
@@ -58,8 +59,21 @@ function limitText(items) {
   return kept;
 }
 
+// The type of an image by its first bytes.
+/** @param {Buffer} bytes */
+function imageType(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return "image/jpeg";
+  const magic = bytes.toString("latin1", 0, 12);
+  if (magic.startsWith("GIF8")) return "image/gif";
+  return magic.startsWith("RIFF") && magic.endsWith("WEBP") ? "image/webp" : "image/png";
+}
+
 function imagePayload(image, mimeType) {
-  if (image instanceof Uint8Array || Buffer.isBuffer(image)) return { data: Buffer.from(image).toString("base64"), mimeType: mimeType ?? "image/png" };
+  // Bytes made in the REPL's context are of its own Uint8Array, so instanceof does not apply.
+  if (types.isUint8Array(image)) {
+    const bytes = Buffer.from(image);
+    return { data: bytes.toString("base64"), mimeType: mimeType ?? imageType(bytes) };
+  }
   if (image && typeof image === "object" && image.bytes) return imagePayload(image.bytes, image.mimeType);
   if (typeof image === "string") {
     const dataUrl = image.match(/^data:([^;]+);base64,(.*)$/);
@@ -90,6 +104,8 @@ const NODE_GLOBALS = {
   require: cellRequire(),
 };
 
+const MAX_STRAY_ERRORS = 5;
+
 export class Repl {
   // Set by reset(), which the constructor and every later REPL reset run.
   /** @type {vm.Context} */
@@ -98,6 +114,10 @@ export class Repl {
   cuaSession;
 
   constructor() {
+    /** @type {string[]} */
+    this.strayErrors = [];
+    /** @type {import("./browser-port.mjs").Cell | null} the call that is running */
+    this.cell = null;
     this.reset();
   }
 
@@ -107,9 +127,12 @@ export class Repl {
     this.cuaSession = createCua();
     // Timers the code scheduled, cleared on reset so that leftover callbacks never run.
     const timers = (this.timers = new Map());
+    // A stopped call's code runs no timer callback anymore, which also ends its sleeps for good.
     const track = (start, stop, once) => (callback, ms, ...args) => {
+      const cell = currentCell.getStore();
       const handle = start((...callbackArgs) => {
-        if (once) timers.delete(handle);
+        if (once || cell?.stopped) timers.delete(handle);
+        if (cell?.stopped) return stop(handle);
         return callback(...callbackArgs);
       }, ms, ...args);
       timers.set(handle, () => stop(handle));
@@ -123,7 +146,7 @@ export class Repl {
     let context;
     // Writes from a context that was reset (for example a timed-out cell still running) are dropped.
     const write = (value) => {
-      if (context === this.context) this.pushText(typeof value === "string" ? value : inspect(value, { depth: 6, breakLength: 120 }));
+      if (context === this.context && !currentCell.getStore()?.stopped) this.pushText(typeof value === "string" ? value : inspect(value, { depth: 6, breakLength: 120 }));
     };
     const nodeRepl = {
       write,
@@ -147,6 +170,23 @@ export class Repl {
     });
   }
 
+  // Stops the code of the call that is running: at its next browser call or timer it goes no further, and
+  // it writes nothing more. What earlier calls declared stays.
+  stop() {
+    if (this.cell) this.cell.stopped = true;
+    // The extension cancels every request in flight, also one an earlier call left running.
+    abandonPendingCalls("This browser request was cancelled when a js call was stopped");
+  }
+
+  // An error nothing in the agent's code handled, such as that of a call it did not await; the agent
+  // reads it at the end of the running or the next call.
+  /** @param {unknown} error */
+  noteStrayError(error) {
+    if (this.strayErrors.length >= MAX_STRAY_ERRORS) return;
+    const message = error && typeof error === "object" && "message" in error ? error.message : error;
+    this.strayErrors.push(`Code of this or an earlier call failed without being awaited: ${String(message)}`);
+  }
+
   // Adds text to `items`, by default those of the call running now (none after a reset).
   pushText(text, items = this.items) {
     if (!items) return;
@@ -162,6 +202,10 @@ export class Repl {
   async run(code, timeoutMs, replyBy = Date.now() + timeoutMs) {
     const output = (this.items = []);
     const session = this.cuaSession;
+    /** @type {import("./browser-port.mjs").Cell} */
+    const cell = { stopped: false };
+    this.cell = cell;
+    session.setDeadline(replyBy);
     useOutput({
       text: (text) => this.pushText(text),
       image: (data, mimeType) => output.push({ type: "image", data, mimeType }),
@@ -183,24 +227,27 @@ export class Repl {
         }, timeoutMs);
       });
       // The vm timeout interrupts synchronous code (e.g. an endless loop before the first await).
-      await Promise.race([script.runInContext(this.context, { timeout: timeoutMs }), timeout]);
+      await Promise.race([currentCell.run(cell, () => script.runInContext(this.context, { timeout: timeoutMs })), timeout]);
     } catch (error) {
       isError = true;
       // Errors thrown in the vm come from another realm, so instanceof Error does not apply.
       const text = typeof error?.stack === "string" ? error.stack : error?.message ?? String(error);
       this.pushText(text.split("\n").filter((line) => !line.includes("node:internal")).slice(0, 6).join("\n"), output);
-      if (/Script execution timed out/.test(text)) timedOut = true;
+      if (error?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT") timedOut = true;
     } finally {
       // Also when the vm timeout threw before the race began, so the timer does not reject unobserved.
       clearTimeout(timer);
     }
-    const notifications = await session.takeNotifications(replyBy);
+    if (timedOut) cell.stopped = true;
+    const notifications = [...(await session.takeNotifications(replyBy)), ...this.strayErrors.splice(0)];
     if (notifications.length) this.pushText(`Notifications:\n${notifications.map((n) => `- ${n}`).join("\n")}`, output);
     const items = output.length ? limitText(output) : [{ type: "text", text: "" }];
     if (this.items === output) this.items = null;
     useOutput(null);
-    // Code that outlived its call could still act; the server replaces this worker when it sees timedOut.
-    if (timedOut) this.reset();
+    if (this.cell === cell) {
+      this.cell = null;
+      session.setDeadline(Infinity);
+    }
     return { content: items, isError, timedOut };
   }
 }
