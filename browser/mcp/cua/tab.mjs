@@ -481,7 +481,8 @@ export class Tab {
     /** @type {import("./change-wait.mjs").WaitCondition & { timeoutMs?: number, emit?: boolean }} */
     const options = { ...more, ...(typeof condition === "string" || isRegExp(condition) ? { text: condition } : condition) };
     const { timeoutMs = DEFAULT_WAIT_MS, emit = true, ...wanted } = options;
-    await waitForCondition(this, wanted, this.waitTime(timeoutMs));
+    const note = await waitForCondition(this, wanted, this.waitTime(timeoutMs));
+    if (note && emit) emitText(note);
     this.changeExpected = false;
     // Without a state to compare with, the text found says enough; the whole page would only cost the agent.
     return this.tracker.previous || !wanted.text ? this.getAXState({ emit }) : this.find(wanted.text, { emit });

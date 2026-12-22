@@ -17,9 +17,9 @@ before(async () => {
     "/stream": `<title>Stream</title><button onclick="fetch('/never')">Listen</button>`,
     "/never": () => {},
     "/table": `<title>Table</title><table>${rows}</table><p id=out></p>`,
-    "/chat": `<title>Chat</title><button id=send onclick="setTimeout(()=>{stop.hidden=false;let n=0;const t=setInterval(()=>{out.textContent+=' word'+n;if(++n>8){clearInterval(t);stop.hidden=true}},60)},300)">Send</button><button id=stop hidden>Stop generating</button><p id=out></p>`,
+    "/chat": `<title>Chat</title><button id=send onclick="setTimeout(()=>{halt.hidden=false;let n=0;const t=setInterval(()=>{out.textContent+=' word'+n;if(++n>8){clearInterval(t);halt.hidden=true}},60)},300)">Send</button><button id=halt hidden>Stop generating</button><p id=out></p>`,
     "/image": `<title>Image</title><h1>Content</h1><img src="/picture">`,
-    "/picture": later(6_000, ""),
+    "/picture": later(12_000, ""),
     "/asks": (_req, res) => setTimeout(() => res.writeHead(200, { "content-type": "text/html" }).end(`<title>Asks</title><script>alert("Read me")</script><p>after`), 150),
     "/split": `<title>Split</title><p>You have <b>3</b> new messages</p><form><label>Name <input></label></form>`,
   });
@@ -79,7 +79,8 @@ test("a text over several elements is found, and a part can be read by number", 
 
 test("waitFor waits out an answer that takes a moment to begin", async () => {
   const send = number(await open("/chat"), "button Send");
-  assert.match(await session.js(`await tab.click(${send}); await tab.waitFor({ gone: "Stop generating" });`), /word8/);
+  assert.match(await session.js(`await tab.click(${send}); await tab.waitFor({ gone: "Stop generating" });`), /^(?![\s\S]*at any time)[\s\S]*word8/);
+  assert.match(await session.js('await tab.waitFor({ gone: "Stop answering" });'), /"Stop answering" was not on the page at any time of this wait/);
   await open("/chat");
   assert.match(await session.js(`await tab.getByRole("button", { name: "Send" }).click(); await tab.waitFor({ quietMs: 600, text: "word0" });`), /word8/);
   await assert.rejects(session.js('await tab.waitFor({ text: "Never", timeoutMs: 400 });'), /Still waiting after \d+ ms: "Never" is not on the page/);

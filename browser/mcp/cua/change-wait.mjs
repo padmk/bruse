@@ -85,7 +85,13 @@ const APPEAR_MS = 2_000;
  * @property {number} [quietMs] the page's text has not changed for this long
  */
 
-/** @param {Tab} tab @param {WaitCondition} condition @param {number} timeoutMs */
+/**
+ * Resolves with what the agent should know about the wait, if anything.
+ * @param {Tab} tab
+ * @param {WaitCondition} condition
+ * @param {number} timeoutMs
+ * @returns {Promise<string | undefined>}
+ */
 export async function waitForCondition(tab, { text, gone, quietMs }, timeoutMs) {
   if (text === undefined && gone === undefined && quietMs === undefined) throw new Error('waitFor needs a condition, e.g. { text: "Saved" }, { gone: "Loading" } or { quietMs: 2000 }');
   if (quietMs !== undefined && !(Number.isFinite(quietMs) && quietMs > 0)) throw new Error("quietMs must be a positive number of milliseconds");
@@ -119,7 +125,7 @@ export async function waitForCondition(tab, { text, gone, quietMs }, timeoutMs) 
       else if (!goneSeen && Date.now() < appearUntil) unmet.push(`${JSON.stringify(String(gone))} may still appear`);
     }
     if (quietMs !== undefined && Date.now() - changedAt < quietMs) unmet.push(`the page changed ${Date.now() - changedAt} ms ago`);
-    if (!unmet.length) return;
+    if (!unmet.length) return absent && !goneSeen ? `${JSON.stringify(String(gone))} was not on the page at any time of this wait. Unless the page was done before, name what it shows while it works.` : undefined;
     // The next read needs about as long as this one did.
     const left = deadline - Date.now() - (Date.now() - readAt) * 1.5;
     if (left <= 50) throw stillWaiting();
