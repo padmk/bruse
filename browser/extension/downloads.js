@@ -21,16 +21,10 @@ import { AGENT_INPUT_WINDOW_MS, ignore, logFailure } from "./shared.js";
  * @typedef {"all-tabs" | "share" | "owner"} AccessProof
  */
 /**
- * A download's pairing with its source tab (see pairings).
- * @typedef {{ valid: boolean }} Pairing
- */
-/**
  * What entitles a waiting call to the download it claimed.
  * @typedef {object} Grant
  * @property {number} source the tab the download came from
  * @property {AccessProof} proof
- * @property {Pairing} pairing
- * @property {boolean} revoked
  */
 /**
  * A call waiting for a tab's next download. `claimed` and `grant` are set together, when a download is
@@ -276,8 +270,6 @@ const REPORT_MATCH_MS = 2_000;
 const reports = []; // reports not yet paired with an item
 /** @type {UnpairedItem[]} */
 const unpairedItems = [];
-/** @type {Map<number, number>} */
-const owners = new Map(); // download id -> tab id
 /** @type {Map<number, FinishedState>} */
 const finished = new Map(); // download id -> how it finished
 /** @type {Set<Waiter>} */
@@ -289,45 +281,23 @@ function expire(list) {
   for (let i = list.length - 1; i >= 0; i--) if (now - list[i].at > PAIRING_WINDOW_MS) list.splice(i, 1);
 }
 
-// The user's revocations (a share stopped, "all tabs" switched off) are counted as their change events
-// arrive (see below). A proof read while one came may rest on the setting before it, and the change event
-// found no grant to end yet; such a proof is read again, a few times at most.
+// The user's revocations (a share stopped, "all tabs" switched off), counted as their change events arrive
+// (see below). A proof read while one came may rest on the setting before it, and the event found no grant
+// to end yet, so that proof does not count.
 let revocations = 0;
-const PROOF_READS = 3;
 
-/**
- * @param {string | null} sessionId
- * @param {number} tabId
- * @returns {Promise<AccessProof | null>}
- */
-async function currentProof(sessionId, tabId) {
-  for (let read = 0; read < PROOF_READS; read++) {
-    const generation = revocations;
-    const proof = await proofOfAccess(sessionId, tabId);
-    if (generation === revocations) return proof;
-  }
-  return null;
-}
-
-// Whether the grant still holds as its file goes out: not revoked, agents not paused, and the setting it
-// rests on still in storage, read now (the change event that ends a grant comes a moment after the
-// user's click). A shared tab that is gone took its share along, which is no revocation; one that is
-// still open and no longer shared was stopped. A reading during which a revocation's event came is
-// taken again, as in currentProof.
+// Whether the grant still holds as its file goes out: agents not paused, and the setting it rests on still
+// in storage, read now (the change event that ends a grant comes a moment after the user's click). A shared
+// tab that is gone took its share along, which is no revocation; one that is still open and no longer
+// shared was stopped.
 /**
  * @param {Grant} grant
  * @returns {Promise<boolean>}
  */
 async function grantHolds(grant) {
-  for (let read = 0; read < PROOF_READS; read++) {
-    const generation = revocations;
-    const [paused, mode, shared, sourceOpen] = await Promise.all([isPaused(), accessMode(), sharedTabs(), chrome.tabs.get(grant.source).then(() => true, () => false)]);
-    if (paused) throw new Error(PAUSED_ERROR);
-    if (generation !== revocations) continue;
-    const rests = grant.proof === "all-tabs" ? mode === ALL_TABS : grant.proof === "share" ? shared.has(grant.source) || !sourceOpen : true;
-    return rests && !grant.revoked;
-  }
-  return false;
+  const [paused, mode, shared, sourceOpen] = await Promise.all([isPaused(), accessMode(), sharedTabs(), chrome.tabs.get(grant.source).then(() => true, () => false)]);
+  if (paused) throw new Error(PAUSED_ERROR);
+  return grant.proof === "all-tabs" ? mode === ALL_TABS : grant.proof === "share" ? shared.has(grant.source) || !sourceOpen : true;
 }
 
 // Why the waiting session may have a file that `tabId` downloaded, or null: "all-tabs" (the mode lets
@@ -348,12 +318,6 @@ async function proofOfAccess(sessionId, tabId) {
   return sessionId && owner === sessionId ? "owner" : null;
 }
 
-// A download's pairing with its source tab, made when the download is matched and withdrawn when that
-// match proves ambiguous (also before a deferred match is made); a grant that a waiting call holds
-// refers to it.
-/** @type {Map<number, Pairing>} */
-const pairings = new Map(); // download id -> pairing
-
 // Downloads that started before a call waited for them. A wait in a tab takes the latest one its session's
 // input started there within EARLY_DOWNLOAD_MS before the wait, unless the agent acts in the tab within
 // EARLY_GRACE_MS of the wait's start: then the wait is for what that action starts.
@@ -368,8 +332,7 @@ async function takeEarly(waiter, startedAt) {
   const found = [...early].filter(([, { tabs, sessionId, at }]) => tabs.includes(waiter.tabId) && sessionId === waiter.sessionId && startedAt - at < EARLY_DOWNLOAD_MS).at(-1);
   if (!found) return;
   const [downloadId, { source }] = found;
-  const pairing = pairings.get(downloadId);
-  if (pairing && (await claim(waiter, downloadId, source, pairing))) update(downloadId);
+  if (await claim(waiter, downloadId, source)) update(downloadId);
 }
 
 // Whether a download may be the user's own: from the tab they are looking at, unless the agent acted right
@@ -394,15 +357,10 @@ async function assign(downloadId, sourceTabId, sessionId = rememberedOwner(sourc
     held.push(downloadId);
     return;
   }
-  const pairing = pairings.get(downloadId) ?? { valid: true };
-  if (!pairing.valid) return;
-  remember(pairings, downloadId, pairing);
   const tabId = waitingTab(sourceTabId) ?? sourceTabId;
-  remember(owners, downloadId, tabId);
   for (const waiter of [...waiters]) {
     if (waiter.claimed !== null || waiter.tabId !== tabId) continue;
-    if (await claim(waiter, downloadId, sourceTabId, pairing)) return update(downloadId);
-    if (!pairing.valid) return;
+    if (await claim(waiter, downloadId, sourceTabId)) return update(downloadId);
   }
   // One from the tab the user is looking at may be the user's own.
   if (sessionId && !(await userMayHaveStarted(sourceTabId))) remember(early, downloadId, { source: sourceTabId, tabs: [sourceTabId, ...agentOpenerChain(sourceTabId)], sessionId, at: Date.now() });
@@ -414,17 +372,17 @@ async function assign(downloadId, sourceTabId, sessionId = rememberedOwner(sourc
  * @param {Waiter} waiter
  * @param {number} downloadId
  * @param {number} sourceTabId
- * @param {Pairing} pairing
  * @returns {Promise<boolean>}
  */
-async function claim(waiter, downloadId, sourceTabId, pairing) {
-  const proof = await currentProof(waiter.sessionId, sourceTabId);
-  // The pairing may have been withdrawn, or the waiter claimed or ended, while access was checked.
-  if (!proof || !pairing.valid || waiter.claimed !== null || !waiters.has(waiter)) return false;
+async function claim(waiter, downloadId, sourceTabId) {
+  const generation = revocations;
+  const proof = await proofOfAccess(waiter.sessionId, sourceTabId);
+  // The user may have withdrawn access, or the waiter claimed or ended, while access was checked.
+  if (!proof || generation !== revocations || waiter.claimed !== null || !waiters.has(waiter)) return false;
   // From here the grant, not the tab, decides: the tab may close (a popup that turned into the
   // download) without taking the file away; the user stopping the share or switching modes does.
   waiter.claimed = downloadId;
-  waiter.grant = { source: sourceTabId, proof, pairing, revoked: false };
+  waiter.grant = { source: sourceTabId, proof };
   // Earlier downloads of the tab are not what a later wait is for.
   for (const [id, { tabs }] of early) if (tabs.includes(waiter.tabId)) early.delete(id);
   return true;
@@ -432,16 +390,13 @@ async function claim(waiter, downloadId, sourceTabId, pairing) {
 
 // The user's explicit changes end grants that rested on them: stopping the share of a tab that is still
 // open (a closed tab's share ends with it, which is no revocation), or switching to agent tabs.
-// Decided at once, so a download that completes meanwhile cannot slip past the revocation; a proof being
-// read meanwhile is read again (see currentProof).
+// Decided at once, so a download that completes meanwhile cannot slip past the revocation.
 chrome.storage.onChanged.addListener((changes, area) => {
   /** @param {(grant: Grant) => boolean} matches */
   const revoke = (matches) => {
     revocations++;
     for (const waiter of waiters) {
-      if (!waiter.grant || waiter.grant.revoked || !matches(waiter.grant)) continue;
-      waiter.grant.revoked = true;
-      waiter.fail(new Error("The user stopped sharing the tab the download came from, or changed which tabs agents may use"));
+      if (waiter.grant && matches(waiter.grant)) waiter.fail(new Error("The user stopped sharing the tab the download came from, or changed which tabs agents may use"));
     }
   };
   if (area === "local" && changes.accessMode?.newValue !== undefined && changes.accessMode.newValue !== ALL_TABS) revoke((grant) => grant.proof === "all-tabs");
@@ -458,14 +413,8 @@ onPausedChange((/** @type {boolean} */ paused) => {
   if (paused) for (const waiter of [...waiters]) waiter.fail(new Error(PAUSED_ERROR));
 });
 
-/** @type {Map<number, number>} */
-const pairedAt = new Map(); // download id -> when a report paired it
-
 /** @param {number} downloadId */
 function update(downloadId) {
-  const wait = (pairedAt.get(downloadId) ?? 0) + AMBIGUITY_MS - Date.now();
-  if (wait > 0) return void setTimeout(() => update(downloadId), wait);
-  pairedAt.delete(downloadId);
   for (const waiter of waiters) {
     // Settling forgets the download's state at once, so it settles one waiter.
     const state = finished.get(downloadId);
@@ -490,13 +439,7 @@ onCdpEvent((...[tabId, method, params]) => {
 });
 
 // A report pairs with the first item at its URL created after it; the tab's own item follows its report
-// within moments. If a second item at that URL comes within AMBIGUITY_MS of the report without a report
-// of its own, either could be the tab's: the pairing is withdrawn and the waiting call fails instead of
-// returning someone else's file. Paired downloads are handed out only after that window.
-const AMBIGUITY_MS = 150;
-/** @type {{ urls: string[], at: number, itemId: number }[]} */
-const recentPairs = []; // report pairings still open to doubt
-
+// within moments. An item of the user's at the very same URL in those moments would be taken for it.
 chrome.downloads.onCreated.addListener((item) => {
   pairNewItem(item);
 });
@@ -508,7 +451,6 @@ function pairNewItem(item) {
   expire(unpairedItems);
   const now = Date.now();
   const urls = [item.url, item.finalUrl].filter(Boolean);
-  for (let i = recentPairs.length - 1; i >= 0; i--) if (now - recentPairs[i].at > AMBIGUITY_MS) recentPairs.splice(i, 1);
   const index = reports.findIndex((report) => urls.includes(report.url) && now - report.at < REPORT_MATCH_MS);
   if (index >= 0) {
     const [report] = reports.splice(index, 1);
@@ -516,32 +458,17 @@ function pairNewItem(item) {
     // not pair with another tab's item. Two reports from one source are two downloads.
     const twin = reports.findIndex((other) => other.tabId === report.tabId && other.url === report.url && other.source !== report.source);
     if (twin >= 0) reports.splice(twin, 1);
-    recentPairs.push({ urls, at: report.at, itemId: item.id });
-    pairedAt.set(item.id, report.at);
     assign(item.id, report.tabId, report.sessionId ?? undefined).catch(logFailure("Assigning a download to the tab that reported it"));
     return;
   }
-  const doubted = recentPairs.find((pair) => pair.urls.some((url) => urls.includes(url)));
-  if (doubted) withdraw(doubted.itemId);
   unpairedItems.push({ id: item.id, urls, at: now, referrer: item.referrer });
-}
-
-/** @param {number} downloadId */
-function withdraw(downloadId) {
-  owners.delete(downloadId);
-  const pairing = pairings.get(downloadId);
-  if (pairing) pairing.valid = false;
-  else remember(pairings, downloadId, { valid: false });
-  for (const waiter of waiters) {
-    if (waiter.claimed === downloadId) waiter.fail(new Error("Another download of the same URL started at the same moment, so it is unclear which file came from this tab; check the downloads folder"));
-  }
 }
 
 chrome.downloads.onChanged.addListener((delta) => {
   const current = delta.state?.current;
   if (current !== "complete" && current !== "interrupted") return;
   remember(finished, delta.id, current);
-  if (owners.has(delta.id)) update(delta.id);
+  update(delta.id);
 });
 
 // Resolves with the next download the tab starts once it completes. A newer wait for the same tab
@@ -575,31 +502,20 @@ export function waitForDownload(tabId, timeoutMs, caller) {
       grant: null,
       settle: async (downloadId, state) => {
         clearTimeout(timer);
-        owners.delete(downloadId);
         finished.delete(downloadId);
         // The grant made when the download was matched decides, not the state of a tab that may have
-        // closed. The waiter and its pairing stay registered until the result goes out, so that stopping
-        // the share, switching modes or a doubted match while the item is looked up still ends the grant.
-        const granted = () => waiters.has(waiter) && waiter.grant && !waiter.grant.revoked && waiter.grant.pairing.valid;
-        const withdrawn = () => new Error("The download's match with this tab was withdrawn or its access revoked");
+        // closed. The waiter stays registered until the result goes out, so that stopping the share or
+        // switching modes while the item is looked up still fails it, and what follows changes nothing.
         try {
-          if (!granted()) throw withdrawn();
           if (state === "interrupted") throw new Error("Download was interrupted");
           const [item] = await chrome.downloads.search({ id: downloadId });
-          if (!granted()) throw withdrawn();
           if (!item) throw new Error("The download is no longer in the browser's list of downloads");
-          // Set, as granted() just checked.
-          const { grant } = waiter;
-          if (!grant) throw withdrawn();
-          const holds = await grantHolds(grant);
-          // Nothing awaits between this check and the result going out.
-          if (!holds || !granted()) throw withdrawn();
+          if (!waiter.grant || !(await grantHolds(waiter.grant))) throw new Error("The access to the tab the download came from was withdrawn");
           resolve({ path: item.filename, url: item.finalUrl ?? item.url, mime: item.mime });
         } catch (error) {
           reject(error);
         } finally {
           end();
-          pairings.delete(downloadId);
         }
       },
       fail: (error) => {

@@ -513,11 +513,12 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
   shows its "started debugging" bar, and a page can find other signs.
 - `waitForLoadState({ state: "networkidle" })` waits until the tab has had no request in flight for
   500 ms. `waitForEvent("download")` takes the next download the tab starts, or a tab it opened (such
-  as a `target=_blank` link to an attachment): a download counts only when that tab reported it, either
+  as a `target=_blank` link to an attachment): a download counts when that tab reported it, either
   through the debugger (`Page.downloadWillBegin`) or because the extension held the tab's first
-  document response (CDP `Fetch`) and saw a file. Two tabs downloading the same URL each get their own
-  file, a download nothing ties to the tab is never handed out, and when another download of the same
-  URL starts at the same moment the wait fails rather than guess.
+  document response (CDP `Fetch`) and saw a file, or when it is the only one that fits the address, time and
+  referrer of a tab the agent just opened. A download nothing ties to the tab is never handed out.
+  Reports and downloads are matched by address and order, so if you download from the very same address
+  within the same few milliseconds, the two files can be swapped.
 - Locators reach into open shadow roots, including searches scoped to the host. Text searches skip the document head.
 - `locator.isChecked()` reads checkboxes, radios and switches. A mixed state returns `false`.
   `check()`, `uncheck()` and `setChecked(boolean)`
