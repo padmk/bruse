@@ -2,7 +2,7 @@
 // strict: they wait for exactly one match and fail on ambiguity.
 
 import { verifyIdentity } from "./ax-tree.mjs";
-import { PAGE_CODE_MS, callOn, fillNode, focusNode, pageException } from "./elements.mjs";
+import { PAGE_CODE_MS, callOn, fillNode, focusNode, pageException, takeFocus } from "./elements.mjs";
 import { dragBetween, inputOptions, moveTo } from "./pointer.mjs";
 import { pressChord, typeCharacter } from "./keys.mjs";
 import { CHECKED_STATE, FIELD_STATE, LOCATOR_ENGINE, SELECT_OPTIONS } from "./page-scripts.mjs";
@@ -396,7 +396,7 @@ export class Locator {
     let sent = 0;
     for (const char of text.replace(/\r\n?/g, "\n")) {
       try {
-        await focusNode(cdp, id, sent > 0);
+        await (sent ? focusNode(cdp, id, true) : takeFocus(cdp, id));
       } catch (error) {
         throw new Error(`${error.message} Sent ${sent} character${sent === 1 ? "" : "s"}. For auto-advancing fields, use tab.typeText(null, char) for each remaining character.`);
       }
@@ -411,7 +411,7 @@ export class Locator {
   /** @param {string} key @param {KeyOptions} [options] */
   async press(key, options = {}) {
     const { id, cdp } = await this.resolveOne({ timeoutMs: actionTimeout(options, "delay noWaitAfter") });
-    await focusNode(cdp, id);
+    await takeFocus(cdp, id);
     await pressChord(this.tab.cdpSender(), key, { durationMs: options.delay, verifyFocus: () => focusNode(cdp, id, true) });
     await this.tab.afterInput({ mayNavigate: !options.noWaitAfter });
   }

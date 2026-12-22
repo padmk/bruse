@@ -6,7 +6,7 @@ import { ALL_TABS, accessMode, anyoneMayAccess, audienceOf, bothAudiences, endSh
 import { attachedTabIds, cdp, closeTab, consoleLogs, detach, hasNoPage, networkRequests, onCdpEvent, openDialog, pinnedError, restingTabIds, setDebugGate, tabState } from "./cdp.js";
 import { waitForDownload } from "./downloads.js";
 import { PAUSED_ERROR, isPaused } from "./pause.js";
-import { agentTabs, createAgentTab, createAgentTabs, endSession, noteRearranged, onTabOpened, openingSession, setLiveSessions } from "./sessions.js";
+import { agentTabs, createAgentTab, createAgentTabs, endSession, noteRearranged, onTabOpened, openingSession, setLiveSessions, tabsNotMoved } from "./sessions.js";
 import { finishHandoff, markTab, nameTab, requestHandoff } from "./tab-metadata.js";
 import { tabsOpenedByWindowCreate } from "./created-tabs.js";
 import { checkPageUrl, checkRequest, checkTab } from "./guard.js";
@@ -433,10 +433,13 @@ const handlers = {
     // Refused before any of its own preparation, and checked again right before it takes effect.
     await gate();
     const own = OPENING_METHODS[`${namespace}.${method}`] ?? CLOSING_METHODS[`${namespace}.${method}`] ?? LEAVING_METHODS[`${namespace}.${method}`];
+    const unmoved = await tabsNotMoved(needs.rearrange);
     const result = await (own ? own(request, call, gate) : gate().then(() => managementCall(namespace, method)(...call)));
     // A group moved to another window may get a new ID there.
     const moved = namespace === "tabGroups" && method === "move" && isRecord(result) && typeof result.id === "number" ? (await chrome.tabs.query({ groupId: result.id })).map(idOf) : [];
-    if (needs.rearrange.length || moved.length) await noteRearranged([...needs.rearrange, ...moved]);
+    // A tab the user had moved stays theirs.
+    const placed = [...new Set([...needs.rearrange, ...moved])].filter((tabId) => unmoved.has(tabId));
+    if (placed.length) await noteRearranged(placed);
     return withoutHiddenTabs(request.session, namespace, result);
   },
 

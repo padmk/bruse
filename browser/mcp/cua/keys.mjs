@@ -109,6 +109,7 @@ export async function pressChord(send, chord, options = {}) {
       // The modifier handler itself can move focus before the main key.
       await verifyFocus?.();
     }
+    if (!modifiers.length) await verifyFocus?.();
     const producesText = key.text && !(mask & (MODIFIERS.ctrl.bit | MODIFIERS.meta.bit | MODIFIERS.alt.bit));
     const base = { key: key.key, code: key.code, windowsVirtualKeyCode: key.keyCode, modifiers: mask };
     await send("Input.dispatchKeyEvent", {

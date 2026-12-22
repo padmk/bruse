@@ -7,7 +7,7 @@
 
 import { loadAgentState as load, saveAgentState as save, userTookTab } from "./agent-state.js";
 import { anyoneMayAccess } from "./access.js";
-import { closeTab, detach, onAgentPress, onCdpEvent, sinceAgentInput } from "./cdp.js";
+import { closeTab, detach, forgetEmulation, onAgentPress, onCdpEvent, sinceAgentInput } from "./cdp.js";
 import { PAUSED_ERROR, isPaused, onPausedChange } from "./pause.js";
 import { AGENT_INPUT_WINDOW_MS, ignore, logFailure } from "./shared.js";
 
@@ -204,8 +204,7 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
  */
 async function recordOpenedTab({ sourceTabId, tabId, url }) {
   const clickedAt = Date.now();
-  const source = await chrome.tabs.get(sourceTabId).catch(() => null);
-  const sourceInFront = source?.active && (await chrome.windows.get(source.windowId).catch(() => null))?.focused;
+  const sourceInFront = await tabInFront(sourceTabId, tabId);
   const recentInput = sinceAgentInput(sourceTabId) < AGENT_INPUT_WINDOW_MS && !sourceInFront;
   const newTabClick = newTabClicks.get(sourceTabId);
   // The page's report may arrive just after the browser's.
@@ -237,11 +236,11 @@ async function recordOpenedTab({ sourceTabId, tabId, url }) {
         keepLoaded(tabId);
         openedFor.set(tabId, sessionId);
         await save(state);
-        return { sessionId, state };
+        return { sessionId };
       })
     : null;
   for (const listener of openedListeners) listener(sourceTabId, tabId, url, byAgent);
-  if (owned) serialized(() => keepInBackground(tabId, sourceTabId, owned.sessionId, owned.state)).catch(logFailure("Keeping an agent's new tab in the background"));
+  if (owned) serialized(() => keepInBackground(tabId, sourceTabId)).catch(logFailure("Keeping an agent's new tab in the background"));
 }
 
 const KEEP_BACKGROUND_CHECKS = 7;
@@ -251,10 +250,9 @@ const KEEP_BACKGROUND_CHECKS = 7;
 /**
  * @param {number} tabId
  * @param {number} sourceTabId
- * @param {string} sessionId
- * @param {AgentState} state
  */
-async function keepInBackground(tabId, sourceTabId, sessionId, state) {
+async function keepInBackground(tabId, sourceTabId) {
+  const state = await load();
   const [tab, source] = await Promise.all([chrome.tabs.get(tabId), chrome.tabs.get(sourceTabId)]).catch(() => []);
   if (!tab || !source) return;
   if (tab.windowId !== source.windowId) await chrome.tabs.move(tabId, { windowId: source.windowId, index: -1 }).catch(ignore("a tab left in another window still works for the agent"));
@@ -292,6 +290,43 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
   currentActive.set(windowId, tabId);
 });
 
+// The window that has the focus and the one that had it before; WINDOW_ID_NONE while another app has it.
+// The browser may report none for a moment as the focus passes between its windows.
+const FOCUS_GAP_MS = 500;
+/** @type {{ windowId: number, at: number }} */
+let focused = { windowId: chrome.windows.WINDOW_ID_NONE, at: 0 };
+/** @type {number} */
+let focusedBefore = chrome.windows.WINDOW_ID_NONE;
+chrome.windows
+  .getLastFocused()
+  .then((window) => {
+    if (!focused.at && window.focused && window.id !== undefined) focused = { windowId: window.id, at: Date.now() };
+  })
+  .catch(ignore("without a window none has the focus"));
+const focusPassing = () => focused.windowId === chrome.windows.WINDOW_ID_NONE && Date.now() - focused.at < FOCUS_GAP_MS;
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (windowId === focused.windowId) return;
+  if (!focusPassing()) focusedBefore = focused.windowId;
+  focused = { windowId, at: Date.now() };
+});
+
+/**
+ * Whether the user is looking at the tab: it is the active one of the focused window. With `openedTabId`,
+ * a tab that was just opened from it, whether that was so right before the new tab or its window took over.
+ * @param {number} tabId
+ * @param {number} [openedTabId]
+ * @returns {Promise<boolean>}
+ */
+export async function tabInFront(tabId, openedTabId) {
+  const [tab, opened] = await Promise.all([tabId, openedTabId].map((id) => (id === undefined ? null : chrome.tabs.get(id).catch(() => null))));
+  if (!tab) return false;
+  const { windowId } = tab;
+  if (!tab.active && !(openedTabId !== undefined && currentActive.get(windowId) === openedTabId && lastActive.get(windowId) === tabId)) return false;
+  if ((await chrome.windows.get(windowId).catch(() => null))?.focused) return true;
+  if (!opened || opened.windowId === windowId) return false;
+  return (focused.windowId === opened.windowId || focusPassing() ? focusedBefore : focused.windowId) === windowId;
+}
+
 // Agent tabs are always in the background, which is where the browser discards tabs first to free
 // memory; a discarded tab loses its page and what the agent typed into it.
 /** @param {number} tabId */
@@ -304,6 +339,18 @@ function keepLoaded(tabId) {
 async function placed(state, tabIds, groupId) {
   for (const tabId of tabIds) if (state.tabs[tabId]) state.tabs[tabId].groupId = groupId;
   await save(state);
+}
+
+/**
+ * Those of the tabs that are in the group they were last put in. One the user moved stays the user's
+ * whatever the agent then does with it (see noteRearranged).
+ * @param {number[]} tabIds
+ * @returns {Promise<Set<number>>}
+ */
+export async function tabsNotMoved(tabIds) {
+  const { tabs } = await load();
+  const unmoved = await Promise.all(tabIds.map(async (tabId) => tabs[tabId]?.groupId === undefined || (await chrome.tabs.get(tabId).catch(() => null))?.groupId === tabs[tabId].groupId));
+  return new Set(tabIds.filter((_, index) => unmoved[index]));
 }
 
 /**
@@ -626,6 +673,7 @@ async function endSessionNow(sessionId, cause, superseded = () => false) {
     return { closed: closed.length };
   }
   if (superseded()) return undo(closed);
+  forgetEmulation(sessionId);
   // The end is done: the tabs that stayed open stay the session's, the kept ones are no one's.
   for (const tabId of Object.keys(ended)) delete state.closing[tabId];
   for (const tabId of open) state.tabs[tabId] = ended[tabId];

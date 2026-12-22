@@ -9,7 +9,7 @@
 import { EXTENSION_WORK, agentActedSince, cdp, onCdpEvent, sinceAgentInput } from "./cdp.js";
 import { ALL_TABS, accessMode, parseSharedTabs, sharedTabs, wasSharedWhenClosed } from "./access.js";
 import { tabOwner } from "./agent-state.js";
-import { agentOpenerChain, onTabOpened, openingSession, rememberedOwner } from "./sessions.js";
+import { agentOpenerChain, onTabOpened, openingSession, rememberedOwner, tabInFront } from "./sessions.js";
 import { PAUSED_ERROR, isPaused, onPausedChange } from "./pause.js";
 import { CANCELLED_ERROR } from "./requests.js";
 import { AGENT_INPUT_WINDOW_MS, ignore, logFailure } from "./shared.js";
@@ -372,6 +372,13 @@ async function takeEarly(waiter, startedAt) {
   if (pairing && (await claim(waiter, downloadId, source, pairing))) update(downloadId);
 }
 
+// A new tab that shows no page yet offers nothing to click, even in front.
+/** @param {number} tabId */
+async function userMayHaveStarted(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  return Boolean(tab?.url && tab.url !== "about:blank") && tabInFront(tabId);
+}
+
 /**
  * @param {number} downloadId
  * @param {number} sourceTabId
@@ -395,7 +402,8 @@ async function assign(downloadId, sourceTabId, sessionId = rememberedOwner(sourc
     if (await claim(waiter, downloadId, sourceTabId, pairing)) return update(downloadId);
     if (!pairing.valid) return;
   }
-  if (sessionId) remember(early, downloadId, { source: sourceTabId, tabs: [sourceTabId, ...agentOpenerChain(sourceTabId)], sessionId, at: Date.now() });
+  // One from the tab the user is looking at may be the user's own.
+  if (sessionId && !(await userMayHaveStarted(sourceTabId))) remember(early, downloadId, { source: sourceTabId, tabs: [sourceTabId, ...agentOpenerChain(sourceTabId)], sessionId, at: Date.now() });
   update(downloadId);
 }
 

@@ -77,7 +77,7 @@ const CANCEL_WAIT_MS = 3_000;
 // have had no effect.
 const REQUESTS_CANCELLED = "the browser requests it was still waiting for were cancelled. An action it had already sent may have taken effect: check the page before repeating it";
 const REQUESTS_UNCONFIRMED = "the browser extension did not confirm that its browser requests were cancelled (it is unreachable or older than this server), so one of them may still take effect: check the page before repeating an action";
-const STATE_KEPT = "Variables and tabs from earlier calls are kept; cua.listTabs() also lists a tab this call was opening";
+const STATE_KEPT = "Node.js code it started in modules or other processes may still run. Variables and tabs from earlier calls are kept; cua.listTabs() also lists a tab this call was opening";
 const STATE_LOST = "Its variables are gone: bind tabs again with cua.getTab(id), IDs from cua.listTabs()";
 /** @typedef {{ confirmed: boolean, kept: boolean }} Stopped whether the extension confirmed the cancel, and whether the REPL kept its state */
 /** @param {string} what @param {Stopped} stopped */

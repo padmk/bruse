@@ -96,6 +96,7 @@ export async function fillNode(cdp, send, id, value) {
   if (typeof result === "string") emitText(result);
   if (typeof result?.before !== "string") return;
   const text = String(value);
+  await keepsFocus(cdp, id);
   if (text) await send("Input.insertText", { text });
   else await pressChord(send, "BackSpace");
   // Editors lay out paragraphs with line breaks of their own, so only the rest of the text is compared.
@@ -136,6 +137,18 @@ const PREPARE_CLICK = `function () {${OPT_OUT_OF_PASSWORD_MANAGERS}
 export async function focusNode(cdp, backendNodeId, verifyOnly = false) {
   if (!await callOn(cdp, backendNodeId, FOCUS_ELEMENT, [verifyOnly]))
     throw new Error("The element does not have keyboard focus. Input would go elsewhere. Use the field itself or click it first.");
+}
+
+// A page may pass the focus on a moment after the element got it.
+const FOCUS_SETTLE_MS = 5;
+/** Focuses the element and checks, right before input goes to it, that it kept the focus. */
+export async function takeFocus(cdp, backendNodeId) {
+  await focusNode(cdp, backendNodeId);
+  await keepsFocus(cdp, backendNodeId);
+}
+async function keepsFocus(cdp, backendNodeId) {
+  await new Promise((resolve) => setTimeout(resolve, FOCUS_SETTLE_MS));
+  await focusNode(cdp, backendNodeId, true);
 }
 
 // A page that does not respond (the extension's error for a timed-out quick command).

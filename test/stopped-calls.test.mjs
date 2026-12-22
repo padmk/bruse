@@ -54,6 +54,27 @@ test("a cancelled call keeps the REPL too", async () => {
   assert.match(text, /The previous call was cancelled\. .*are kept/s);
 });
 
+test("a stopped call ends its requests and the loops of earlier calls, and takes nothing from the next", async () => {
+  await session.js(`let asked = 0, ticks = 0;
+    const waiting = tab.playwright.waitForEvent("download", { timeoutMs: 60000 }); waiting.catch(() => {});
+    (async () => { for (;;) { await tab.playwright.evaluate(() => { document.body.dataset.ticks = Number(document.body.dataset.ticks ?? 0) + 1; }); ticks++; await new Promise((resolve) => setTimeout(resolve, 20)); } })();`);
+  const id = session.nextRequestId;
+  session.request("tools/call", { name: "js", arguments: { timeout_ms: 2_000, code: `const { setTimeout: sleep } = await import("node:timers/promises");
+    for (;;) { await fetch(${JSON.stringify(site.origin)}); asked++; await sleep(20); cua.help("tab"); }` } }).catch(ignore("a cancelled call gets no reply"));
+  await pause(500);
+  session.notify("notifications/cancelled", { requestId: id });
+  await pause(200);
+  const [asked, ticks] = await value("[asked, ticks]");
+  assert.ok(asked > 0 && ticks > 0);
+  // The stopped call's own timeout passes meanwhile.
+  const { isError, text } = await run("await new Promise((resolve) => setTimeout(resolve, 2000)); nodeRepl.write(await tab.title());");
+  assert.equal(isError, false, text);
+  assert.match(text, /Page/);
+  assert.doesNotMatch(text, /getByRole/, "the stopped call wrote into this one");
+  assert.deepEqual(await value("[asked, ticks]"), [asked, ticks]);
+  assert.match((await run("await (await waiting).path();", 3_000)).text, /cancelled when a js call was stopped/);
+});
+
 test("a call stuck in a loop that never yields is replaced and says so", async () => {
   const { text } = await run("const stuck = true; await null; for (;;) {}", 500);
   assert.match(text, /The REPL had to be restarted\. Its variables are gone/);

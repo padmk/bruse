@@ -121,7 +121,7 @@ test("errors say what the agent needs to go on", async () => {
   await open("/table");
   await assert.rejects(session.js('await tab.getByRole("button").click();'), /matched 400 elements on http[\s\S]*nth\(1\) <button> "Delete"/);
   await assert.rejects(session.js("await tab.press();"), /is not a function\n[\s\S]*cua\.help/);
-  await assert.rejects(session.js("await lost.click(1);"), /lost is not defined\n[\s\S]*cua\.listTabs/);
+  await assert.rejects(session.js("await lost.click(1);"), /lost is not defined\n[\s\S]*Bind an open tab again:[\s\S]*cua\.getTab\("\d+"\) {2}"Table"/);
 });
 
 test("an address without a scheme opens", async () => {

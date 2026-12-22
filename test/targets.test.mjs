@@ -2,6 +2,23 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { lastJson, startEnvironment, startSite } from "./harness.mjs";
 
+async function focusPassedOn({ run, json, page, number }) {
+  const fields = (first) => page(`${first}<input id=b value=kept>`).then(() => run(`await get("#a").evaluate(el=>{el.onfocus=()=>setTimeout(()=>document.querySelector("#b").focus(),0)})`));
+  await fields("<input id=a aria-label=First>");
+  const index = await number("First");
+  for (const code of [`tab.typeText(${index},"secret")`, `tab.pressKey(${index},"x")`, 'get("#a").pressSequentially("xy")', 'get("#a").press("x")']) {
+    await run("await p.evaluate(()=>document.activeElement.blur())");
+    await assert.rejects(run(`await ${code}`), /does not have keyboard focus/, code);
+  }
+  assert.equal(await json('get("#b").inputValue()'), "kept");
+  await fields("<div contenteditable id=a>old</div>");
+  for (const code of ['get("#a").fill("secret")', 'get("#a").clear()']) {
+    await run("await p.evaluate(()=>document.activeElement.blur())");
+    await assert.rejects(run(`await ${code}`), /does not have keyboard focus/, code);
+  }
+  assert.equal(await json('get("#b").inputValue()'), "kept");
+}
+
 test("input stays on the requested target", async (t) => {
   const child = await startSite({ "/": '<button onclick="this.textContent=\'Clicked\'">Child</button><input>' });
   const site = await startSite({ "/": "<!doctype html><title>Targets</title>" });
@@ -183,6 +200,8 @@ test("input stays on the requested target", async (t) => {
       await page("<div contenteditable id=ed onbeforeinput='event.preventDefault()'>kept</div>");
       await assert.rejects(run('await get("#ed").fill("new")'), /did not take the text/);
     });
+
+    await t.test("text and keys do not follow a focus the field passes on a moment later", () => focusPassedOn({ run, json, page, number }));
 
     await t.test("a click waits for a disabled button and never presses one", async () => {
       const button = (ms) => page(`<button disabled onclick="this.id='hit'">Save</button>`).then(() => run(`await get("button").evaluate((el,ms)=>{setTimeout(()=>el.disabled=false,ms)},${ms})`));

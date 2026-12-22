@@ -66,7 +66,6 @@ export function errorText(stack) {
   const lines = stack.replace(/^Error: (?=\w*Error: )/, "").split("\n").filter((line) => !/^\s+at .*(node:internal|\/browser\/mcp\/)/.test(line));
   const text = lines.slice(0, 6).join("\n");
   if (/^TypeError: .* is not a function/.test(text)) return `${text}\nawait cua.help("tab") and cua.help("locators") list what there is.`;
-  if (/^ReferenceError: \w+ is not defined/.test(text)) return `${text}\nVariables last until the REPL restarts. For a tab, take its ID from cua.listTabs() and bind it with cua.getTab(id).`;
   return text;
 }
 
@@ -110,12 +109,25 @@ function cellRequire() {
 // Globals of Node.js that code written for it expects; a vm context starts with the language's own only.
 // Timers come separately, tracked per REPL session (see reset).
 const NODE_GLOBALS = {
-  process, Buffer, URL, URLSearchParams, TextEncoder, TextDecoder, fetch, Headers, Request, Response, FormData, Blob, File,
+  process, Buffer, URL, URLSearchParams, TextEncoder, TextDecoder, fetch: stoppableFetch, Headers, Request, Response, FormData, Blob, File,
   AbortController, AbortSignal, Event, EventTarget, WebSocket, crypto, structuredClone, atob, btoa, performance, queueMicrotask,
   require: cellRequire(),
 };
 
 const MAX_STRAY_ERRORS = 5;
+
+const isStopped = () => currentCell.getStore()?.stopped === true;
+
+// `fetch` for cells: like a browser call, one of a stopped call is not made, and a reply to it stays unread.
+/** @param {Parameters<typeof fetch>[0]} input @param {Parameters<typeof fetch>[1]} [init] @returns {Promise<Response>} */
+function stoppableFetch(input, init) {
+  const cell = currentCell.getStore();
+  if (cell?.stopped) return new Promise(() => {});
+  return new Promise((resolve, reject) => {
+    const silent = () => cell?.stopped && !cell.ended;
+    fetch(input, init).then((response) => silent() || resolve(response), (error) => silent() || reject(error));
+  });
+}
 
 export class Repl {
   // Set by reset(), which the constructor and every later REPL reset run.
@@ -127,12 +139,15 @@ export class Repl {
   constructor() {
     /** @type {string[]} */
     this.strayErrors = [];
-    /** @type {import("./browser-port.mjs").Cell | null} the call that is running */
-    this.cell = null;
+    // Shared by all calls since the last stop, which ends the code of each of them.
+    this.life = { stopped: false };
     this.reset();
   }
 
   reset() {
+    // Of a call that is still running, only its writing ends (see run).
+    if (!this.items) this.life.stopped = true;
+    this.life = { stopped: false };
     this.cuaSession?.dispose();
     for (const clear of this.timers?.values() ?? []) clear();
     this.cuaSession = createCua();
@@ -157,13 +172,13 @@ export class Repl {
     let context;
     // Writes from a context that was reset (for example a timed-out cell still running) are dropped.
     const write = (value) => {
-      if (context === this.context && !currentCell.getStore()?.stopped) this.pushText(typeof value === "string" ? value : inspect(value, { depth: 6, breakLength: 120 }));
+      if (context === this.context && !isStopped()) this.pushText(typeof value === "string" ? value : inspect(value, { depth: 6, breakLength: 120 }));
     };
     const nodeRepl = {
       write,
       emitImage: async (image, mimeType) => {
         const { data, mimeType: type } = imagePayload(await image, mimeType);
-        if (context === this.context) this.items?.push({ type: "image", data, mimeType: type });
+        if (context === this.context && !isStopped()) this.items?.push({ type: "image", data, mimeType: type });
       },
     };
     const consoleProxy = Object.fromEntries(["log", "info", "warn", "error", "debug"].map((level) => [level, (...args) => write(args.map((a) => (typeof a === "string" ? a : inspect(a, { depth: 4 }))).join(" "))]));
@@ -181,10 +196,15 @@ export class Repl {
     });
   }
 
-  // Stops the code of the call that is running: at its next browser call or timer it goes no further, and
-  // it writes nothing more. What earlier calls declared stays.
+  // Stops the code of the call that is running and what earlier calls left running: at its next browser
+  // call, fetch or timer it goes no further, and it writes nothing more. What the calls declared stays.
   stop() {
-    if (this.cell) this.cell.stopped = true;
+    this.life.stopped = true;
+    this.life = { stopped: false };
+    // The stopped call may end much later, with its timeout; the next one is not to notice.
+    this.items = null;
+    useOutput(null);
+    this.cuaSession.setDeadline(Infinity);
     // The extension cancels every request in flight, also one an earlier call left running.
     abandonPendingCalls("This browser request was cancelled when a js call was stopped");
   }
@@ -213,13 +233,14 @@ export class Repl {
   async run(code, timeoutMs, replyBy = Date.now() + timeoutMs) {
     const output = (this.items = []);
     const session = this.cuaSession;
+    if (this.life.stopped) this.life = { stopped: false };
+    const { life } = this;
     /** @type {import("./browser-port.mjs").Cell} */
-    const cell = { stopped: false };
-    this.cell = cell;
+    const cell = { get stopped() { return life.stopped; }, ended: false };
     session.setDeadline(replyBy);
     useOutput({
-      text: (text) => this.pushText(text),
-      image: (data, mimeType) => output.push({ type: "image", data, mimeType }),
+      text: (text) => isStopped() || this.pushText(text),
+      image: (data, mimeType) => isStopped() || output.push({ type: "image", data, mimeType }),
     });
     let isError = false;
     let timedOut = false;
@@ -244,21 +265,25 @@ export class Repl {
       // Errors thrown in the vm come from another realm, so instanceof Error does not apply.
       const text = typeof error?.stack === "string" ? error.stack : error?.message ?? String(error);
       this.pushText(errorText(text), output);
+      // Most often a tab from before a restart.
+      if (/^ReferenceError: \w+ is not defined/.test(text)) this.pushText(await session.tabsHint(), output);
       if (error?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT") timedOut = true;
     } finally {
       // Also when the vm timeout threw before the race began, so the timer does not reject unobserved.
       clearTimeout(timer);
     }
-    if (timedOut) cell.stopped = true;
+    if (timedOut) life.stopped = true;
+    else cell.ended = true;
+    const result = () => ({ content: output.length ? limitText(output) : [{ type: "text", text: "" }], isError, timedOut });
+    // Stopped or reset meanwhile: what the REPL holds for its next call is not this one's.
+    if (this.items !== output) return result();
     const notifications = [...(await session.takeNotifications(replyBy)), ...this.strayErrors.splice(0)];
     if (notifications.length) this.pushText(`Notifications:\n${notifications.map((n) => `- ${n}`).join("\n")}`, output);
-    const items = output.length ? limitText(output) : [{ type: "text", text: "" }];
-    if (this.items === output) this.items = null;
-    useOutput(null);
-    if (this.cell === cell) {
-      this.cell = null;
+    if (this.items === output) {
+      this.items = null;
+      useOutput(null);
       session.setDeadline(Infinity);
     }
-    return { content: items, isError, timedOut };
+    return result();
   }
 }

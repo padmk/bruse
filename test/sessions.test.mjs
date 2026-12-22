@@ -87,6 +87,67 @@ test("a tab the agent itself moved out of the group still closes with its sessio
   await waitPage(u, false);
 });
 
+test("a tab the user moved stays open even if the agent moves it afterwards", async () => {
+  const s = await env.session();
+  const u = url("/page?taken-then-moved");
+  await s.js(`const tab = await cua.createBrowserTab("1", ${JSON.stringify(u)}, { emit: false }); const m = await (await cua.getBrowser()).capabilities.get("management");`);
+  const { id } = await tabOf(u);
+  await env.inPopup(`chrome.tabs.ungroup(${id})`);
+  await s.js("await m.tabs.move(Number(tab.id), { index: 0 });");
+  await s.close();
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  assert.equal(await present(u), true);
+  await env.inPopup(`chrome.tabs.remove(${id})`);
+});
+
+test("a mark made while the page's new tab is being recorded is kept", async () => {
+  const s = await env.session();
+  const u = url("/?marked");
+  await s.js(`const tab = await cua.createBrowserTab("1", ${JSON.stringify(u)}, { emit: false });`);
+  const { id } = await tabOf(u);
+  const hold = await env.holdCall("chrome.storage.local.set", "JSON.stringify(args).includes('\"mark\":null')");
+  let marking;
+  try {
+    marking = s.js(`await tab.playwright.getByText("Open popup").click(); await tab.markDeliverable();`);
+    await hold.held();
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+  } finally {
+    await hold.release();
+  }
+  await marking;
+  await waitPage(url("/popup"), true);
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  await s.close();
+  await waitPage(url("/popup"), false);
+  assert.equal(await present(u), true);
+  await env.inPopup(`chrome.tabs.remove(${id})`);
+});
+
+test("a tab the user opens from the agent's page they turned to stays theirs, right after an agent's key too", async () => {
+  const s = await env.session();
+  const u = url("/?turned-to");
+  await s.js(`const tab = await cua.createBrowserTab("1", ${JSON.stringify(u)}, { emit: false });`);
+  const { id } = await tabOf(u);
+  const { cdp } = env.browser;
+  const { targetInfos } = await cdp.send("Target.getTargets");
+  const { targetId } = targetInfos.find((info) => info.url === u);
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+  try {
+    const { result } = await cdp.send("Runtime.evaluate", { expression: "(() => { const r = document.querySelector('a').getBoundingClientRect(); return { x: r.x + 5, y: r.y + 5 }; })()", returnByValue: true }, sessionId);
+    await s.js(`await tab.pressKey(null, "a");`);
+    await cdp.send("Target.activateTarget", { targetId });
+    for (const type of ["mousePressed", "mouseReleased"]) await cdp.send("Input.dispatchMouseEvent", { type, ...result.value, button: "left", clickCount: 1 }, sessionId);
+    const opened = await tabOf(url("/link"));
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    assert.ok(!(await json(s, "await cua.listTabs({emit:false})")).some((tab) => tab.id === String(opened.id)), "the user's tab became the agent's");
+    await env.inPopup(`chrome.tabs.remove(${opened.id})`);
+  } finally {
+    await cdp.send("Target.detachFromTarget", { sessionId }).catch(ignore("cleanup"));
+    await s.close();
+    await env.inPopup(`chrome.tabs.remove(${id})`).catch(ignore("the tab may have closed with its session"));
+  }
+});
+
 test("a tab opens for the agent when the browser refuses to group it, and is grouped later", async () => {
   const s = await env.session();
   await s.js("await cua.getState();");

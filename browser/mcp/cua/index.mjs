@@ -12,6 +12,8 @@ const BROWSER_ID = "1";
 // the page's report and then saves the tab's owner first, which takes longer on a busy machine; the wait
 // ends as soon as the tab is known, so only a blocked popup waits it out.
 const OPENED_TAB_WAIT_MS = 2_000;
+const TABS_HINT_MS = 1_000;
+const MAX_HINTED_TABS = 8;
 
 function waitForEvent(predicate, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -116,6 +118,13 @@ async function searchHistory(call, { queries, from, to, limit = 100 } = {}) {
     .sort((a, b) => (b.lastVisitTime ?? 0) - (a.lastVisitTime ?? 0))
     .slice(0, limit)
     .map((entry) => ({ url: entry.url, title: entry.title, dateVisited: entry.lastVisitTime === undefined ? null : new Date(entry.lastVisitTime).toISOString() }));
+}
+
+/** @param {Promise<{ id: string, title?: string, url?: string }[]>} listed */
+async function bindingHint(listed) {
+  const open = await Promise.race([listed, new Promise((resolve) => setTimeout(() => resolve([]), TABS_HINT_MS))]).catch(() => []);
+  const list = open.slice(0, MAX_HINTED_TABS).map(({ id, title, url }) => `\n  cua.getTab("${id}")  ${JSON.stringify(title ?? "")} ${url ?? ""}`).join("");
+  return `Variables last until the REPL restarts. ${list ? `Bind an open tab again:${list}` : "Open a page with cua.createBrowserTab(\"1\", url)."}`;
 }
 
 // One instance per REPL session: tracks bound tabs (so element numbers persist), shown documentation
@@ -341,6 +350,8 @@ export function createCua() {
   return {
     cua,
     takeNotifications,
+    // How to go on when a variable for a tab is gone: the open tabs and how to bind one.
+    tabsHint: () => bindingHint(listTabs()),
     // When the running call's reply is due (a Date.now() time); waits end a moment before it.
     setDeadline(at) {
       deadline = at;

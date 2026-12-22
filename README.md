@@ -436,8 +436,8 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
   page reported the opening (`Page.windowOpen`) within 5 s of the agent's input, or the agent clicked for
   a new tab (with Command, Ctrl or the middle button), and the browser
   reported the new tab with its opener (`webNavigation.onCreatedNavigationTarget`), so tool results
-  name the exact new tab. Tabs the user opens from an agent page, for example from its context menu,
-  stay the user's. `markDeliverable()` and `markHandoff()` keep a tab, which then leaves the group.
+  name the exact new tab. Tabs the user opens from an agent page, for example from its context menu
+  or while looking at it, stay the user's. `markDeliverable()` and `markHandoff()` keep a tab, which then leaves the group.
   Tabs bound with `getTab` stay untouched, and other tabs in the group, such as ones the user moves
   there, leave it once no live session has a tab in it.
 - A session also ends when its MCP server is gone without ending it (killed, also while it was the
@@ -475,8 +475,9 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
   `getJsDialog()`. A screenshot of a page behind an open dialog fails at once with that pointer, since
   such a page answers no capture.
 - A `js` call that the client cancels (the user interrupts the agent) stops at once, like one that runs
-  into its timeout: its code acts on no page afterwards. Variables stay, unless the code never paused (an
-  endless loop); then the REPL starts afresh and the reply says so. The reply also says that an action
+  into its timeout: its code, and what earlier calls left running, acts on no page and fetches nothing
+  afterwards; Node.js modules and other processes it started may still run. Variables stay, unless the code
+  never paused (an endless loop); then the REPL starts afresh and the reply says so. The reply also says that an action
   already sent may have taken effect. A cancelled call that was still waiting for its turn never runs.
   Browser requests that the stopped code had already sent are cancelled in the extension as well: one
   that has not reached its last check before acting takes no effect. The reply says when the extension

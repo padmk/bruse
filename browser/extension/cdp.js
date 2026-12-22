@@ -61,7 +61,8 @@ export async function hasNoPage(tabId) {
  * @property {Map<string, InflightRequest>} inflight By request ID
  * @property {number} lastLogAt The page's time of the latest message
  * @property {number} loggedUntil Messages up to this time are recorded already (see resting)
- * @property {Map<string, CommandParams>} overrides The agent's emulation settings by command (see resting)
+ * @property {Map<string, { params: CommandParams, sessionId: string | null }>} overrides The agents' emulation
+ *   settings by command, each with the agent session that made it (see resting)
  * @property {number} attachedAt
  * @property {number | null} networkActivityAt
  */
@@ -80,6 +81,16 @@ const sessions = new Map();
 /** @typedef {Pick<DebuggerSession, "console" | "requests" | "overrides" | "loggedUntil">} RestingTab */
 /** @type {Map<number, RestingTab>} */
 const resting = new Map();
+
+/**
+ * An ended agent session's emulation settings are not made again in a tab that outlives it.
+ * @param {string | null} sessionId
+ */
+export function forgetEmulation(sessionId) {
+  for (const { overrides } of [...sessions.values(), ...resting.values()]) {
+    for (const [method, override] of overrides) if (override.sessionId === sessionId) overrides.delete(method);
+  }
+}
 
 /** @type {Set<CdpEventListener>} */
 const eventListeners = new Set();
@@ -427,7 +438,7 @@ async function attachNow(tabId) {
     rawSend(tabId, "Accessibility.enable"),
     rawSend(tabId, "Page.setWebLifecycleState", { state: "active" }),
     rawSend(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true }),
-    ...[...session.overrides].map(([method, params]) => rawSend(tabId, method, params)),
+    ...[...session.overrides].map(([method, { params }]) => rawSend(tabId, method, params)),
   ]).catch(ignore("a domain that cannot be enabled reports less; the commands that need it fail on their own"));
   // A page that opened a JavaScript dialog while no debugger was attached reports it now and completes
   // the other commands only once the dialog is answered; the session is ready for that answer.
@@ -1030,7 +1041,7 @@ async function sendChecked(tabId, session, method, params, sessionId, timeoutMs,
   const result = await executeWithDialog(tabId, session, method, params, sessionId, timeoutMs);
   const [, action, setting] = /^Emulation\.(set|clear)(\w+)$/.exec(method) ?? [];
   if (setting && !sessionId) {
-    if (action === "set") session.overrides.set(method, params ?? {});
+    if (action === "set") session.overrides.set(method, { params: params ?? {}, sessionId: "session" in caller ? caller.session : null });
     else session.overrides.delete(`Emulation.set${setting}`);
   }
   return result;

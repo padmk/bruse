@@ -26,9 +26,10 @@ parentPort.on("message", (message) => {
 });
 
 /**
- * One `js` call as its code sees it. Once `stopped`, its code gets no further: each browser call it still
- * waits for or makes stays unanswered, as its timers never fire (see repl.mjs).
- * @typedef {{ stopped: boolean }} Cell
+ * One `js` call as its code sees it. Once `stopped`, its code gets no further: each browser call it makes
+ * stays unanswered, as its timers never fire (see repl.mjs). So do the ones it still waits for, unless the
+ * call had `ended`: a later call may await a promise from it and then learns that it was cancelled.
+ * @typedef {{ readonly stopped: boolean, ended: boolean }} Cell
  */
 /** @type {AsyncLocalStorage<Cell>} */
 export const currentCell = new AsyncLocalStorage();
@@ -38,8 +39,9 @@ export function callBrowser(method, ...[params = {}]) {
   const cell = currentCell.getStore();
   if (cell?.stopped) return new Promise(() => {});
   return new Promise((settle, fail) => {
-    const resolve = (result) => cell?.stopped || settle(result);
-    const reject = (error) => cell?.stopped || fail(error);
+    const silent = () => cell?.stopped && !cell.ended;
+    const resolve = (result) => silent() || settle(result);
+    const reject = (error) => silent() || fail(error);
     const callId = nextId++;
     pending.set(callId, { resolve, reject });
     parentPort.postMessage({ type: "browser-call", callId, method, params });

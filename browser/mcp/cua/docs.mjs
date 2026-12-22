@@ -135,7 +135,8 @@ const WAITING = `- A read (\`getAXState\`, \`find\`) right after an action waits
   included, in any case. It returns as soon as the condition holds and shows the changes.
 - For a long answer (an AI chat, a report) send it, then \`await tab.waitFor({ gone: "Stop", timeoutMs: 110000 })\` with the
   js call's \`timeout_ms\` at 120000; name what the page shows while it works. Waits end 1 s before their call does and
-  say what was missing; call again to go on waiting. Do not loop over reads.
+  say what was missing; call again to go on waiting. Do not loop over reads. Nor do you have to stay: work in another tab
+  and call \`waitFor\` on this one later; it returns at once when the answer is there.
 - \`await tab.waitForChange()\` returns the next change of any kind since the last state; it ignores focus alone.
 - \`waitForURL\` and \`expectNavigation\` wait for an address or a new page. A page counts as open once its content is
   ready, even while images still load; \`waitForLoadState()\` waits for everything.

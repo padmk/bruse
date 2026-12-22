@@ -5,7 +5,7 @@ import { ariaSnapshot } from "./aria-snapshot.mjs";
 import { squareToQuad } from "./geometry.mjs";
 import { AXTracker, fetchPageTree, findReplacement, simplifyTree, verifyIdentity } from "./ax-tree.mjs";
 import { createContentApi } from "./content.mjs";
-import { DISABLED, OFF_PAGE, PAGE_CODE_MS, callOn, coveringElement, elementCenter, fillNode, focusNode, isAttached, pageException, prepareClick, watchFramePointer, STALE_ELEMENT_MESSAGE } from "./elements.mjs";
+import { DISABLED, OFF_PAGE, PAGE_CODE_MS, callOn, coveringElement, elementCenter, fillNode, focusNode, isAttached, pageException, prepareClick, takeFocus, watchFramePointer, STALE_ELEMENT_MESSAGE } from "./elements.mjs";
 import { modifierMask, pressChord } from "./keys.mjs";
 import { clickAt, dragBetween, inputOptions, moveTo } from "./pointer.mjs";
 import { Locator, functionSource, isRegExp } from "./locator.mjs";
@@ -640,7 +640,7 @@ export class Tab {
     if (elementIndex === null || elementIndex === undefined) return;
     const { backendNodeId, sessionId } = await this.nodeFor(elementIndex);
     const cdp = this.cdpSender(sessionId);
-    await focusNode(cdp, backendNodeId);
+    await takeFocus(cdp, backendNodeId);
     return () => focusNode(cdp, backendNodeId, true);
   }
 
