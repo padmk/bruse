@@ -17,21 +17,32 @@ export function pageException(exceptionDetails) {
 
 export const STALE_ELEMENT_MESSAGE = "The element is no longer on the page (it was removed or replaced); call getAXState() for current element numbers";
 
+// Tells the document of a node from any other: when its window's page began to load. Backend node IDs start
+// over in a new page, so an ID found just before a navigation may name an unrelated element after it.
+export const DOCUMENT_ID = "((node) => (node.ownerDocument ?? node).defaultView?.performance.timeOrigin ?? null)";
+const LEFT_MESSAGE = "The page was left for another one before this step reached the element, so the step was not done. Read the page again.";
+const HANDLE_GONE = /only in the page's own contexts|uniqueContextId not found|Cannot find context|Could not find object/;
+
 // Calls a function with `this` = the node. A node that left the document fails instead of being
-// changed without any effect on the page.
+// changed without any effect on the page, and so does one of another document than the sender is bound to
+// (see Tab.cdpSender); page code cannot be overtaken by a navigation between that check and its effect.
 export async function callOn(cdp, backendNodeId, functionDeclaration, args = []) {
   const objectGroup = `element-${Math.random().toString(36).slice(2)}`;
   const { object } = await cdp("DOM.resolveNode", { backendNodeId, objectGroup });
   try {
+    // The handle's page may be gone by now; the extension and the browser say so in several ways.
     const { result, exceptionDetails } = await cdp("Runtime.callFunctionOn", {
       objectId: object.objectId,
       functionDeclaration: `function (...args) {
+        ${cdp.document ? `if (${DOCUMENT_ID}(this) !== ${JSON.stringify(cdp.document)}) throw new Error(${JSON.stringify(LEFT_MESSAGE)});` : ""}
         if (!this.isConnected) throw new Error(${JSON.stringify(STALE_ELEMENT_MESSAGE)});
         return (${functionDeclaration}).apply(this, args);
       }`,
       arguments: args.map((value) => ({ value })),
       returnByValue: true,
       awaitPromise: true,
+    }).catch((error) => {
+      throw HANDLE_GONE.test(error.message) ? new Error(LEFT_MESSAGE) : error;
     });
     if (exceptionDetails) throw pageException(exceptionDetails);
     return result.value;
@@ -41,12 +52,13 @@ export async function callOn(cdp, backendNodeId, functionDeclaration, args = [])
   }
 }
 
-// Whether a node from an earlier snapshot is still in its document.
-export async function isAttached(cdp, backendNodeId) {
+// The document of a node from an earlier snapshot (see DOCUMENT_ID), null when the node is gone from it.
+/** @returns {Promise<number | null>} */
+export async function documentOf(cdp, backendNodeId) {
   try {
-    return await callOn(cdp, backendNodeId, "function () { return true; }");
+    return await callOn(cdp, backendNodeId, `function () { return ${DOCUMENT_ID}(this); }`);
   } catch (error) {
-    if (error.message.includes(STALE_ELEMENT_MESSAGE) || /No node with given id|does not belong to the document/i.test(error.message)) return false;
+    if (error.message.includes(STALE_ELEMENT_MESSAGE) || /No node with given id|does not belong to the document/i.test(error.message)) return null;
     throw error;
   }
 }
@@ -157,7 +169,7 @@ const isUnresponsive = (error) => isUnresponsivePageError(error?.message);
 
 export async function prepareClick(cdp, backendNodeId) {
   await callOn(cdp, backendNodeId, PREPARE_CLICK).catch((error) => {
-    if (error.message.includes(STALE_ELEMENT_MESSAGE) || isUnresponsive(error)) throw error;
+    if (error.message.includes(STALE_ELEMENT_MESSAGE) || error.message.includes(LEFT_MESSAGE) || isUnresponsive(error)) throw error;
   });
 }
 

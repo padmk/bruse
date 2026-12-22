@@ -2,7 +2,7 @@
 // strict: they wait for exactly one match and fail on ambiguity.
 
 import { verifyIdentity } from "./ax-tree.mjs";
-import { PAGE_CODE_MS, callOn, fillNode, focusNode, pageException, takeFocus } from "./elements.mjs";
+import { DOCUMENT_ID, PAGE_CODE_MS, callOn, fillNode, focusNode, pageException, takeFocus } from "./elements.mjs";
 import { dragBetween, inputOptions, moveTo } from "./pointer.mjs";
 import { inputText, pressChord, typeCharacter } from "./keys.mjs";
 import { CHECKED_STATE, FIELD_STATE, LOCATOR_ENGINE, SELECT_OPTIONS } from "./page-scripts.mjs";
@@ -208,15 +208,16 @@ export class Locator {
     }
   }
 
-  // The single element matched by `steps` in a scope, as { count, id }: id is the backend node ID when
-  // exactly one element matches, and nothing else is resolved otherwise.
+  // The single element matched by `steps` in a scope, as { count, id, document }: its backend node ID and
+  // document (see DOCUMENT_ID) when exactly one element matches. All come from one run in the page.
   async matchOneIn(scope, steps) {
     const cdp = this.tab.cdpSender(scope.sessionId);
     const objectGroup = `locator-${Math.random().toString(36).slice(2)}`;
     try {
-      const result = await this.runEngine(scope, steps, "(elements) => (elements.length === 1 ? elements[0] : elements.length)", null, { returnByValue: false, objectGroup });
-      if (result.type === "number") return { count: result.value, id: null };
-      return { count: 1, id: (await cdp("DOM.describeNode", { objectId: result.objectId })).node.backendNodeId };
+      const consume = `(elements) => (elements.length === 1 ? [1, ${DOCUMENT_ID}(elements[0]), elements[0]] : [elements.length])`;
+      const { deepSerializedValue } = await this.runEngine(scope, steps, consume, null, { objectGroup, serializationOptions: { serialization: "deep", additionalParameters: { maxNodeDepth: 0 } } });
+      const [count, document, node] = deepSerializedValue.value.map((item) => item.value);
+      return { count, id: node?.backendNodeId ?? null, document: document ?? null };
     } finally {
       cdp("Runtime.releaseObjectGroup", { objectGroup }).catch(ignore("the group goes with its page when the page is gone"));
     }
@@ -227,8 +228,8 @@ export class Locator {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const scope = await this.scope();
-      const { count, id } = await this.matchOneIn(scope, scope.steps);
-      if (count === 1) return { id, sessionId: scope.sessionId, cdp: this.tab.cdpSender(scope.sessionId) };
+      const { count, id, document } = await this.matchOneIn(scope, scope.steps);
+      if (count === 1) return { id, document, sessionId: scope.sessionId, cdp: this.tab.cdpSender(scope.sessionId, { document }) };
       if (count > 1 || Date.now() > deadline) throw await this.mismatch(scope, count, timeoutMs);
       await sleep(POLL_MS);
     }
@@ -335,11 +336,11 @@ export class Locator {
 
   // Check once without waiting or substituting a new match, including the frame
   // selectors. A failed match reports what the original node has become.
-  verifyMatch({ id, sessionId, cdp }) {
+  verifyMatch({ id, document, sessionId, cdp }) {
     return async () => {
       const scope = await this.scope();
-      if (scope.sessionId !== sessionId || (await this.matchOneIn(scope, scope.steps)).id !== id)
-        await verifyIdentity(cdp, id, null);
+      const now = scope.sessionId === sessionId ? await this.matchOneIn(scope, scope.steps) : null;
+      if (!now || now.id !== id || now.document !== document) await verifyIdentity(cdp, id, null);
     };
   }
 
@@ -456,6 +457,8 @@ export class Locator {
   async setInputFiles(files, options = {}) {
     const timeoutMs = actionTimeout(options);
     const { id, cdp } = await this.resolveOne({ timeoutMs });
+    // The files go to no page but the one the field was found in.
+    await callOn(cdp, id, "function () {}");
     await cdp("DOM.setFileInputFiles", { backendNodeId: id, files: Array.isArray(files) ? files : [files] });
     await this.tab.afterInput();
   }

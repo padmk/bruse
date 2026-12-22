@@ -5,7 +5,7 @@ import { ariaSnapshot } from "./aria-snapshot.mjs";
 import { squareToQuad } from "./geometry.mjs";
 import { AXTracker, fetchPageTree, findReplacement, simplifyTree, verifyIdentity } from "./ax-tree.mjs";
 import { createContentApi } from "./content.mjs";
-import { DISABLED, OFF_PAGE, PAGE_CODE_MS, callOn, coveringElement, elementCenter, fillNode, focusNode, isAttached, pageException, prepareClick, takeFocus, watchFramePointer, STALE_ELEMENT_MESSAGE } from "./elements.mjs";
+import { DISABLED, OFF_PAGE, PAGE_CODE_MS, callOn, coveringElement, elementCenter, documentOf, fillNode, focusNode, pageException, prepareClick, takeFocus, watchFramePointer, STALE_ELEMENT_MESSAGE } from "./elements.mjs";
 import { inputText, modifierMask, pressChord } from "./keys.mjs";
 import { clickAt, dragBetween, inputOptions, moveTo } from "./pointer.mjs";
 import { Locator, functionSource, isRegExp } from "./locator.mjs";
@@ -159,8 +159,9 @@ export class Tab {
   // CDP sender for the tab, or for a cross-origin frame's session.
   // Commands of the tool's own quick operations fail after QUICK_COMMAND_MS, so a stuck page gives an
   // error instead of a hang; reading whole pages and code the agent runs in them get PAGE_CODE_MS.
-  /** @param {string | null} [sessionId] @param {{ timeoutMs?: number }} [options] @returns {import("../../extension/shared.js").CdpSender} */
-  cdpSender(sessionId = null, { timeoutMs = QUICK_COMMAND_MS } = {}) {
+  // A sender with a `document` (see DOCUMENT_ID) runs page code on a node only while that is the node's.
+  /** @param {string | null} [sessionId] @param {{ timeoutMs?: number, document?: number | null }} [options] @returns {import("../../extension/shared.js").CdpSender} */
+  cdpSender(sessionId = null, { timeoutMs = QUICK_COMMAND_MS, document = null } = {}) {
     /**
      * The browser's reply to a command has the type the protocol defines for that command.
      * @template {import("../../extension/shared.js").CdpMethod} C
@@ -171,7 +172,7 @@ export class Tab {
       /** @type {Promise<import("../../extension/shared.js").CdpCommands[C]["returnType"]>} */ (
         this.context.call("cdp", { tabId: this.tabId, method, params, timeoutMs, ...(sessionId ? { sessionId } : {}) })
       );
-    return send;
+    return Object.assign(send, { document });
   }
 
   // `timeoutMs`, or less when the running js call ends before.
@@ -281,8 +282,10 @@ export class Tab {
   // had at that snapshot never counts as the replacement (see findReplacement).
   async nodeFor(index) {
     const ref = await this.withFrameSession(this.tracker.nodeRef(index));
+    // Read before the check of the page, which then tells that it is the document the number was read in.
+    const document = ref.departed ? null : await documentOf(this.cdpSender(ref.sessionId), ref.backendNodeId);
     if (!(await this.inSameDocument(ref))) throw new Error(NAVIGATED_MESSAGE);
-    if (!ref.departed && (await isAttached(this.cdpSender(ref.sessionId), ref.backendNodeId))) return ref;
+    if (document !== null) return this.bound(ref, document);
     const state = await this.pageState();
     const page = await fetchPageTree((sessionId) => this.cdpSender(sessionId, { timeoutMs: PAGE_CODE_MS }), state.frames);
     // Only within the element's own document: after a navigation of its frame an element with the same
@@ -293,7 +296,16 @@ export class Tab {
     // Further replacements must be new since this observation, including its hidden DOM elements.
     this.tracker.recordSnapshot(root, page.domNodes);
     this.tracker.replaceNode(index, replacement);
-    return this.withFrameSession(replacement);
+    const current = await this.withFrameSession(replacement);
+    const itsDocument = await documentOf(this.cdpSender(current.sessionId), current.backendNodeId);
+    if (!(await this.inSameDocument(ref))) throw new Error(NAVIGATED_MESSAGE);
+    if (itsDocument === null) throw new Error(STALE_ELEMENT_MESSAGE);
+    return this.bound(current, itsDocument);
+  }
+
+  // `cdp` of a node reference works on the node only in the document it was found in.
+  bound(ref, document) {
+    return { ...ref, cdp: this.cdpSender(ref.sessionId, { document }) };
   }
 
   // Whether the frame of an element number still shows the document the number was read in. Backend
@@ -583,7 +595,9 @@ export class Tab {
   }
 
   verifyNumber(ref) {
-    return () => verifyIdentity(this.cdpSender(ref.sessionId), ref.backendNodeId, ref);
+    return async () => {
+      await Promise.all([verifyIdentity(ref.cdp, ref.backendNodeId, ref), callOn(ref.cdp, ref.backendNodeId, "function () {}")]);
+    };
   }
 
   async clickNode(backendNodeId, sessionId, options) {
@@ -629,21 +643,20 @@ export class Tab {
   /** @param {number} elementIndex @param {string} text @param {{ prefix?: string, suffix?: string, selectionType?: string }} [options] */
   async selectText(elementIndex, text, options = {}) {
     const { prefix, suffix, selectionType = "text" } = inputOptions(options, "prefix suffix selectionType");
-    const { backendNodeId, sessionId } = await this.nodeFor(elementIndex);
-    await callOn(this.cdpSender(sessionId), backendNodeId, SELECT_TEXT, [text, prefix ?? null, suffix ?? null, selectionType]);
+    const { backendNodeId, cdp } = await this.nodeFor(elementIndex);
+    await callOn(cdp, backendNodeId, SELECT_TEXT, [text, prefix ?? null, suffix ?? null, selectionType]);
   }
 
   async setValue(elementIndex, value, options = {}) {
     inputOptions(options, "");
-    const { backendNodeId, sessionId } = await this.nodeFor(elementIndex);
-    await fillNode(this.cdpSender(sessionId), this.cdpSender(), backendNodeId, value);
+    const { backendNodeId, cdp } = await this.nodeFor(elementIndex);
+    await fillNode(cdp, this.cdpSender(), backendNodeId, value);
     await this.afterInput();
   }
 
   async performSecondaryAction(elementIndex, action) {
     const name = action.toLowerCase().replace(/[\s_-]/g, "");
-    const { backendNodeId: node, sessionId } = await this.nodeFor(elementIndex);
-    const cdp = this.cdpSender(sessionId);
+    const { backendNodeId: node, cdp } = await this.nodeFor(elementIndex);
     if (["press", "click", "activate", "open", "expand", "collapse", "toggle", "select", "raise"].includes(name)) return this.click(elementIndex);
     if (["showmenu", "contextmenu", "menu"].includes(name)) return this.click(elementIndex, { mouseButton: "right" });
     const key = { increment: "Up", decrement: "Down", cancel: "Escape", dismiss: "Escape", close: "Escape" }[name];
@@ -655,8 +668,7 @@ export class Tab {
 
   async focusTarget(elementIndex) {
     if (elementIndex === null || elementIndex === undefined) return;
-    const { backendNodeId, sessionId } = await this.nodeFor(elementIndex);
-    const cdp = this.cdpSender(sessionId);
+    const { backendNodeId, cdp } = await this.nodeFor(elementIndex);
     await takeFocus(cdp, backendNodeId);
     return () => focusNode(cdp, backendNodeId, true);
   }
@@ -745,8 +757,7 @@ export class Tab {
     if (elementIndex === null || elementIndex === undefined) {
       handled = await this.callOnFocusedDocument(PASTE_INTO_FOCUSED, [mimeType, text]);
     } else {
-      const { backendNodeId, sessionId } = await this.nodeFor(elementIndex);
-      const cdp = this.cdpSender(sessionId);
+      const { backendNodeId, cdp } = await this.nodeFor(elementIndex);
       await focusNode(cdp, backendNodeId);
       handled = await callOn(cdp, backendNodeId, PASTE_INTO_FOCUSED, [mimeType, text]);
       if (!handled) await focusNode(cdp, backendNodeId, true);

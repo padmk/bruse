@@ -161,6 +161,20 @@ test("text that is missing or a number is not taken for a selector", async () =>
   assert.match(await session.js('nodeRepl.write(await tab.locator("input").inputValue());'), /1234$/);
 });
 
+test("an element found just before a navigation is not mistaken for one of the next page", async () => {
+  await open("/split");
+  const elements = new URL("../browser/mcp/cua/elements.mjs", import.meta.url).href;
+  // The field of the next page stands in for one that got the same node ID there.
+  await assert.rejects(
+    session.js(`const { fillNode } = await import(${JSON.stringify(elements)});
+      const found = await tab.locator("input").resolveOne();
+      await tab.goto("${site.origin}/split?next");
+      await fillNode(found.cdp, tab.cdpSender(), (await tab.locator("input").resolveOne()).id, "meant for the first page");`),
+    /The page was left for another one before this step/,
+  );
+  assert.doesNotMatch(await session.js('nodeRepl.write("[" + await tab.locator("input").inputValue() + "]");'), /meant/);
+});
+
 test("a page that follows the one found ready is not called ready itself", async () => {
   await session.js(`const leaving = await cua.createBrowserTab("1", "${site.origin}/leads", { emit: false });`);
   const text = await session.js(`await leaving.getAXState({ emit: false }); await leaving.getByRole("link").click(); await new Promise((resolve) => setTimeout(resolve, 2200)); await leaving.waitForChange(); nodeRepl.write(await leaving.evaluate(() => location.pathname + " " + document.readyState));`);
