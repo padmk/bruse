@@ -319,7 +319,7 @@ function describe(element, pageHost) {
   const label = ROLE_LABELS[role] ?? role;
   const states = [];
   const editable = property(node, "editable");
-  if ((SETTABLE_ROLES.has(role) || editable) && !property(node, "disabled")) states.push("settable");
+  if ((SETTABLE_ROLES.has(role) || editable) && !property(node, "disabled") && !property(node, "readonly")) states.push("settable");
   for (const [name, text] of Object.entries(STATE_NAMES)) {
     const value = property(node, name);
     if (value === true || value === "true") states.push(text);
@@ -568,6 +568,24 @@ function domNodeKey(element) {
 
 function nodeRefOf({ node, sessionId, frameId, documentFrameId, loaderId }) {
   return { backendNodeId: node.backendDOMNodeId, sessionId, frameId, documentFrameId, loaderId, role: node.role?.value ?? "", name: node.name?.value ?? "" };
+}
+
+// Compare Chromium's own computed name with the snapshot. Do not strip arbitrary
+// digits (Delete invoice 12 and Delete invoice 13 are different actions).
+export async function verifyIdentity(cdp, backendNodeId, expected) {
+  const { nodes } = await cdp("Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: false });
+  const node = nodes.find(n => n.backendDOMNodeId === backendNodeId);
+  const role = node?.role?.value;
+  const normalize = text => String(text ?? "").replace(/\s+/g, " ").trim();
+  const name = normalize(node?.name?.value);
+  if (expected && role === expected.role) {
+    const before = normalize(expected.name);
+    if (name === before) return;
+    if (role === "button" && [before, name].every(label => /^(play|pause)$/i.test(label))) return;
+    if (role === "button" && [before, name].every(label => /^like \d+$/i.test(label))) return;
+  }
+  const now = role ? `${role} ${JSON.stringify(clip(name))}` : "missing from the accessibility tree";
+  throw new Error(`The target no longer matches. It is now ${now}. Read the page again before pressing; if its name keeps changing, click it with a locator for the part that stays.`);
 }
 
 // Text entry roles a page switches between when its script replaces a plain field with a widget, such

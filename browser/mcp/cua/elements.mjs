@@ -1,9 +1,11 @@
 // Element-level operations shared by accessibility indexes and locators: resolving nodes, finding
 // a clickable point. `cdp` is a tab-bound CDP sender. Mouse input is in pointer.mjs.
 
+import { emitText } from "./output.mjs";
 import { ignore, isUnresponsivePageError } from "../../extension/shared.js";
-import { quadToSquare } from "./geometry.mjs";
-import { OPT_OUT_OF_PASSWORD_MANAGERS } from "./page-scripts.mjs";
+import { quadToSquare, squareToQuad } from "./geometry.mjs";
+import { pressChord } from "./keys.mjs";
+import { EDITOR_TEXT, FIELD_STATE, FOCUSED_TARGET, OPT_OUT_OF_PASSWORD_MANAGERS, SET_VALUE } from "./page-scripts.mjs";
 
 // Commands that read whole pages or run the agent's code in them may take this long.
 export const PAGE_CODE_MS = 30_000;
@@ -50,10 +52,19 @@ export async function isAttached(cdp, backendNodeId) {
 }
 
 // Center of the element's visible part: the part of its box inside the viewport of its frame session.
-export async function elementCenter(cdp, backendNodeId) {
+/** @param {{x: number, y: number}} [position] */
+export async function elementCenter(cdp, backendNodeId, position = undefined) {
   await cdp("DOM.scrollIntoViewIfNeeded", { backendNodeId }).catch((error) => {
     if (isUnresponsive(error)) throw error;
   });
+  if (position) {
+    const [{ model }, [width, height]] = await Promise.all([
+      cdp("DOM.getBoxModel", { backendNodeId }),
+      callOn(cdp, backendNodeId, "function () { return [this.clientWidth, this.clientHeight]; }"),
+    ]);
+    if (!width || !height) throw new Error("Cannot determine the padding box for position");
+    return squareToQuad(model.padding)(position.x / width, position.y / height);
+  }
   // Only a missing layout box means "not visible"; other failures (e.g. a lost debugger session) surface as they are.
   const [{ quads }, metrics] = await Promise.all([
     cdp("DOM.getContentQuads", { backendNodeId }).catch((error) => {
@@ -75,50 +86,56 @@ export async function elementCenter(cdp, backendNodeId) {
   return [(left + right) / 2, (top + bottom) / 2];
 }
 
-// Focuses an element in one call, after opting the field out of password manager menus. An element
-// that cannot take focus itself (a wrapper of a field) passes it to its single field. Returns whether
-// focus is now on the element or inside it.
-const FOCUS_ELEMENT = `function () {
-  const el = this.nodeType === 1 ? this : this.parentElement;
-  // Focus is read from the element's own root, which also covers closed shadow trees.
-  const inside = () => {
-    let active = el.getRootNode().activeElement ?? el.ownerDocument.activeElement;
-    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-    for (let node = active; node; node = node.parentNode ?? node.host) if (node === el) return true;
-    return false;
-  };
-  (function () {${OPT_OUT_OF_PASSWORD_MANAGERS}
-  }).call(el);
-  el.scrollIntoView({ block: "nearest", inline: "nearest" });
-  el.focus({ preventScroll: true });
-  if (inside()) return true;
-  // Text inside an editing host (a contenteditable region) is reached through the host's focus.
-  if (el.isContentEditable && el.getRootNode().activeElement?.contains(el)) return true;
-  const fields = el.querySelectorAll('input:not([type="hidden"]), textarea, select, [contenteditable=""], [contenteditable="true"]');
-  if (fields.length === 1) {
-    (function () {${OPT_OUT_OF_PASSWORD_MANAGERS}
-    }).call(fields[0]);
-    fields[0].focus({ preventScroll: true });
+// An editor may update its document a moment after the input event.
+const EDITOR_CHECKS = 6;
+const EDITOR_CHECK_MS = 50;
+
+// Sets a field's value. `send` is the tab's own sender: the browser routes its input to the focused frame.
+export async function fillNode(cdp, send, id, value) {
+  const result = await callOn(cdp, id, SET_VALUE, [value]);
+  if (typeof result === "string") emitText(result);
+  if (typeof result?.before !== "string") return;
+  const text = String(value);
+  if (text) await send("Input.insertText", { text });
+  else await pressChord(send, "BackSpace");
+  // Editors lay out paragraphs with line breaks of their own, so only the rest of the text is compared.
+  const words = (shown) => shown.replace(/\s+/g, " ").trim();
+  let shown = "";
+  for (let check = 0; check < EDITOR_CHECKS; check++) {
+    if (check) await new Promise((resolve) => setTimeout(resolve, EDITOR_CHECK_MS));
+    shown = await callOn(cdp, id, EDITOR_TEXT);
+    if (words(shown) === words(text)) return;
   }
-  return inside();
+  if (shown === result.before) throw new Error("The editor did not take the text");
+  emitText(`The editor now shows ${JSON.stringify(shown.length > 200 ? `${shown.slice(0, 200)}…` : shown)}`);
+}
+
+// Verification between characters never refocuses. The page may have advanced to
+// a different field and the remaining characters must not follow it.
+const FOCUS_ELEMENT = `async function (verifyOnly) {
+  const { el } = (${FIELD_STATE})(this);
+  const focused = () => (${FOCUSED_TARGET})(el);
+  const focus = function () {${OPT_OUT_OF_PASSWORD_MANAGERS}
+    this.scrollIntoView({ block: "nearest", inline: "nearest" });
+    this.focus({ preventScroll: true });
+  };
+  if (!verifyOnly) {
+    focus.call(el);
+    if (!focused()) {
+      const fields = el.querySelectorAll('input:not([type="hidden"]), textarea, select, [contenteditable=""], [contenteditable="true"]');
+      if (fields.length === 1) focus.call(fields[0]);
+    }
+    await Promise.resolve();
+  }
+  return Boolean(focused());
 }`;
 // Run before a click that may focus a field.
 const PREPARE_CLICK = `function () {${OPT_OUT_OF_PASSWORD_MANAGERS}
 }`;
 
-// With `requireFocus` (for text input), fails when focus did not land on the element instead of letting
-// the input go to whatever was focused before. Key presses stay lenient: keyboard widgets often handle
-// keys on a focused container rather than on the item named.
-export async function focusNode(cdp, backendNodeId, { requireFocus = false } = {}) {
-  let focused;
-  try {
-    focused = await callOn(cdp, backendNodeId, FOCUS_ELEMENT);
-  } catch (error) {
-    if (error.message.includes(STALE_ELEMENT_MESSAGE)) throw error;
-    await cdp("DOM.focus", { backendNodeId });
-    return;
-  }
-  if (!focused && requireFocus) throw new Error("The element cannot take keyboard focus, so typed text would go elsewhere; use the element number of the text field itself, or click the element first");
+export async function focusNode(cdp, backendNodeId, verifyOnly = false) {
+  if (!await callOn(cdp, backendNodeId, FOCUS_ELEMENT, [verifyOnly]))
+    throw new Error("The element does not have keyboard focus. Input would go elsewhere. Use the field itself or click it first.");
 }
 
 // A page that does not respond (the extension's error for a timed-out quick command).
@@ -169,23 +186,17 @@ export async function watchFramePointer(cdp, backendNodeId) {
 
 // What the hit test reports when no element is at the click point.
 export const OFF_PAGE = "off-page";
+// What it reports for a control that takes no clicks now, whatever is at the point.
+export const DISABLED = "disabled";
 
-// this = the element about to be clicked, (x, y) = the click point in its frame session's viewport.
-// Checks every document from the session root down to the element's own: the point must hit the next
-// frame's owner and finally the element. Returns null when the click reaches the element (or the check
-// cannot tell), otherwise a short description of what would receive the click instead.
-const HIT_TEST = `function (points, mainSession, ownersOnly) {
-  let [x, y] = points[0];
+// A point is meaningful only in the target document. Ask for a mapping first in a
+// subframe, even when the parent is inaccessible to page JavaScript.
+const HIT_TEST = `function ([x, y], mapped, mainSession) {
   const target = this.nodeType === 1 ? this : this.parentElement;
   if (!target?.isConnected) throw new Error(${JSON.stringify(STALE_ELEMENT_MESSAGE)});
-  const owners = [];
-  let win = target.ownerDocument.defaultView;
-  while (win.frameElement) {
-    owners.unshift(win.frameElement);
-    win = win.parent;
-  }
-  // A same-process frame under a cross-origin parent: its coordinates cannot be traced here.
-  if (mainSession && win !== win.top) return null;
+  // A direct child in its own session is already using its own viewport.
+  if (!mapped && window !== top && (mainSession || parent !== top)) return { width: innerWidth, height: innerHeight };
+  if (target.closest("button:disabled") || target.matches(":disabled, [aria-disabled=true i]")) return ${JSON.stringify(DISABLED)};
   const deepHit = (doc) => {
     let hit = doc.elementFromPoint(x, y);
     while (hit?.shadowRoot) {
@@ -218,64 +229,28 @@ const HIT_TEST = `function (points, mainSession, ownersOnly) {
     const classes = typeof hit.className === "string" ? hit.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2) : [];
     return "<" + hit.localName + (hit.id ? "#" + hit.id : "") + classes.map((c) => "." + c).join("") + ">";
   };
-  // points[i] is the click point in the document of level i: the session root, then the documents of
-  // same-process frames down to the element's. Without them the frame owners are reported, so that the
-  // caller can map the point (through any transform) and ask again.
-  const chain = [...owners, target];
-  // The owners go back by reference; elements can hold cycles (framework properties) that a by-value
-  // result cannot carry.
-  if (ownersOnly) return owners;
-  // Viewport size of each frame (its owner's content box, untransformed), to map points into it.
-  if (points.length < chain.length) {
-    return { sizes: owners.map((owner) => {
-      const style = getComputedStyle(owner);
-      return [owner.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight), owner.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)];
-    }) };
-  }
-  for (let i = 0; i < chain.length; i++) {
-    [x, y] = points[i];
-    const hit = deepHit(chain[i].ownerDocument);
-    if (!hit) return ${JSON.stringify(OFF_PAGE)};
-    if (!reaches(hit, chain[i])) return describe(hit);
-  }
-  return null;
+  const hit = deepHit(target.ownerDocument);
+  if (!hit) return ${JSON.stringify(OFF_PAGE)};
+  return reaches(hit, target) ? null : describe(hit);
 }`;
 
-// What would receive a click at `point` (in the node's frame session) instead of the node, or null.
-// Same-process frames between the session root and the node are passed by mapping the point into each
-// frame's document through the frame's quad.
-export async function coveringElement(cdp, backendNodeId, point, mainSession) {
-  const objectGroup = `hit-${Math.random().toString(36).slice(2)}`;
-  const { object } = await cdp("DOM.resolveNode", { backendNodeId, objectGroup });
-  const call = async (points, returnByValue, ownersOnly = false) => {
-    const reply = await cdp("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: HIT_TEST, arguments: [{ value: points }, { value: mainSession }, { value: ownersOnly }], returnByValue, objectGroup });
-    if (reply.exceptionDetails) throw pageException(reply.exceptionDetails);
-    return reply;
-  };
-  try {
-    const first = await call([point], true);
-    const verdict = first.result.value;
-    if (verdict === null || typeof verdict === "string") return verdict;
-    // Frame owners as remote objects, to read their content boxes.
-    const { result } = await call([point], false, true);
-    const { result: items, exceptionDetails } = await cdp("Runtime.callFunctionOn", {
-      objectId: result.objectId, objectGroup, functionDeclaration: "function () { return this; }",
-      serializationOptions: { serialization: "deep", additionalParameters: { maxNodeDepth: 0 } },
-    });
-    if (exceptionDetails) throw pageException(exceptionDetails);
-    const owners = items.deepSerializedValue.value;
-    const points = [point];
-    for (const [i, owner] of owners.entries()) {
-      const node = owner.value;
-      // The content box is where the frame's document is drawn; its quad maps the frame's viewport.
-      const { model } = await cdp("DOM.getBoxModel", { backendNodeId: node.backendNodeId }).catch(() => ({}));
-      if (!model) return null;
-      const [u, v] = quadToSquare(model.content)(...point);
-      const [width, height] = verdict.sizes[i];
-      points.push([u * width, v * height]);
-    }
-    return (await call(points, true)).result.value;
-  } finally {
-    cdp("Runtime.releaseObjectGroup", { objectGroup }).catch(ignore("the group goes with its page when the page is gone"));
-  }
+// null confirms delivery, a string names the obstruction. Missing geometry or frame
+// identity is an error, never permission to press. All quads use session coordinates.
+export async function coveringElement(cdp, backendNodeId, point, mainSession, depth = 0) {
+  const test = (at, mapped) => callOn(cdp, backendNodeId, HIT_TEST, [at, mapped, mainSession]);
+  const result = await test(point, false);
+  if (result === null || typeof result === "string") return result;
+  // Unlike getAXNodeAndAncestors, this works without enabling AX events in a child session.
+  const { nodes } = await cdp("Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: true });
+  const frameId = nodes.find(node => node.frameId)?.frameId;
+  if (!frameId || depth >= 32) throw new Error("Cannot verify the frame under the pointer");
+  // An out-of-process session starts in a subframe. Tab.coveringAt checks its parent.
+  if (!mainSession && (await cdp("Page.getFrameTree")).frameTree.frame.id === frameId) return test(point, true);
+  const owner = await cdp("DOM.getFrameOwner", { frameId });
+  const obstruction = await coveringElement(cdp, owner.backendNodeId, point, mainSession, depth + 1);
+  if (obstruction) return obstruction;
+  const { model } = await cdp("DOM.getBoxModel", { backendNodeId: owner.backendNodeId });
+  const [u, v] = quadToSquare(model.content)(point[0], point[1]);
+  if (!Number.isFinite(u + v)) throw new Error("Cannot verify the frame geometry under the pointer");
+  return test([u * result.width, v * result.height], true);
 }

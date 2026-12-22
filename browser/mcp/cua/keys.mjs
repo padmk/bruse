@@ -53,6 +53,7 @@ const PUNCTUATION_CODES = { "-": "Minus", "=": "Equal", "[": "BracketLeft", "]":
 const EDIT_COMMANDS = { a: "selectAll", c: "copy", x: "cut", v: "paste", z: "undo" };
 
 function characterKey(char) {
+  if (char === " ") return NAMED_KEYS.space;
   const base = SHIFTED[char] ?? char.toLowerCase();
   let code;
   if (/^[a-z]$/.test(base)) code = `Key${base.toUpperCase()}`;
@@ -69,7 +70,7 @@ function parseChord(chord) {
   const keyName = parts.pop();
   const modifiers = parts.map((part) => {
     const modifier = MODIFIERS[part.toLowerCase()];
-    if (!modifier) throw new Error(`Unknown modifier "${part}" in key "${chord}"`);
+    if (!modifier?.bit) throw new Error(`Unknown modifier "${part}" in key "${chord}"`);
     return modifier;
   });
   const named = MODIFIERS[keyName.toLowerCase()] ?? NAMED_KEYS[keyName.toLowerCase()];
@@ -85,27 +86,45 @@ function parseChord(chord) {
   return { modifiers, mask, key, command };
 }
 
+// Only use a physical key when the keyboard mapping knows it. A line break is typed with Shift+Enter, as
+// Enter alone would send a half-typed message in a chat; in a single-line field (where it would still
+// submit the form) it goes in as text, which the field drops.
+export async function typeCharacter(send, char, { delay, singleLine }) {
+  if (char === "\n" && !singleLine) return pressChord(send, "shift+Return", { durationMs: delay });
+  if (char !== "\n" && characterKey(char).code) return pressChord(send, char, { durationMs: delay });
+  await send("Input.insertText", { text: char });
+  if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+}
+
 // Sends key down/up events for a chord. Text is only produced when no command modifier is held.
-export async function pressChord(send, chord, { durationMs = 0 } = {}) {
+/** @param {{ durationMs?: number, verifyFocus?: () => Promise<void> }} [options] */
+export async function pressChord(send, chord, options = {}) {
+  const { durationMs = 0, verifyFocus } = options;
   const { modifiers, mask, key, command } = parseChord(chord);
   let held = 0;
-  for (const modifier of modifiers) {
-    held |= modifier.bit;
-    await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: modifier.key, code: modifier.code, windowsVirtualKeyCode: modifier.keyCode, modifiers: held });
-  }
-  const producesText = key.text && !(mask & (MODIFIERS.ctrl.bit | MODIFIERS.meta.bit | MODIFIERS.alt.bit));
-  const base = { key: key.key, code: key.code, windowsVirtualKeyCode: key.keyCode, modifiers: mask };
-  await send("Input.dispatchKeyEvent", {
-    type: producesText ? "keyDown" : "rawKeyDown",
-    ...base,
-    ...(producesText ? { text: key.text, unmodifiedText: key.text } : {}),
-    ...(command ? { commands: [command] } : {}),
-  });
-  if (durationMs > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(durationMs, 30_000)));
-  await send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
-  for (const modifier of [...modifiers].reverse()) {
-    held &= ~modifier.bit;
-    await send("Input.dispatchKeyEvent", { type: "keyUp", key: modifier.key, code: modifier.code, windowsVirtualKeyCode: modifier.keyCode, modifiers: held });
+  try {
+    for (const modifier of modifiers) {
+      held |= modifier.bit;
+      await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: modifier.key, code: modifier.code, windowsVirtualKeyCode: modifier.keyCode, modifiers: held });
+      // The modifier handler itself can move focus before the main key.
+      await verifyFocus?.();
+    }
+    const producesText = key.text && !(mask & (MODIFIERS.ctrl.bit | MODIFIERS.meta.bit | MODIFIERS.alt.bit));
+    const base = { key: key.key, code: key.code, windowsVirtualKeyCode: key.keyCode, modifiers: mask };
+    await send("Input.dispatchKeyEvent", {
+      type: producesText ? "keyDown" : "rawKeyDown",
+      ...base,
+      ...(producesText ? { text: key.text, unmodifiedText: key.text } : {}),
+      ...(command ? { commands: [command] } : {}),
+    });
+    if (durationMs > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(durationMs, 30_000)));
+    await send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+  } finally {
+    for (const modifier of [...modifiers].reverse()) {
+      if (!(held & modifier.bit)) continue;
+      held &= ~modifier.bit;
+      await send("Input.dispatchKeyEvent", { type: "keyUp", key: modifier.key, code: modifier.code, windowsVirtualKeyCode: modifier.keyCode, modifiers: held });
+    }
   }
 }
 
@@ -114,7 +133,7 @@ export function modifierMask(chord) {
   if (!chord) return 0;
   return chord.split("+").reduce((mask, part) => {
     const modifier = MODIFIERS[part.toLowerCase()];
-    if (!modifier) throw new Error(`Unknown modifier "${part}"`);
+    if (!modifier?.bit) throw new Error(`Unknown modifier "${part}"`);
     return mask | modifier.bit;
   }, 0);
 }

@@ -15,7 +15,7 @@ type Handoff = { id: string; reason: "login" | "verification" | "review"; done: 
 type Baseline = { readonly width: number; readonly height: number }; // keep the original object
 type Direction = "up" | "down" | "left" | "right" | "u" | "d" | "l" | "r";
 type MouseButton = "left" | "right" | "middle" | "l" | "r" | "m";
-type ClickOptions = { mouseButton?: MouseButton; clickCount?: number; key?: string /* modifier chord, e.g. "shift" */; durationMs?: number; force?: boolean /* click an element even if another element covers it */; fast?: boolean /* jump and click at once, ~0.2 s quicker; some sites (Gemini) then treat the page as automated */ };
+type ClickOptions = { mouseButton?: MouseButton; trial?: boolean /* check and move without pressing */; timeoutMs?: number; clickCount?: number; key?: string /* modifier chord, e.g. "shift" */; durationMs?: number; force?: boolean /* click an element even if another element covers it */; fast?: boolean /* jump and click at once, ~0.2 s quicker; some sites (Gemini) then treat the page as automated */ };
 
 declare const cua: {
   getState(options?: ObservationOptions): Promise<{ apps: []; browsers: Array<BrowserInfo & { tabs: TabInfo[] }> }>;
@@ -38,7 +38,7 @@ interface Tab {
   drag(from: number | Vec2, to: number | Vec2): Promise<void>;        // element numbers or points
   scroll(target: number | Vec2 | null, direction: Direction, pages?: number | { pixels: number }): Promise<void>;
   selectText(elementIndex: number, text: string, options?: { prefix?: string; suffix?: string; selectionType?: "text" | "cursor_before" | "cursor_after" }): Promise<void>;
-  setValue(elementIndex: number, value: string): Promise<void>;          // inputs, textareas, selects (value or label), checkboxes ("true"/"false"), contenteditable
+  setValue(elementIndex: number, value: string): Promise<void>;          // inputs, textareas, selects (value or label), checkboxes ("true"/"false"), contenteditable. Reports normalized values, as does fill
   performSecondaryAction(elementIndex: number, action: string): Promise<void>; // Expand, Collapse, ShowMenu, Increment, Decrement, Cancel, Focus, ScrollToVisible
   typeText(elementIndex: number | null, text: string): Promise<void>;   // null types into the focused element
   pressKey(elementIndex: number | null, key: string, options?: { durationMs?: number }): Promise<void>; // xdotool syntax: "Return", "Tab", "ctrl+a", "super+c", "shift+Tab", "Down", "KP_0"
@@ -79,7 +79,7 @@ interface Browser {
 // Use it only for browser organization the user asked for; read its documentation() first.
 
 interface PlaywrightAPI {             // locators: getByRole/getByText/getByLabel/getByPlaceholder/getByTestId/locator(css | "text=…" | "xpath=…")/frameLocator
-  locator(selector: string): Locator; getByRole(role: string, options?: { name?: string | RegExp; exact?: boolean }): Locator;
+  locator(selector: string): Locator; getByRole(role: string, options?: { name?: string | RegExp; exact?: boolean; includeHidden?: boolean }): Locator;
   getByText(text: string | RegExp, options?: { exact?: boolean }): Locator; getByLabel(text: string | RegExp): Locator;
   getByPlaceholder(text: string | RegExp): Locator; getByTestId(id: string): Locator; frameLocator(selector: string): Locator;
   evaluate(fn: Function | string, arg?: unknown): Promise<unknown>;   // runs in the page and can change it; prefer actions for input
@@ -91,11 +91,12 @@ interface PlaywrightAPI {             // locators: getByRole/getByText/getByLabe
   waitForEvent(event: "download"): Promise<{ path(): Promise<string> }>;   // start waiting before the click that downloads
   waitForEvent(event: "filechooser"): Promise<{ isMultiple(): boolean; setFiles(files: string | string[]): Promise<void> }>;
 }
-// Locator: click, dblclick, hover, dragTo(locator), fill, type, pressSequentially, press, check, uncheck, setChecked, selectOption,
-// setInputFiles, textContent, innerText, allTextContents, getAttribute, isVisible, isEnabled, isChecked, count, all,
+// Locator: click, dblclick, hover, dragTo(locator), fill, clear, focus, type, pressSequentially, press, check, uncheck, setChecked, selectOption,
+// setInputFiles, isEditable, inputValue, textContent, innerText, allTextContents, getAttribute, isVisible, isEnabled, isChecked, count, all,
 // first, last, nth, filter({ hasText, hasNotText, has, hasNot, visible }), and, or, locator, getBy…,
 // evaluate(fn(element, arg)), evaluateAll(fn(elements, arg)), waitFor({ state }). Single-element actions are strict.
-// click waits until no other element covers the target; { force: true } clicks the point anyway; { fast: true } as in tab.click.
+// click waits until no other element covers the target; { trial: true } checks without pressing; { force: true } clicks the point anyway; { fast: true } as in tab.click.
+// type and pressSequentially enter a line break as Shift+Enter, which sends nothing in a chat; press("Enter") submits.
 // isChecked() returns false for mixed controls. check() and uncheck() verify the resulting state.
 // selectOption("x") prefers value over visible label. Use {label:"x"} to request a label, or an array for a multiple select.
 \`\`\`

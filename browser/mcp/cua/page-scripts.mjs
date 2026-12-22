@@ -67,13 +67,53 @@ export const SELECT_OPTIONS = `function (items) {
   }
 }`;
 
-// this = target element. Sets an input, textarea, select, contenteditable or checkable value and fires
-// the events frameworks listen for.
-export const SET_VALUE = `function (value) {${OPT_OUT_OF_PASSWORD_MANAGERS}
-  let el = this;
-  // A part of a built-in field, such as the day, month or year of a date input, stands for the field.
+// A descendant inherits editability, but only its editing host owns focus and selection.
+export const FIELD_STATE = `function (node) {
+  let el = node.nodeType === 1 ? node : node.parentElement;
   const host = el.getRootNode().host;
   if (!(el instanceof HTMLInputElement) && host instanceof HTMLInputElement) el = host;
+  if (!el.matches("input,textarea,select,button")) {
+    while (el.isContentEditable && el.parentElement?.isContentEditable) el = el.parentElement;
+  }
+  const disabled = el.matches(":disabled, [aria-disabled=true i]");
+  const readonly = el.readOnly || el.matches("[aria-readonly=true i]");
+  const editable = !disabled && !readonly && (el.isContentEditable || el.matches("input,textarea,select"));
+  return { el, disabled, readonly, editable };
+}`;
+
+// A named target must own keyboard focus. Follow delegated focus, including closed
+// trees when starting inside them, and explicit ARIA active-descendant relationships.
+export const FOCUSED_TARGET = `function (el) {
+  const root = el.getRootNode();
+  let active = root.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  if (!active || !el.isConnected) return null;
+  for (let node = active; node; node = node.assignedSlot ?? node.parentNode ?? node.host) {
+    if (node === el) return active;
+  }
+  if (active.getRootNode() === root) {
+    if (el.id && active.getAttribute("aria-activedescendant") === el.id && root.getElementById(el.id) === el) return active;
+    if (active.matches('[role=combobox], input[list]') && el.matches('[role=option],option,[role=listbox]')) {
+      const popup = root.getElementById(active.getAttribute("aria-controls") || active.getAttribute("list") || "");
+      if (popup?.contains(el)) return active;
+    }
+  }
+  return null;
+}`;
+
+// What an editing host shows, for comparing it before and after a fill.
+export const EDITOR_TEXT = `function () { return (${FIELD_STATE})(this).el.innerText; }`;
+
+// Sets a field, firing the events frameworks listen for. In an editing host it only selects everything and
+// returns { before }: the caller enters the text as real input, since editors with a model of their own
+// (Slate, Lexical) lose or garble text put in with execCommand. Otherwise returns a notice when the field
+// normalized the value, leaving ordinary fills silent and password values out of the output.
+export const SET_VALUE = `async function (value) {
+  const { el, disabled, readonly } = (${FIELD_STATE})(this);
+  if (disabled) throw new Error("The control is disabled");
+  if (readonly) throw new Error("The field is read only");
+  (function () {${OPT_OUT_OF_PASSWORD_MANAGERS}
+  }).call(el);
   const fire = (type) => el.dispatchEvent(new Event(type, { bubbles: true }));
   if (el instanceof HTMLSelectElement) return (${SELECT_OPTIONS}).call(el, [value]);
   const checkedState = (${CHECKED_STATE}).bind(el);
@@ -86,23 +126,38 @@ export const SET_VALUE = `function (value) {${OPT_OUT_OF_PASSWORD_MANAGERS}
     if (checkedState() !== want) throw new Error("The click did not set the requested checked state");
     return;
   }
+  const requested = String(value);
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    const old = el.value;
     el.focus();
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+    const text = el.maxLength < 0 ? requested : requested.slice(0, el.maxLength);
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text);
     // Date, time, number and similar fields drop a value not in their format.
-    if (value !== "" && el.value === "") {
+    if (text !== "" && el.value === "" && !["text", "search", "url", "email", "tel", "password"].includes(el.type)) {
       const formats = { date: "2026-11-03", time: "14:30", "datetime-local": "2026-11-03T14:30", month: "2026-11", week: "2026-W45", number: "12" };
       throw new Error("The " + el.type + " field rejected " + JSON.stringify(value) + (formats[el.type] ? "; it takes a value like " + JSON.stringify(formats[el.type]) : ""));
     }
     fire("input"); fire("change");
-    return;
+    await Promise.resolve();
+    if (!el.isConnected) throw new Error("The field was removed or replaced. Read its current state before retrying.");
+    if (el.value === requested) return;
+    if (el.value === old) throw new Error("The field did not keep the requested value");
+    const shown = el.value.length > 200 ? el.value.slice(0, 200) + "…" : el.value;
+    return el.type === "password" ? "The password field normalized the value" : "The field now contains " + JSON.stringify(shown);
   }
   if (el.isContentEditable) {
+    const before = el.innerText;
     el.focus();
-    document.execCommand("selectAll", false);
-    document.execCommand("insertText", false, value);
-    return;
+    if (el.getRootNode().activeElement !== el) throw new Error("The editing host lost focus");
+    const selection = el.getRootNode().getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    if (el.getRootNode().activeElement !== el || !el.contains(selection.anchorNode) || !el.contains(selection.focusNode))
+      throw new Error("Cannot verify focus and selection in the editing host");
+    return { before };
   }
   throw new Error("Element " + el.tagName.toLowerCase() + " has no settable value");
 }`;
@@ -141,9 +196,12 @@ export const SELECT_TEXT = `function (text, prefix, suffix, selectionType) {${OP
 // shadow roots and frames of the same process: dispatches a paste event carrying the data and, when the
 // page does not handle it, inserts HTML itself. Returns whether the data was handled either way; plain
 // text that was not is left to the caller to insert as typed text.
-export const PASTE_INTO_FOCUSED = `function (mimeType, data) {
+export const PASTE_INTO_FOCUSED = `async function (mimeType, data) {
   let doc = this.nodeType === 9 ? this : this.ownerDocument;
-  let target = doc.activeElement ?? doc.body;
+  const el = this.nodeType === 9 ? null : (${FIELD_STATE})(this).el;
+  const focused = () => el ? (${FOCUSED_TARGET})(el) : doc.activeElement ?? doc.body;
+  let target = focused();
+  if (!target) throw new Error("The paste target lost focus");
   for (;;) {
     const inner = target.shadowRoot?.activeElement ?? target.contentDocument?.activeElement;
     if (!inner) break;
@@ -157,6 +215,9 @@ export const PASTE_INTO_FOCUSED = `function (mimeType, data) {
   if (mimeType !== "text/plain") transfer.setData("text/plain", data);
   const event = new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true, composed: true });
   if (!target.dispatchEvent(event)) return true;
+  await Promise.resolve();
+  if (!target.isConnected || target.getRootNode().activeElement !== target || (el && focused() !== target))
+    throw new Error("The paste target lost focus. Check the page before retrying.");
   if (mimeType !== "text/html") return false;
   doc.execCommand("insertHTML", false, data);
   return true;
@@ -220,6 +281,13 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
     return parts;
   };
   const composedParent = (node) => node.parentNode instanceof ShadowRoot ? node.parentNode.host : node.parentElement;
+  const accessible = (el) => {
+    if (!visible(el)) return false;
+    for (let node = el; node; node = node.assignedSlot ?? composedParent(node)) {
+      if (node.matches("[inert], [aria-hidden=true i]")) return false;
+    }
+    return true;
+  };
   const cssDeep = (root, selector) => {
     const found = [...root.querySelectorAll(selector)];
     const elements = allElements(root);
@@ -311,16 +379,20 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
         for (const root of roots) {
           if (step.selector.startsWith("text=")) next.push(...textMatches([root], step.selector.slice(5).replace(/^"|"$/g, ""), step.selector.slice(5).startsWith('"')));
           else if (step.selector.startsWith("xpath=") || step.selector.startsWith("//")) {
-            const xp = step.selector.replace(/^xpath=/, "");
+            const path = step.selector.replace(/^xpath=/, "").trim();
+            const xp = root.nodeType !== 9 && path.startsWith("/") ? "." + path : path;
             const result = (root.ownerDocument ?? root).evaluate(xp, root, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-            for (let i = 0; i < result.snapshotLength; i++) next.push(result.snapshotItem(i));
+            for (let i = 0; i < result.snapshotLength; i++) {
+              const item = result.snapshotItem(i);
+              if (item.nodeType === 1 && root.contains(item)) next.push(item);
+            }
           } else next.push(...cssDeep(root, step.selector));
         }
       } else if (step.kind === "role") {
         for (const root of roots) for (const el of allElements(root)) {
           if (implicitRole(el) !== step.role) continue;
           if (step.name !== undefined && !matches(accessibleName(el), step.name, step.exact)) continue;
-          if (!step.includeHidden && !visible(el)) continue;
+          if (!step.includeHidden && !accessible(el)) continue;
           next.push(el);
         }
       } else if (step.kind === "text") next = textMatches(roots, step.text, step.exact);

@@ -3,18 +3,18 @@
 
 import { ariaSnapshot } from "./aria-snapshot.mjs";
 import { squareToQuad } from "./geometry.mjs";
-import { AXTracker, fetchPageTree, findReplacement, simplifyTree } from "./ax-tree.mjs";
+import { AXTracker, fetchPageTree, findReplacement, simplifyTree, verifyIdentity } from "./ax-tree.mjs";
 import { createContentApi } from "./content.mjs";
-import { OFF_PAGE, PAGE_CODE_MS, callOn, coveringElement, elementCenter, focusNode, isAttached, pageException, prepareClick, watchFramePointer, STALE_ELEMENT_MESSAGE } from "./elements.mjs";
+import { DISABLED, OFF_PAGE, PAGE_CODE_MS, callOn, coveringElement, elementCenter, fillNode, focusNode, isAttached, pageException, prepareClick, watchFramePointer, STALE_ELEMENT_MESSAGE } from "./elements.mjs";
 import { modifierMask, pressChord } from "./keys.mjs";
-import { clickAt, dragBetween, moveTo } from "./pointer.mjs";
+import { clickAt, dragBetween, inputOptions, moveTo } from "./pointer.mjs";
 import { Locator, functionSource, isRegExp } from "./locator.mjs";
 import { emitImage, emitText } from "./output.mjs";
 import { waitForChange } from "./change-wait.mjs";
 import { pageNotice } from "./page-notice.mjs";
 import { printPdf } from "./pdf.mjs";
 import { captureScreenshot, screenshotBaseline, compareScreenshot, forgetScreenshots } from "./screenshot-diff.mjs";
-import { FOCUSED_FRAME, PASTE_INTO_FOCUSED, SELECT_TEXT, SET_VALUE } from "./page-scripts.mjs";
+import { FOCUSED_FRAME, PASTE_INTO_FOCUSED, SELECT_TEXT } from "./page-scripts.mjs";
 import { ignore } from "../../extension/shared.js";
 
 const SETTLE_LOAD_MS = 5_000;
@@ -270,17 +270,18 @@ export class Tab {
     return this.coveringAt(owner.backendNodeId, owner.parentSessionId, owner.toParent(point), expected);
   }
 
-  async nodePoint(backendNodeId, sessionId) {
+  /** @param {{x: number, y: number}} [position] */
+  async nodePoint(backendNodeId, sessionId, position = undefined) {
     const cdp = this.cdpSender(sessionId);
     await prepareClick(cdp, backendNodeId);
-    return this.pagePoint(sessionId, await elementCenter(cdp, backendNodeId));
+    return this.pagePoint(sessionId, await elementCenter(cdp, backendNodeId, position));
   }
 
-  // Wait for a clear point before moving. Hover menus can then cover it, so check the same
+  // Wait for an enabled target and a clear point before moving. Hover menus can then cover it, so check the same
   // node at the same point again before each press. Never retry a press.
-  /** @param {number} backendNodeId @param {string | null} sessionId @param {{ force?: boolean, key?: string, fast?: boolean, timeoutMs?: number }} [options] */
-  async pressTarget(backendNodeId, sessionId, { force = false, key, fast = false, timeoutMs = COVERED_WAIT_MS } = {}) {
-    if (force) return { point: await this.nodePoint(backendNodeId, sessionId) };
+  /** @param {number} backendNodeId @param {string | null} sessionId @param {{ force?: boolean, key?: string, fast?: boolean, timeoutMs?: number, position?: { x: number, y: number }, verifyIdentity?: () => Promise<void> }} [options] */
+  async pressTarget(backendNodeId, sessionId, { force = false, key, fast = false, timeoutMs = COVERED_WAIT_MS, position, verifyIdentity } = {}) {
+    if (force) return { point: await this.nodePoint(backendNodeId, sessionId, position), verify: verifyIdentity };
     const cdp = this.cdpSender(sessionId);
     await prepareClick(cdp, backendNodeId);
     const deadline = Date.now() + timeoutMs;
@@ -288,13 +289,15 @@ export class Tab {
     const pointer = sessionId ? await watchFramePointer(cdp, backendNodeId) : null;
     try {
       for (;;) {
-        const point = await elementCenter(cdp, backendNodeId);
+        const point = await elementCenter(cdp, backendNodeId, position);
         const covering = await this.coveringAt(backendNodeId, sessionId, point);
         if (!covering) {
           const pagePoint = await this.pagePoint(sessionId, point);
           const verify = async () => {
             const obstruction = await this.coveringAt(backendNodeId, sessionId, point, pagePoint);
+            if (obstruction === DISABLED) throw new Error("The control became disabled under the pointer, so nothing was pressed. Check the page and try again.");
             if (obstruction) throw new Error(`The target changed under the pointer. A press would reach ${obstruction} instead. Check the page and try again.`);
+            await verifyIdentity?.();
           };
           const target = { point: pagePoint, verify };
           if (!pointer) return target;
@@ -306,6 +309,7 @@ export class Tab {
           continue;
         }
         if (Date.now() > deadline) {
+          if (covering === DISABLED) throw new Error("The control is disabled. Do first what the page needs to enable it, or pass { force: true } to click it anyway");
           if (covering === OFF_PAGE) throw new Error("The element's visible part is outside the page area (scrolled away or transformed off screen); scroll it into view first, or pass { force: true } to click the point anyway");
           throw new Error(`A click on the element would reach ${covering} instead: something covers the element or it does not take pointer events. Close or click what covers it first, or pass { force: true } to click the point anyway`);
         }
@@ -434,18 +438,23 @@ export class Tab {
   // --- Input ---
 
   async click(target, options = {}) {
+    inputOptions(options, "mouseButton clickCount key durationMs force fast trial timeoutMs");
     await this.ensureNoDialog();
     if (!Array.isArray(target)) {
-      const { backendNodeId, sessionId } = await this.nodeFor(target);
-      return this.clickNode(backendNodeId, sessionId, options);
+      const ref = await this.nodeFor(target);
+      return this.clickNode(ref.backendNodeId, ref.sessionId, { ...options, verifyIdentity: this.verifyNumber(ref) });
     }
     await clickAt(this, { point: target }, options);
-    await this.afterInput({ mayNavigate: true });
+    if (!options.trial) await this.afterInput({ mayNavigate: true });
+  }
+
+  verifyNumber(ref) {
+    return () => verifyIdentity(this.cdpSender(ref.sessionId), ref.backendNodeId, ref);
   }
 
   async clickNode(backendNodeId, sessionId, options) {
     await clickAt(this, await this.pressTarget(backendNodeId, sessionId, options), options);
-    await this.afterInput({ mayNavigate: true });
+    if (!options.trial) await this.afterInput({ mayNavigate: !options.noWaitAfter });
   }
 
   // Moves the pointer over an element or point, e.g. to open hover menus.
@@ -459,7 +468,7 @@ export class Tab {
   async drag(from, to) {
     await this.ensureNoDialog();
     const source = Array.isArray(from) ? null : await this.nodeFor(from);
-    const target = source ? await this.pressTarget(source.backendNodeId, source.sessionId) : { point: from };
+    const target = source ? await this.pressTarget(source.backendNodeId, source.sessionId, { verifyIdentity: this.verifyNumber(source) }) : { point: from };
     await dragBetween(this, target, await this.pointFor(to));
     await this.afterInput();
   }
@@ -481,14 +490,16 @@ export class Tab {
   }
 
   /** @param {number} elementIndex @param {string} text @param {{ prefix?: string, suffix?: string, selectionType?: string }} [options] */
-  async selectText(elementIndex, text, { prefix, suffix, selectionType = "text" } = {}) {
+  async selectText(elementIndex, text, options = {}) {
+    const { prefix, suffix, selectionType = "text" } = inputOptions(options, "prefix suffix selectionType");
     const { backendNodeId, sessionId } = await this.nodeFor(elementIndex);
     await callOn(this.cdpSender(sessionId), backendNodeId, SELECT_TEXT, [text, prefix ?? null, suffix ?? null, selectionType]);
   }
 
-  async setValue(elementIndex, value) {
+  async setValue(elementIndex, value, options = {}) {
+    inputOptions(options, "");
     const { backendNodeId, sessionId } = await this.nodeFor(elementIndex);
-    await callOn(this.cdpSender(sessionId), backendNodeId, SET_VALUE, [value]);
+    await fillNode(this.cdpSender(sessionId), this.cdpSender(), backendNodeId, value);
     await this.afterInput();
   }
 
@@ -511,10 +522,12 @@ export class Tab {
     throw new Error(`Unsupported secondary action "${action}". Supported: Press, Expand, Collapse, ShowMenu, Increment, Decrement, Cancel, Focus, ScrollToVisible`);
   }
 
-  async focusTarget(elementIndex, options) {
+  async focusTarget(elementIndex) {
     if (elementIndex === null || elementIndex === undefined) return;
     const { backendNodeId, sessionId } = await this.nodeFor(elementIndex);
-    await focusNode(this.cdpSender(sessionId), backendNodeId, options);
+    const cdp = this.cdpSender(sessionId);
+    await focusNode(cdp, backendNodeId);
+    return () => focusNode(cdp, backendNodeId, true);
   }
 
   // Input events are dropped while a JavaScript dialog blocks the page, so input that would be lost
@@ -524,17 +537,19 @@ export class Tab {
     if (dialog) throw new Error(`A JavaScript ${dialog.type} dialog is open on this tab (${JSON.stringify(dialog.message)}); handle it with getJsDialog() first`);
   }
 
-  async typeText(elementIndex, text) {
+  async typeText(elementIndex, text, options = {}) {
+    inputOptions(options, "");
     await this.ensureNoDialog();
-    await this.focusTarget(elementIndex, { requireFocus: true });
+    await this.focusTarget(elementIndex);
     await this.cdpSender()("Input.insertText", { text });
     await this.afterInput();
   }
 
   async pressKey(elementIndex, key, options = {}) {
+    inputOptions(options, "durationMs");
     await this.ensureNoDialog();
-    await this.focusTarget(elementIndex);
-    await pressChord(this.cdpSender(), key, options);
+    const verifyFocus = await this.focusTarget(elementIndex);
+    await pressChord(this.cdpSender(), key, { ...options, verifyFocus });
     await this.afterInput({ mayNavigate: true });
   }
 
@@ -571,7 +586,8 @@ export class Tab {
   // focused in the frame, not in the page that holds it), or, when none is named, in the document that
   // holds the focus.
   // "md" is pasted as the Markdown source, as plain text; only "html" pastes formatting.
-  async paste(elementIndex, text, { format = "text" } = {}) {
+  async paste(elementIndex, text, options = {}) {
+    const { format = "text" } = inputOptions(options, "format");
     await this.ensureNoDialog();
     const mimeType = format === "html" ? "text/html" : "text/plain";
     let handled;
@@ -580,8 +596,9 @@ export class Tab {
     } else {
       const { backendNodeId, sessionId } = await this.nodeFor(elementIndex);
       const cdp = this.cdpSender(sessionId);
-      await focusNode(cdp, backendNodeId, { requireFocus: true });
+      await focusNode(cdp, backendNodeId);
       handled = await callOn(cdp, backendNodeId, PASTE_INTO_FOCUSED, [mimeType, text]);
+      if (!handled) await focusNode(cdp, backendNodeId, true);
     }
     if (!handled) await this.cdpSender()("Input.insertText", { text });
     await this.afterInput();

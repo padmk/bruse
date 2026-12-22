@@ -55,7 +55,7 @@ MCP server (hub) ◀──WebSocket 127.0.0.1:47615──▶ extension ──chr
 - `browser/mcp/`: MCP stdio server, no dependencies.
   - `server.mjs`: the `js` and `js_reset` tools. It runs the REPL in a worker thread (`repl-worker.mjs`).
     A call that times out or that the client cancels (`notifications/cancelled`) is stopped inside the
-    worker, which keeps the REPL's variables: the cell's browser calls end in an error, now and later, and
+    worker, which keeps the REPL's variables: the cell's browser calls stay unanswered, now and later, and
     its timers no longer fire (`stop()` in `repl.mjs`). A worker that does not confirm in time (an endless
     loop) or crashed is replaced. Either way nothing the call left running can act on a page later.
     Each worker has a generation, which the

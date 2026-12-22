@@ -1,10 +1,11 @@
 // Playwright-style locators evaluated with the in-page locator engine. Single-element actions are
 // strict: they wait for exactly one match and fail on ambiguity.
 
-import { PAGE_CODE_MS, callOn, focusNode, pageException } from "./elements.mjs";
-import { dragBetween, moveTo } from "./pointer.mjs";
-import { pressChord } from "./keys.mjs";
-import { CHECKED_STATE, LOCATOR_ENGINE, SELECT_OPTIONS, SET_VALUE } from "./page-scripts.mjs";
+import { verifyIdentity } from "./ax-tree.mjs";
+import { PAGE_CODE_MS, callOn, fillNode, focusNode, pageException } from "./elements.mjs";
+import { dragBetween, inputOptions, moveTo } from "./pointer.mjs";
+import { pressChord, typeCharacter } from "./keys.mjs";
+import { CHECKED_STATE, FIELD_STATE, LOCATOR_ENGINE, SELECT_OPTIONS } from "./page-scripts.mjs";
 import { ignore } from "../../extension/shared.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -32,8 +33,16 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** @typedef {string | RegExp} TextMatcher */
 /** @typedef {{ exact?: boolean }} ExactOptions */
 /** @typedef {{ timeoutMs?: number }} TimeoutOptions */
+/** @typedef {TimeoutOptions & { timeout?: number }} ActionOptions */
+/** @typedef {ActionOptions & { delay?: number, noWaitAfter?: boolean }} KeyOptions */
+
+function actionTimeout(options, extra = "") {
+  inputOptions(options, ("timeoutMs timeout " + extra).trim());
+  return options.timeoutMs ?? options.timeout ?? DEFAULT_TIMEOUT_MS;
+}
+
 /** @typedef {{ has?: Locator, hasNot?: Locator, hasText?: TextMatcher, hasNotText?: TextMatcher, visible?: boolean }} FilterOptions */
-/** @typedef {TimeoutOptions & { button?: string, modifiers?: string[], clickCount?: number, force?: boolean, fast?: boolean }} ClickOptions */
+/** @typedef {KeyOptions & { button?: string, modifiers?: string[], clickCount?: number, force?: boolean, fast?: boolean, trial?: boolean, position?: { x: number, y: number } }} ClickOptions */
 
 export class Locator {
   constructor(tab, steps) {
@@ -263,7 +272,16 @@ export class Locator {
     return (await this.first().filter({ visible: true }).count()) > 0;
   }
   async isEnabled() {
-    return this.readOne(`function () { return !this.disabled && this.getAttribute("aria-disabled") !== "true"; }`);
+    return this.readOne(`function () { return !(${FIELD_STATE})(this).disabled; }`);
+  }
+  async isEditable(options = {}) {
+    return this.readOne(`function () { return (${FIELD_STATE})(this).editable; }`, [], { timeoutMs: actionTimeout(options) });
+  }
+  async inputValue(options = {}) {
+    return this.readOne(`function () {
+      if (!this.matches("input,textarea,select")) throw new Error("inputValue needs an input, textarea or select");
+      return this.value;
+    }`, [], { timeoutMs: actionTimeout(options) });
   }
 
   async waitFor({ state = "visible", timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
@@ -278,69 +296,106 @@ export class Locator {
     }
   }
 
-  // Waits, within the timeout, until a click at the element's center would reach the element.
+  // Check once without waiting or substituting a new match, including the frame
+  // selectors. A failed match reports what the original node has become.
+  verifyMatch({ id, sessionId, cdp }) {
+    return async () => {
+      const scope = await this.scope();
+      if (scope.sessionId !== sessionId || (await this.matchOneIn(scope, scope.steps)).id !== id)
+        await verifyIdentity(cdp, id, null);
+    };
+  }
+
   /** @param {ClickOptions} [options] */
-  async click({ button = "left", modifiers = [], timeoutMs = DEFAULT_TIMEOUT_MS, clickCount = 1, force = false, fast = false } = {}) {
+  async click(options = {}) {
+    const timeoutMs = actionTimeout(options, "button modifiers clickCount force fast trial position delay noWaitAfter");
+    const { button, modifiers = [], delay, ...rest } = options;
     const deadline = Date.now() + timeoutMs;
-    const { id, sessionId } = await this.resolveOne({ timeoutMs });
-    await this.tab.clickNode(id, sessionId, { mouseButton: button, clickCount, key: modifiers.join("+"), force, fast, timeoutMs: Math.max(0, deadline - Date.now()) });
+    const node = await this.resolveOne({ timeoutMs });
+    await this.tab.clickNode(node.id, node.sessionId, {
+      ...rest, mouseButton: button, key: modifiers.join("+"), durationMs: delay,
+      verifyIdentity: this.verifyMatch(node), timeoutMs: Math.max(0, deadline - Date.now()),
+    });
   }
   async dblclick(options = {}) {
+    actionTimeout(options, "button modifiers force fast trial position delay noWaitAfter");
     return this.click({ ...options, clickCount: 2 });
   }
 
-  /** @param {TimeoutOptions} [options] */
-  async hover({ timeoutMs } = {}) {
-    const { id, sessionId } = await this.resolveOne({ timeoutMs });
+  /** @param {ActionOptions} [options] */
+  async hover(options = {}) {
+    const { id, sessionId } = await this.resolveOne({ timeoutMs: actionTimeout(options) });
     await moveTo(this.tab, await this.tab.nodePoint(id, sessionId));
     await this.tab.afterInput();
   }
 
-  // Drags this element onto the target locator's element.
-  /** @param {Locator} target @param {TimeoutOptions} [options] */
-  async dragTo(target, { timeoutMs } = {}) {
+  /** @param {Locator} target @param {ActionOptions} [options] */
+  async dragTo(target, options = {}) {
+    const timeoutMs = actionTimeout(options);
     const [from, to] = [await this.resolveOne({ timeoutMs }), await target.resolveOne({ timeoutMs })];
-    await dragBetween(this.tab, await this.tab.pressTarget(from.id, from.sessionId), await this.tab.nodePoint(to.id, to.sessionId));
+    const source = await this.tab.pressTarget(from.id, from.sessionId, { verifyIdentity: this.verifyMatch(from) });
+    await dragBetween(this.tab, source, await this.tab.nodePoint(to.id, to.sessionId));
     await this.tab.afterInput();
   }
 
-  /** @param {string} value @param {TimeoutOptions} [options] */
-  async fill(value, { timeoutMs } = {}) {
-    const { id, cdp } = await this.resolveOne({ timeoutMs });
-    await callOn(cdp, id, SET_VALUE, [value]);
+  /** @param {string} value @param {ActionOptions} [options] */
+  async fill(value, options = {}) {
+    const { id, cdp } = await this.resolveOne({ timeoutMs: actionTimeout(options) });
+    await fillNode(cdp, this.tab.cdpSender(), id, value);
     await this.tab.afterInput();
   }
-  // Key and text input goes to the tab; the browser routes it to the focused frame.
-  /** @param {string} text @param {TimeoutOptions} [options] */
-  async pressSequentially(text, { timeoutMs } = {}) {
-    const { id, cdp } = await this.resolveOne({ timeoutMs });
-    await focusNode(cdp, id, { requireFocus: true });
-    for (const char of text) await this.tab.cdpSender()("Input.insertText", { text: char });
+  async clear(options = {}) {
+    return this.fill("", options);
+  }
+  async focus(options = {}) {
+    const { id, cdp } = await this.resolveOne({ timeoutMs: actionTimeout(options) });
+    await focusNode(cdp, id);
+    await this.tab.afterInput();
+  }
+
+  /** @param {string} text @param {ActionOptions & { delay?: number }} [options] */
+  async pressSequentially(text, options = {}) {
+    const { id, cdp } = await this.resolveOne({ timeoutMs: actionTimeout(options, "delay") });
+    const singleLine = text.includes("\n") && await callOn(cdp, id, 'function () { return this.matches("input"); }');
+    let sent = 0;
+    for (const char of text.replace(/\r\n?/g, "\n")) {
+      try {
+        await focusNode(cdp, id, sent > 0);
+      } catch (error) {
+        throw new Error(`${error.message} Sent ${sent} character${sent === 1 ? "" : "s"}. For auto-advancing fields, use tab.typeText(null, char) for each remaining character.`);
+      }
+      await typeCharacter(this.tab.cdpSender(), char, { delay: options.delay, singleLine });
+      sent++;
+    }
     await this.tab.afterInput();
   }
   async type(text, options) {
     return this.pressSequentially(text, options);
   }
-  /** @param {string} key @param {TimeoutOptions} [options] */
-  async press(key, { timeoutMs } = {}) {
-    const { id, cdp } = await this.resolveOne({ timeoutMs });
+  /** @param {string} key @param {KeyOptions} [options] */
+  async press(key, options = {}) {
+    const { id, cdp } = await this.resolveOne({ timeoutMs: actionTimeout(options, "delay noWaitAfter") });
     await focusNode(cdp, id);
-    await pressChord(this.tab.cdpSender(), key);
-    await this.tab.afterInput({ mayNavigate: true });
+    await pressChord(this.tab.cdpSender(), key, { durationMs: options.delay, verifyFocus: () => focusNode(cdp, id, true) });
+    await this.tab.afterInput({ mayNavigate: !options.noWaitAfter });
   }
 
   async isChecked(options) {
     return (await this.readOne(CHECKED_STATE, [], options)) === true;
   }
 
-  /** @param {boolean} checked @param {TimeoutOptions & { force?: boolean, fast?: boolean }} [options] */
-  async setChecked(checked, { timeoutMs = DEFAULT_TIMEOUT_MS, force, fast } = {}) {
+  /** @param {boolean} checked @param {ActionOptions & { force?: boolean, fast?: boolean, trial?: boolean }} [options] */
+  async setChecked(checked, options = {}) {
+    const timeoutMs = actionTimeout(options, "force fast trial");
+    const { force, fast, trial } = options;
     if (typeof checked !== "boolean") throw new Error("setChecked expects true or false");
     const deadline = Date.now() + timeoutMs;
-    const { id, sessionId, cdp } = await this.resolveOne({ timeoutMs });
+    const node = await this.resolveOne({ timeoutMs });
+    const { id, sessionId, cdp } = node;
     if ((await callOn(cdp, id, CHECKED_STATE, [checked])) === checked) return;
     // Keep the node we inspected: a state-dependent locator can match another control after the click.
-    await this.tab.clickNode(id, sessionId, { timeoutMs: Math.max(0, deadline - Date.now()), force, fast });
+    await this.tab.clickNode(id, sessionId, { timeoutMs: Math.max(0, deadline - Date.now()), force, fast, trial, verifyIdentity: this.verifyMatch(node) });
+    if (trial) return;
     if ((await callOn(cdp, id, CHECKED_STATE)) !== checked) throw new Error("The click did not set the requested checked state");
   }
   async check(options) {
@@ -350,15 +405,17 @@ export class Locator {
     return this.setChecked(false, options);
   }
 
-  /** @param {unknown} values @param {TimeoutOptions} [options] */
-  async selectOption(values, { timeoutMs } = {}) {
+  /** @param {unknown} values @param {ActionOptions} [options] */
+  async selectOption(values, options = {}) {
+    const timeoutMs = actionTimeout(options);
     const { id, cdp } = await this.resolveOne({ timeoutMs });
     await callOn(cdp, id, SELECT_OPTIONS, [Array.isArray(values) ? values : [values]]);
     await this.tab.afterInput();
   }
 
-  /** @param {string | string[]} files @param {TimeoutOptions} [options] */
-  async setInputFiles(files, { timeoutMs } = {}) {
+  /** @param {string | string[]} files @param {ActionOptions} [options] */
+  async setInputFiles(files, options = {}) {
+    const timeoutMs = actionTimeout(options);
     const { id, cdp } = await this.resolveOne({ timeoutMs });
     await cdp("DOM.setFileInputFiles", { backendNodeId: id, files: Array.isArray(files) ? files : [files] });
     await this.tab.afterInput();
