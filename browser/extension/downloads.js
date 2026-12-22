@@ -3,12 +3,13 @@
 // it. Each report is paired with the first unpaired item at that URL, in either order, so two tabs
 // downloading the same URL get one file each. A tab waiting for a download takes its own next one.
 // A download that starts in a tab the waiting tab opened from the agent's input counts for the waiting
-// tab. Downloads that no tab reported are never handed out.
+// tab. A download the session's own input started moments before it began to wait counts too, once it is
+// clear that the wait is not for another one. Downloads that no tab reported are never handed out.
 
-import { EXTENSION_WORK, cdp, onCdpEvent, sinceAgentInput } from "./cdp.js";
+import { EXTENSION_WORK, agentActedSince, cdp, onCdpEvent, sinceAgentInput } from "./cdp.js";
 import { ALL_TABS, accessMode, parseSharedTabs, sharedTabs, wasSharedWhenClosed } from "./access.js";
 import { tabOwner } from "./agent-state.js";
-import { agentOpenerChain, onTabOpened, rememberedOwner } from "./sessions.js";
+import { agentOpenerChain, onTabOpened, openingSession, rememberedOwner } from "./sessions.js";
 import { PAUSED_ERROR, isPaused, onPausedChange } from "./pause.js";
 import { CANCELLED_ERROR } from "./requests.js";
 import { AGENT_INPUT_WINDOW_MS, ignore, logFailure } from "./shared.js";
@@ -47,7 +48,15 @@ import { AGENT_INPUT_WINDOW_MS, ignore, logFailure } from "./shared.js";
  * A tab a waiting tab's page opened from the agent's input, judged as a download source by the fallback.
  * @typedef {{ url: string, at: number, endedAt: number | null, referrer: string | null }} Popup
  */
-/** @typedef {{ tabId: number, url: string, source: "held" | "debugger", at: number }} DownloadReport */
+/**
+ * A tab's report that it downloads a URL; `sessionId` is the session whose input led to it, if one did.
+ * @typedef {{ tabId: number, url: string, source: "held" | "debugger", at: number, sessionId: string | null }} DownloadReport
+ */
+/**
+ * A download no call waited for: the tab it came from and that tab's openers, and the session whose input
+ * started it.
+ * @typedef {{ source: number, tabs: number[], sessionId: string, at: number }} EarlyDownload
+ */
 /** @typedef {{ id: number, urls: string[], at: number, referrer: string }} UnpairedItem */
 
 const MAX_REMEMBERED = 200;
@@ -345,12 +354,31 @@ async function proofOfAccess(sessionId, tabId) {
 /** @type {Map<number, Pairing>} */
 const pairings = new Map(); // download id -> pairing
 
+// Downloads that started before a call waited for them. A wait in a tab takes the latest one its session's
+// input started there within EARLY_DOWNLOAD_MS before the wait, unless the agent acts in the tab within
+// EARLY_GRACE_MS of the wait's start: then the wait is for what that action starts.
+const EARLY_DOWNLOAD_MS = 10_000;
+const EARLY_GRACE_MS = 1_500;
+/** @type {Map<number, EarlyDownload>} */
+const early = new Map(); // download id -> where it came from
+
+/** @param {Waiter} waiter @param {number} startedAt when the wait began */
+async function takeEarly(waiter, startedAt) {
+  if (waiter.claimed !== null || !waiters.has(waiter) || agentActedSince(waiter.tabId, startedAt)) return;
+  const found = [...early].filter(([, { tabs, sessionId, at }]) => tabs.includes(waiter.tabId) && sessionId === waiter.sessionId && startedAt - at < EARLY_DOWNLOAD_MS).at(-1);
+  if (!found) return;
+  const [downloadId, { source }] = found;
+  const pairing = pairings.get(downloadId);
+  if (pairing && (await claim(waiter, downloadId, source, pairing))) update(downloadId);
+}
+
 /**
  * @param {number} downloadId
  * @param {number} sourceTabId
+ * @param {string | null} [sessionId] the session whose input started it, if known
  * @returns {Promise<void>}
  */
-async function assign(downloadId, sourceTabId) {
+async function assign(downloadId, sourceTabId, sessionId = rememberedOwner(sourceTabId)) {
   // A new tab whose opening is still being judged gets its downloads once that is decided.
   const held = undecided.get(sourceTabId);
   if (held) {
@@ -364,17 +392,32 @@ async function assign(downloadId, sourceTabId) {
   remember(owners, downloadId, tabId);
   for (const waiter of [...waiters]) {
     if (waiter.claimed !== null || waiter.tabId !== tabId) continue;
-    const proof = await currentProof(waiter.sessionId, sourceTabId);
-    // The pairing may have been withdrawn, or the waiter claimed or ended, while access was checked.
+    if (await claim(waiter, downloadId, sourceTabId, pairing)) return update(downloadId);
     if (!pairing.valid) return;
-    if (!proof || waiter.claimed !== null || !waiters.has(waiter)) continue;
-    // From here the grant, not the tab, decides: the tab may close (a popup that turned into the
-    // download) without taking the file away; the user stopping the share or switching modes does.
-    waiter.claimed = downloadId;
-    waiter.grant = { source: sourceTabId, proof, pairing, revoked: false };
-    break;
   }
+  if (sessionId) remember(early, downloadId, { source: sourceTabId, tabs: [sourceTabId, ...agentOpenerChain(sourceTabId)], sessionId, at: Date.now() });
   update(downloadId);
+}
+
+/**
+ * Gives the download to the waiting call if its session may have it.
+ * @param {Waiter} waiter
+ * @param {number} downloadId
+ * @param {number} sourceTabId
+ * @param {Pairing} pairing
+ * @returns {Promise<boolean>}
+ */
+async function claim(waiter, downloadId, sourceTabId, pairing) {
+  const proof = await currentProof(waiter.sessionId, sourceTabId);
+  // The pairing may have been withdrawn, or the waiter claimed or ended, while access was checked.
+  if (!proof || !pairing.valid || waiter.claimed !== null || !waiters.has(waiter)) return false;
+  // From here the grant, not the tab, decides: the tab may close (a popup that turned into the
+  // download) without taking the file away; the user stopping the share or switching modes does.
+  waiter.claimed = downloadId;
+  waiter.grant = { source: sourceTabId, proof, pairing, revoked: false };
+  // Earlier downloads of the tab are not what a later wait is for.
+  for (const [id, { tabs }] of early) if (tabs.includes(waiter.tabId)) early.delete(id);
+  return true;
 }
 
 // The user's explicit changes end grants that rested on them: stopping the share of a tab that is still
@@ -429,7 +472,7 @@ function update(downloadId) {
  * @param {DownloadReport["source"]} source
  */
 function reportDownload(tabId, url, source) {
-  reports.push({ tabId, url, source, at: Date.now() });
+  reports.push({ tabId, url, source, at: Date.now(), sessionId: openingSession(tabId) });
 }
 
 onCdpEvent((...[tabId, method, params]) => {
@@ -465,7 +508,7 @@ function pairNewItem(item) {
     if (twin >= 0) reports.splice(twin, 1);
     recentPairs.push({ urls, at: report.at, itemId: item.id });
     pairedAt.set(item.id, report.at);
-    assign(item.id, report.tabId).catch(logFailure("Assigning a download to the tab that reported it"));
+    assign(item.id, report.tabId, report.sessionId ?? undefined).catch(logFailure("Assigning a download to the tab that reported it"));
     return;
   }
   const doubted = recentPairs.find((pair) => pair.urls.some((url) => urls.includes(url)));
@@ -555,6 +598,10 @@ export function waitForDownload(tabId, timeoutMs, caller) {
       },
       supersede: () => waiter.fail(new Error("A newer wait for a download on this tab replaced this one")),
     };
+    const startedAt = Date.now();
+    setTimeout(() => {
+      takeEarly(waiter, startedAt).catch(logFailure("Handing out a download that started before the wait"));
+    }, Math.min(EARLY_GRACE_MS, timeoutMs / 2));
     const timer = setTimeout(() => waiter.fail(new Error("The tab started no download that completed in time")), timeoutMs);
     for (const older of waiters) if (older.tabId === tabId && older.claimed === null) older.supersede();
     waiters.add(waiter);

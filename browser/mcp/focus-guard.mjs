@@ -40,6 +40,8 @@ export function onEvent(event) {
   if (!enabled || (event.method !== "Page.windowOpen" && event.method !== "tabs.opened")) return;
   const input = inputs.get(event.tabId);
   if (!input?.app || BROWSER_BUNDLE.test(input.app) || Date.now() - input.at > AGENT_INPUT_WINDOW_MS) return;
+  // A tab the user opened there is their own doing.
+  if (event.method === "tabs.opened" && event.params?.byAgent === false) return;
   if (input.guarding) return;
   input.guarding = true;
   // The browser takes the front once per opening, within moments. One restore undoes it; after that,

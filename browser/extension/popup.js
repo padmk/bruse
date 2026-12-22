@@ -4,7 +4,7 @@
 
 import { ALL_TABS, accessMode, setAccessMode, setShared, sharedTabs } from "./access.js";
 import { isPaused, onPausedChange, setPaused } from "./pause.js";
-import { handoffOrigin, loadAgentState, waitingHandoffs } from "./agent-state.js";
+import { handoffOrigin, loadAgentState, userTookTab, waitingHandoffs } from "./agent-state.js";
 import { HANDOFF_REASONS, logFailure } from "./shared.js";
 
 // An element of popup.html, which has each one this script looks up.
@@ -36,13 +36,16 @@ let hasAgentTabs = false;
 let pending = 0;
 
 async function closingCount() {
-  const { tabs, pausedEnds } = await loadAgentState();
-  if (!pausedEnds.length) return 0;
+  const state = await loadAgentState();
+  if (!state.pausedEnds.length) return 0;
   const open = await chrome.tabs.query({ pinned: false });
-  return open.filter(({ id }) => {
-    const entry = id === undefined ? undefined : tabs[id];
-    return entry && pausedEnds.includes(entry.sessionId) && entry.mark !== "handoff" && entry.mark !== "deliverable";
-  }).length;
+  const closing = await Promise.all(open.map(async ({ id }) => {
+    if (id === undefined) return false;
+    const entry = state.tabs[id];
+    return entry && state.pausedEnds.includes(entry.sessionId) && entry.mark !== "handoff" && entry.mark !== "deliverable" &&
+      !await userTookTab(id, entry, state);
+  }));
+  return closing.filter(Boolean).length;
 }
 
 function renderStatus() {
@@ -264,7 +267,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && "agentState" in changes) renderRequests().catch(logFailure("Listing handoffs"));
 });
 chrome.tabs.onUpdated.addListener((_, changes) => {
-  if (paused && changes.pinned !== undefined) refreshCount().catch(logFailure("Counting tabs before resume"));
+  if (paused && (changes.pinned !== undefined || changes.groupId !== undefined)) refreshCount().catch(logFailure("Counting tabs before resume"));
   if (changes.url && !handoffs.hidden) renderRequests().catch(logFailure("Refreshing handoff origins"));
 });
 await renderRequests();

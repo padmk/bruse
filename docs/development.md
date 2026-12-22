@@ -20,15 +20,17 @@ MCP server (hub) ◀──WebSocket 127.0.0.1:47615──▶ extension ──chr
   no raw DevTools commands beyond the tab) and handles tab lifecycle, browser management, history and
   downloads. `cdp.js` relays DevTools Protocol commands through `chrome.debugger`, including the
   sessions of cross-origin frames (`frame-sessions.js` remembers which frame and tab each belongs to), and
-  tracks dialogs and console output. `sessions.js` keeps the tabs
+  tracks dialogs, console output and requests. A tab idle for two minutes loses its debugger but keeps
+  those records and the agent's emulation settings for the next attach. `sessions.js` keeps the tabs
   of all agent sessions in one tab group per window. `tab-metadata.js` uses the session queue for names, marks
   and handoff requests. Writes check that the tab still exists before and after saving. At startup
   the worker reconciles stored entries against open tabs. Only the popup can acknowledge a pending request, with its ID and current origin.
   While open, `popup.js` receives the verified connection state and pairing status over a popup-only runtime port.
   It reads tab access, pause and handoffs from the same stores the worker uses. The [artwork guide](brand/README.md)
   covers the two icon masters, the popup states and how to regenerate the PNGs.
-  `sessions.js` tracks tab ownership and closes unmarked, unpinned tabs when their session ends or the hub
-  stops listing the session for a while. Every tab close passes `closeTab` in `cdp.js`, which refuses a
+  `sessions.js` tracks tab ownership and closes unmarked tabs the user has not taken (`userTookTab` in
+  `agent-state.js`: pinned, moved out of the group they were put in, or in front) when their session ends or the hub
+  stops listing the session for a while. A tab group the browser refuses to change fails no call and is tried once more later. Every tab close passes `closeTab` in `cdp.js`, which refuses a
   pinned tab right before it goes; the `browser.manage` handler in `service-worker.js` refuses management
   calls that pin or unpin a tab, and those that would move, group or discard a pinned one. `downloads.js` pairs downloads with the tabs that started
   them, and `created-tabs.js` tells which tabs of a new window the window's creation opened. `shared.js` is the one owner of what the extension and the MCP server must agree on (hub

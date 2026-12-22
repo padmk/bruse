@@ -39,6 +39,15 @@ test("download attribute saves the attachment", async () => {
   const path = await download("first", "Download");
   assert.equal(readFileSync(path, "utf8"), "content 1");
 });
+test("a wait begun after the click that started the download gets it, unless the agent acts again", async () => {
+  await tab("early");
+  const before = count;
+  const path = lastJson(await session.js(`await early.playwright.getByRole("link", {name: "Download"}).click(); await new Promise((resolve) => setTimeout(resolve, 700)); nodeRepl.write(JSON.stringify(await (await early.playwright.waitForEvent("download", {timeoutMs: 8000})).path()));`));
+  assert.equal(readFileSync(path, "utf8"), `content ${before + 1}`);
+  await session.js(`await early.playwright.getByRole("link", {name: "Download"}).click(); await new Promise((resolve) => setTimeout(resolve, 700));`);
+  const next = await download("early", "Download");
+  assert.equal(readFileSync(next, "utf8"), `content ${before + 3}`);
+});
 // The new tab turns into the download and closes before its response can be held.
 test("blank attachment belongs to its opener", async () => {
   await tab("blank");
@@ -47,7 +56,7 @@ test("blank attachment belongs to its opener", async () => {
       `const waitBlank = blank.playwright.waitForEvent("download", {timeoutMs: 15000}); await blank.playwright.getByRole("link", {name: "Blank"}).click(); nodeRepl.write(JSON.stringify(await (await waitBlank).path()));`,
     ),
   );
-  assert.equal(readFileSync(path, "utf8"), "content 2");
+  assert.equal(readFileSync(path, "utf8"), `content ${count}`);
 });
 test("slow blank attachment belongs to its opener", async () => {
   await tab("slowBlank");
@@ -72,14 +81,15 @@ test("slow blank attachment without a referrer belongs to its opener", async () 
 test("tabs downloading the same URL receive their own files", async () => {
   await tab("left");
   await tab("right");
+  const before = count;
   const paths = lastJson(
     await session.js(
       `const a = left.playwright.waitForEvent("download"); const b = right.playwright.waitForEvent("download"); await left.playwright.getByRole("link", {name: "Download"}).click(); await right.playwright.getByRole("link", {name: "Download"}).click(); nodeRepl.write(JSON.stringify([await (await a).path(), await (await b).path()]));`,
     ),
   );
   assert.notEqual(paths[0], paths[1]);
-  assert.equal(readFileSync(paths[0], "utf8"), "content 3");
-  assert.equal(readFileSync(paths[1], "utf8"), "content 4");
+  assert.equal(readFileSync(paths[0], "utf8"), `content ${before + 1}`);
+  assert.equal(readFileSync(paths[1], "utf8"), `content ${before + 2}`);
 });
 test("download wait times out", async () => {
   await tab("idle");

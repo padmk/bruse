@@ -6,7 +6,7 @@
 import { PAUSED_ERROR, isPaused, onPausedChange, setPaused } from "./pause.js";
 import { FrameSessions } from "./frame-sessions.js";
 import { requireNotCancelled } from "./requests.js";
-import { LOAD_PAGE_HINT, PASSWORD_MANAGER_ELEMENTS, checkPdfSize, ignore, isPressInput, logFailure, unresponsivePageError } from "./shared.js";
+import { LOAD_PAGE_HINT, PASSWORD_MANAGER_ELEMENTS, checkPdfSize, ignore, isNewTabClick, isPressInput, logFailure, unresponsivePageError } from "./shared.js";
 
 /** @typedef {import("./shared.js").PageDialog} PageDialog */
 /** @typedef {import("./shared.js").FrameInfo} FrameInfo */
@@ -41,8 +41,8 @@ export async function hasNoPage(tabId) {
 
 /**
  * A request that has not finished: the child session it started in (null for the tab's own target), its
- * frame and URL.
- * @typedef {{ session: string | null, frameId: string | undefined, url: string }} InflightRequest
+ * frame, the document load it belongs to and its URL.
+ * @typedef {{ session: string | null, frameId: string | undefined, loaderId: string, url: string }} InflightRequest
  */
 /** @typedef {NetworkEntry & { id: string }} RequestEntry */
 /**
@@ -59,6 +59,9 @@ export async function hasNoPage(tabId) {
  * @property {Map<string, Omit<FrameInfo, "frameId">>} frames Cross-origin frames by frame ID
  * @property {RequestEntry[]} requests
  * @property {Map<string, InflightRequest>} inflight By request ID
+ * @property {number} lastLogAt The page's time of the latest message
+ * @property {number} loggedUntil Messages up to this time are recorded already (see resting)
+ * @property {Map<string, CommandParams>} overrides The agent's emulation settings by command (see resting)
  * @property {number} attachedAt
  * @property {number | null} networkActivityAt
  */
@@ -71,6 +74,13 @@ export async function hasNoPage(tabId) {
 
 /** @type {Map<number, DebuggerSession>} */
 const sessions = new Map();
+// What a tab detached for idleness keeps for its next attach: the messages and requests recorded, and the
+// agent's emulation settings (such as the viewport), which end with the debugger session. Any other end of
+// a debugger session (a pause, lost access, a crash, the tab's end) drops it.
+/** @typedef {Pick<DebuggerSession, "console" | "requests" | "overrides" | "loggedUntil">} RestingTab */
+/** @type {Map<number, RestingTab>} */
+const resting = new Map();
+
 /** @type {Set<CdpEventListener>} */
 const eventListeners = new Set();
 const frameSessions = new FrameSessions();
@@ -97,7 +107,7 @@ const closes = new Set();
 
 onPausedChange((paused) => {
   if (!paused) return;
-  for (const tabId of [...sessions.keys()]) detach(tabId).catch(ignore("detach catches its own failures"));
+  for (const tabId of [...sessions.keys(), ...resting.keys()]) detach(tabId).catch(ignore("detach catches its own failures"));
   for (const close of closes) close.paused = true;
 });
 
@@ -147,6 +157,11 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId: source }, name, data) =
   } else if (method === "Page.frameDetached") {
     // A frame that moves to another process ("swap") keeps loading there.
     if (params.reason !== "swap") dropRequests(session, (r) => r.frameId === params.frameId);
+  } else if (method === "Page.frameNavigated") {
+    // Requests of a document that was left report no end either. A new main document ends those of every
+    // frame of the page before it; its own requests carry its loader.
+    const { id, loaderId, parentId } = params.frame;
+    dropRequests(session, (r) => r.loaderId !== loaderId && ((!source && !parentId) || r.frameId === id));
   } else if (method === "Page.javascriptDialogOpening") {
     session.dialog = { type: params.type, message: params.message, defaultPrompt: params.defaultPrompt, url: params.url };
     for (const resolve of session.dialogWaiters.splice(0)) resolve();
@@ -176,15 +191,15 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId: source }, name, data) =
   } else if (method === "Runtime.consoleAPICalled") {
     if (!session.pageContexts.has(contextKey(params.executionContextId))) return;
     const message = params.args.map((arg) => arg.value ?? arg.description ?? arg.unserializableValue ?? "").join(" ");
-    pushConsole(session, params.type === "warning" ? "warn" : params.type, message, params.stackTrace?.callFrames?.[0]?.url);
+    pushConsole(session, params.timestamp, params.type === "warning" ? "warn" : params.type, message, params.stackTrace?.callFrames?.[0]?.url);
   } else if (method === "Runtime.exceptionThrown") {
     const details = params.exceptionDetails;
     if (details.executionContextId && !session.pageContexts.has(contextKey(details.executionContextId))) return;
-    pushConsole(session, "error", details.exception?.description ?? details.text, details.url);
+    pushConsole(session, params.timestamp, "error", details.exception?.description ?? details.text, details.url);
   } else if (method === "Network.requestWillBeSent") {
     // Keyed by request ID alone: a frame's document request can start in the parent's session and
     // finish in the session of the frame's new process.
-    session.inflight.set(params.requestId, { session: source ?? null, frameId: params.frameId, url: params.request.url });
+    session.inflight.set(params.requestId, { session: source ?? null, frameId: params.frameId, loaderId: params.loaderId, url: params.request.url });
     session.networkActivityAt = Date.now();
     session.requests.push({ id: params.requestId, method: params.request.method, url: params.request.url, type: params.type, timestamp: new Date().toISOString() });
     if (session.requests.length > MAX_REQUESTS) session.requests.shift();
@@ -200,7 +215,7 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId: source }, name, data) =
     const request = session.requests.findLast((r) => r.id === params.requestId);
     if (request) request.error = params.errorText;
   } else if (method === "Log.entryAdded") {
-    pushConsole(session, params.entry.level === "verbose" ? "debug" : params.entry.level, params.entry.text, params.entry.url);
+    pushConsole(session, params.entry.timestamp, params.entry.level === "verbose" ? "debug" : params.entry.level, params.entry.text, params.entry.url);
   }
   for (const listener of eventListeners) listener(...event);
 });
@@ -215,9 +230,12 @@ function dropRequests(session, matches) {
   }
 }
 
-/** @param {DebuggerSession} session @param {string} level @param {string} message @param {string | undefined} url */
-function pushConsole(session, level, message, url) {
-  session.console.push({ level, message, url, timestamp: new Date().toISOString() });
+// The page repeats its earlier messages to a debugger that attaches; those recorded before are left out.
+/** @param {DebuggerSession} session @param {number} at @param {string} level @param {string} message @param {string | undefined} url */
+function pushConsole(session, at, level, message, url) {
+  if (at <= session.loggedUntil) return;
+  session.lastLogAt = Math.max(session.lastLogAt, at);
+  session.console.push({ level, message, url, timestamp: new Date(at).toISOString() });
   if (session.console.length > MAX_CONSOLE_ENTRIES) session.console.shift();
 }
 
@@ -227,7 +245,10 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
   (async () => {
     const now = Date.now();
     for (const [tabId, session] of sessions) {
-      if (now - session.lastUsed > IDLE_DETACH_MS && !session.dialog) await detach(tabId);
+      if (now - session.lastUsed <= IDLE_DETACH_MS || session.dialog) continue;
+      const detached = detach(tabId);
+      resting.set(tabId, { console: session.console, requests: session.requests, overrides: session.overrides, loggedUntil: session.lastLogAt });
+      await detached;
     }
   })().catch(ignore("detach catches its own failures"));
 });
@@ -264,9 +285,11 @@ function rawSend(tabId, method, params = {}, sessionId, timeoutMs) {
 /** @type {Map<number, Promise<DebuggerSession>>} tabId -> the first attach while it is in flight */
 const attaching = new Map();
 
-// Concurrent commands for a tab share one attach.
 // The tab each frame session was attached in.
-chrome.tabs.onRemoved.addListener((tabId) => frameSessions.forgetTab(tabId));
+chrome.tabs.onRemoved.addListener((tabId) => {
+  frameSessions.forgetTab(tabId);
+  resting.delete(tabId);
+});
 /** @param {string} sessionId */
 function isLiveFrameSession(sessionId) {
   for (const session of sessions.values()) for (const frame of session.frames.values()) if (frame.sessionId === sessionId) return true;
@@ -276,6 +299,11 @@ function isLiveFrameSession(sessionId) {
 // The tabs the debugger is attached to.
 export function attachedTabIds() {
   return [...sessions.keys()];
+}
+
+// The tabs it left for idleness, with what they keep (see resting).
+export function restingTabIds() {
+  return [...resting.keys()];
 }
 
 // Whether the agent session behind a command may use the tab now, or, for the extension's own work,
@@ -313,6 +341,7 @@ async function requireDebugAccess(tabId, caller) {
   if (!allowed) throw new Error(NO_ACCESS);
 }
 
+// Concurrent commands for a tab share one attach.
 /** @param {number} tabId @returns {Promise<DebuggerSession>} */
 function attach(tabId) {
   const existing = sessions.get(tabId);
@@ -350,7 +379,7 @@ async function attachNow(tabId) {
     reattached = true;
   }
   /** @type {DebuggerSession} */
-  const session = { lastUsed: Date.now(), dialog: null, console: [], dialogWaiters: [], crashWaiters: [], objectGroups: new Map(), pageContexts: new Map(), frames: new Map(), requests: [], inflight: new Map(), attachedAt: Date.now(), networkActivityAt: null };
+  const session = { lastUsed: Date.now(), dialog: null, console: [], dialogWaiters: [], crashWaiters: [], objectGroups: new Map(), pageContexts: new Map(), frames: new Map(), requests: [], inflight: new Map(), loggedUntil: 0, overrides: new Map(), ...resting.get(tabId), lastLogAt: resting.get(tabId)?.loggedUntil ?? 0, attachedAt: Date.now(), networkActivityAt: null };
   sessions.set(tabId, session);
   // A pause or a change of access that came while the attach was in flight found no session to detach;
   // one that comes from now on finds this one.
@@ -365,6 +394,7 @@ async function attachNow(tabId) {
     await detach(tabId);
     throw new Error(NO_PAGE);
   }
+  resting.delete(tabId);
   // After a service worker restart the session is still attached but its state is gone. Turning
   // auto-attach and Runtime off first makes the browser report frames and execution contexts again.
   if (reattached) {
@@ -382,6 +412,7 @@ async function attachNow(tabId) {
     rawSend(tabId, "Accessibility.enable"),
     rawSend(tabId, "Page.setWebLifecycleState", { state: "active" }),
     rawSend(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true }),
+    ...[...session.overrides].map(([method, params]) => rawSend(tabId, method, params)),
   ]).catch(ignore("a domain that cannot be enabled reports less; the commands that need it fail on their own"));
   // A page that opened a JavaScript dialog while no debugger was attached reports it now and completes
   // the other commands only once the dialog is answered; the session is ready for that answer.
@@ -395,6 +426,7 @@ async function attachNow(tabId) {
 /** @param {number} tabId */
 export async function detach(tabId) {
   sessions.delete(tabId);
+  resting.delete(tabId);
   await chrome.debugger.detach({ tabId }).catch(ignore("the debugger is detached already, or the tab is gone"));
 }
 
@@ -691,21 +723,26 @@ const interceptTimers = new Map();
 
 /** @type {Map<number, number>} tab id -> when the agent last pressed a button or key in it */
 const agentInputAt = new Map();
+/** @type {Map<number, number>} tab id -> when the agent last did so or navigated it */
+const agentActedAt = new Map();
 
-/** @type {Set<(tabId: number, sessionId: string | null) => void>} */
+/** @typedef {(tabId: number, sessionId: string | null, newTab: boolean) => void} PressListener */
+/** @type {Set<PressListener>} */
 const pressListeners = new Set();
 
-// Calls `listener(tabId, sessionId)` for each mouse button or key press the debugger sends for an agent.
-/** @param {(tabId: number, sessionId: string | null) => void} listener */
+// Calls `listener(tabId, sessionId, newTab)` for each mouse button or key press the debugger sends for an
+// agent; `newTab` tells whether it is a click that opens a link in a new tab.
+/** @param {PressListener} listener */
 export function onAgentPress(listener) {
   pressListeners.add(listener);
 }
 
-/** @param {number} tabId @param {Caller} caller */
-function notePress(tabId, caller) {
+/** @param {number} tabId @param {Caller} caller @param {boolean} newTab */
+function notePress(tabId, caller, newTab) {
   agentInputAt.set(tabId, Date.now());
+  agentActedAt.set(tabId, Date.now());
   const sessionId = "session" in caller ? caller.session : null;
-  for (const listener of pressListeners) listener(tabId, sessionId);
+  for (const listener of pressListeners) listener(tabId, sessionId, newTab);
 }
 
 // Milliseconds since the agent last pressed a mouse button or key in the tab (Infinity if never).
@@ -715,7 +752,16 @@ export function sinceAgentInput(tabId) {
   return at === undefined ? Infinity : Date.now() - at;
 }
 
-chrome.tabs.onRemoved.addListener((tabId) => agentInputAt.delete(tabId));
+// Whether the agent pressed a button or key in the tab, or navigated it, since `time`.
+/** @param {number} tabId @param {number} time */
+export function agentActedSince(tabId, time) {
+  return (agentActedAt.get(tabId) ?? -Infinity) >= time;
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  agentInputAt.delete(tabId);
+  agentActedAt.delete(tabId);
+});
 
 // Runs a CDP command on a tab, attaching first when needed. When another extension's frame blocks
 // debugger access, the frame is removed and the command retried (see withDebuggerAccess). `timeoutMs`
@@ -960,8 +1006,15 @@ async function sendChecked(tabId, session, method, params, sessionId, timeoutMs,
   }
   // A press counts as the agent's once it goes out: not when it was refused, nor when it is skipped
   // behind a dialog.
-  if (isPressInput(method, params) && !session.dialog) notePress(tabId, caller);
-  return executeWithDialog(tabId, session, method, params, sessionId, timeoutMs);
+  if (isPressInput(method, params) && !session.dialog) notePress(tabId, caller, isNewTabClick(method, params));
+  if (method === "Page.navigate" && caller !== EXTENSION_WORK) agentActedAt.set(tabId, Date.now());
+  const result = await executeWithDialog(tabId, session, method, params, sessionId, timeoutMs);
+  const [, action, setting] = /^Emulation\.(set|clear)(\w+)$/.exec(method) ?? [];
+  if (setting && !sessionId) {
+    if (action === "set") session.overrides.set(method, params ?? {});
+    else session.overrides.delete(`Emulation.set${setting}`);
+  }
+  return result;
 }
 
 /** @param {DebuggerSession} session @param {string} method */
@@ -1039,10 +1092,10 @@ export function openDialog(tabId) {
 
 /** @param {number} tabId @returns {ConsoleEntry[]} */
 export function consoleLogs(tabId) {
-  return sessions.get(tabId)?.console ?? [];
+  return (sessions.get(tabId) ?? resting.get(tabId))?.console ?? [];
 }
 
 /** @param {number} tabId @returns {NetworkEntry[]} */
 export function networkRequests(tabId) {
-  return (sessions.get(tabId)?.requests ?? []).map(({ id, ...request }) => request);
+  return ((sessions.get(tabId) ?? resting.get(tabId))?.requests ?? []).map(({ id, ...request }) => request);
 }

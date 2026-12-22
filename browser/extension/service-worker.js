@@ -3,10 +3,10 @@
 // logic lives in the MCP server.
 
 import { ALL_TABS, accessMode, anyoneMayAccess, audienceOf, bothAudiences, endShareOfClosedTab, existingTab, mayAccess, mayRearrange, requireAccess, requireAgentEffect, requireOwnTab, seesWindow, visibleTabs } from "./access.js";
-import { attachedTabIds, cdp, closeTab, consoleLogs, detach, hasNoPage, networkRequests, onCdpEvent, openDialog, pinnedError, setDebugGate, tabState } from "./cdp.js";
+import { attachedTabIds, cdp, closeTab, consoleLogs, detach, hasNoPage, networkRequests, onCdpEvent, openDialog, pinnedError, restingTabIds, setDebugGate, tabState } from "./cdp.js";
 import { waitForDownload } from "./downloads.js";
 import { PAUSED_ERROR, isPaused } from "./pause.js";
-import { agentTabs, createAgentTab, createAgentTabs, endSession, onTabOpened, openingSession, setLiveSessions } from "./sessions.js";
+import { agentTabs, createAgentTab, createAgentTabs, endSession, noteRearranged, onTabOpened, openingSession, setLiveSessions } from "./sessions.js";
 import { finishHandoff, markTab, nameTab, requestHandoff } from "./tab-metadata.js";
 import { tabsOpenedByWindowCreate } from "./created-tabs.js";
 import { checkPageUrl, checkRequest, checkTab } from "./guard.js";
@@ -380,7 +380,12 @@ const handlers = {
     return cdp(tabId, method, params, sessionId, timeoutMs, ends ? { ...request, rearranges: true } : request);
   },
   "page.state": ({ tabId }, request) => tabState(tabId, request),
-  "page.console": ({ tabId }) => consoleLogs(tabId),
+  // The page reports what it logged before only once the debugger is attached.
+  "page.console": async ({ tabId }, request) => {
+    await tabState(tabId, request).catch(ignore("a tab the debugger cannot attach to has the messages recorded so far"));
+    await requireAgentEffect(request, { reach: [tabId] });
+    return consoleLogs(tabId);
+  },
   "page.network": ({ tabId }) => networkRequests(tabId),
 
   "history.search": async ({ text = "", startTime, endTime, maxResults = 100 }) => {
@@ -411,8 +416,11 @@ const handlers = {
     // Refused before any of its own preparation, and checked again right before it takes effect.
     await gate();
     const own = OPENING_METHODS[`${namespace}.${method}`] ?? CLOSING_METHODS[`${namespace}.${method}`] ?? LEAVING_METHODS[`${namespace}.${method}`];
-    const result = own ? own(request, call, gate) : gate().then(() => managementCall(namespace, method)(...call));
-    return withoutHiddenTabs(request.session, namespace, await result);
+    const result = await (own ? own(request, call, gate) : gate().then(() => managementCall(namespace, method)(...call)));
+    // A group moved to another window may get a new ID there.
+    const moved = namespace === "tabGroups" && method === "move" && isRecord(result) && typeof result.id === "number" ? (await chrome.tabs.query({ groupId: result.id })).map(idOf) : [];
+    if (needs.rearrange.length || moved.length) await noteRearranged([...needs.rearrange, ...moved]);
+    return withoutHiddenTabs(request.session, namespace, result);
   },
 
   // Picks up edited extension files without visiting the extensions page.
@@ -754,7 +762,7 @@ setDebugGate((tabId, caller) => {
 // A tab no session may reach keeps no debugger attached: after the user stops sharing it, switches to
 // "agent tabs" or a session ends, it is detached at once.
 async function detachUnreachable() {
-  for (const tabId of attachedTabIds()) if (!(await anyoneMayAccess(tabId))) await detach(tabId);
+  for (const tabId of [...attachedTabIds(), ...restingTabIds()]) if (!(await anyoneMayAccess(tabId))) await detach(tabId);
 }
 chrome.storage.onChanged.addListener((changes, area) => {
   if ((area === "session" && "sharedTabs" in changes) || (area === "local" && "accessMode" in changes)) detachUnreachable().catch(logFailure("Detaching the debugger from tabs no session may use"));

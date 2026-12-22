@@ -5,7 +5,7 @@
 // While the user has paused agents no session's tabs close: a session that ends then keeps its tabs
 // until the user resumes, so the user can look at what was done.
 
-import { loadAgentState as load, saveAgentState as save } from "./agent-state.js";
+import { loadAgentState as load, saveAgentState as save, userTookTab } from "./agent-state.js";
 import { anyoneMayAccess } from "./access.js";
 import { closeTab, detach, onAgentPress, onCdpEvent, sinceAgentInput } from "./cdp.js";
 import { PAUSED_ERROR, isPaused, onPausedChange } from "./pause.js";
@@ -80,11 +80,12 @@ const openedListeners = new Set();
 /** @type {Map<number, number[]>} */
 const agentAncestorsOf = new Map(); // tab id -> tabs whose agent actions led to it, nearest first
 
-// A page opened a tab from an agent action when both hold: the page itself reported the opening
-// (Page.windowOpen: a link click or window.open, unlike the browser's own context menu commands) and
-// the agent pressed a button or key in that tab just before, and that tab is not the one the user is
-// looking at (the active tab of the focused window, where a click may be the user's). Other tabs
-// opened from agent pages stay the user's.
+// A page opened a tab from an agent action when all of this holds: the page itself reported the opening
+// (Page.windowOpen: a link click or window.open, unlike the browser's own context menu commands) or the
+// agent's press was a click that opens a link in a new tab (with Command or Ctrl or the middle button,
+// which the page does not report), the agent pressed a button or key in that tab just before, and that
+// tab is not the one the user is looking at (the active tab of the focused window, where a click may be
+// the user's). Other tabs opened from agent pages stay the user's.
 const WINDOW_OPEN_MATCH_MS = 2_000;
 /** @typedef {{ url: string, at: number, sessionId: string | null }} PageOpen */
 /** @type {Map<number, PageOpen[]>} */
@@ -131,13 +132,18 @@ export function onTabOpened(listener) {
 // hides another's.
 /** @type {Map<number, Map<string, number>>} */
 const inputSessions = new Map(); // tab id -> Map session id -> time of its latest press
+// The latest click of a session that opens a link in a new tab, by tab; each accounts for one opening.
+/** @type {Map<number, { sessionId: string, at: number }>} */
+const newTabClicks = new Map();
 
 /**
  * @param {number} tabId
  * @param {string | null} sessionId
+ * @param {boolean} newTab
  */
-function noteAgentInput(tabId, sessionId) {
+function noteAgentInput(tabId, sessionId, newTab) {
   if (!sessionId) return;
+  if (newTab) newTabClicks.set(tabId, { sessionId, at: Date.now() });
   let presses = inputSessions.get(tabId);
   if (!presses) inputSessions.set(tabId, (presses = new Map()));
   presses.set(sessionId, Date.now());
@@ -185,6 +191,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   setTimeout(() => openedFor.delete(tabId), REMOVED_TAB_MEMORY_MS);
   pageOpens.delete(tabId);
   inputSessions.delete(tabId);
+  newTabClicks.delete(tabId);
 });
 
 chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
@@ -196,18 +203,23 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
  * @param {{ sourceTabId: number, tabId: number, url: string }} details
  */
 async function recordOpenedTab({ sourceTabId, tabId, url }) {
+  const clickedAt = Date.now();
   const source = await chrome.tabs.get(sourceTabId).catch(() => null);
   const sourceInFront = source?.active && (await chrome.windows.get(source.windowId).catch(() => null))?.focused;
   const recentInput = sinceAgentInput(sourceTabId) < AGENT_INPUT_WINDOW_MS && !sourceInFront;
+  const newTabClick = newTabClicks.get(sourceTabId);
   // The page's report may arrive just after the browser's.
   let reported = takePageOpen(sourceTabId, url);
   if (!reported && recentInput) {
     await new Promise((resolve) => setTimeout(resolve, 300));
     reported = takePageOpen(sourceTabId, url);
   }
-  const byAgent = recentInput && Boolean(reported);
+  // Without a report the opening is the browser's answer to the agent's click for a new tab, if there was one.
+  const clicked = !reported && recentInput && newTabClick && clickedAt - newTabClick.at < AGENT_INPUT_WINDOW_MS ? newTabClick : null;
+  if (clicked && newTabClicks.get(sourceTabId) === clicked) newTabClicks.delete(sourceTabId);
+  const byAgent = recentInput && Boolean(reported ?? clicked);
   // The session recorded with the page's report; an opening it could not attribute has no owner.
-  const reportedSession = reported?.sessionId ?? null;
+  const reportedSession = (reported ?? clicked)?.sessionId ?? null;
   if (byAgent) agentAncestorsOf.set(tabId, [sourceTabId, ...agentOpenerChain(sourceTabId)].slice(0, 8));
   // The new tab gets its owner before listeners hear of it, so the report goes to that session.
   const owned = byAgent
@@ -247,7 +259,7 @@ async function keepInBackground(tabId, sourceTabId, sessionId, state) {
   if (!tab || !source) return;
   if (tab.windowId !== source.windowId) await chrome.tabs.move(tabId, { windowId: source.windowId, index: -1 }).catch(ignore("a tab left in another window still works for the agent"));
   const groupId = await agentGroup(source.windowId, state);
-  if (groupId !== undefined) await chrome.tabs.group({ tabIds: [tabId], groupId }).catch(ignore("ownership does not depend on the group; the tab may also have closed"));
+  if (groupId !== undefined) await chrome.tabs.group({ tabIds: [tabId], groupId }).then(() => placed(state, [tabId], groupId), ignore("ownership does not depend on the group; the tab may also have closed"));
   // The browser may activate the new tab before or after it is reported; for a moment, any activation of
   // it is undone in favor of the tab the user had.
   const windowId = source.windowId;
@@ -280,7 +292,6 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
   currentActive.set(windowId, tabId);
 });
 
-// The window's agent group, if it still exists there.
 // Agent tabs are always in the background, which is where the browser discards tabs first to free
 // memory; a discarded tab loses its page and what the agent typed into it.
 /** @param {number} tabId */
@@ -288,6 +299,29 @@ function keepLoaded(tabId) {
   chrome.tabs.update(tabId, { autoDiscardable: false }).catch(ignore("a tab that closed needs no protection from discarding"));
 }
 
+// Records the group the tabs were put in, so that one the user moves out of it is told apart (userTookTab).
+/** @param {AgentState} state @param {number[]} tabIds @param {number} groupId */
+async function placed(state, tabIds, groupId) {
+  for (const tabId of tabIds) if (state.tabs[tabId]) state.tabs[tabId].groupId = groupId;
+  await save(state);
+}
+
+/**
+ * Records where an agent's own rearranging left the tabs it owns, which is no move by the user.
+ * @param {number[]} tabIds
+ */
+export function noteRearranged(tabIds) {
+  return serialized(async () => {
+    const state = await load();
+    for (const tabId of tabIds) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (tab && state.tabs[tabId]) state.tabs[tabId].groupId = tab.groupId;
+    }
+    await save(state);
+  });
+}
+
+// The window's agent group, if it still exists there.
 /**
  * @param {number} windowId
  * @param {AgentState} state
@@ -384,11 +418,11 @@ async function closeTabsOfEndedSession(state, sessionId, tabIds) {
 // A tab that was gone already is in neither list.
 /**
  * @param {number[]} tabIds
- * @param {() => Promise<void>} [check]
+ * @param {(tabId: number) => Promise<void>} [check]
  * @returns {Promise<{ closed: number[], open: number[], error: unknown, refusedForPause: boolean }>}
  */
 async function closeTabs(tabIds, check) {
-  const errors = await Promise.all(tabIds.map((tabId) => closeTab(tabId, { check }).then(() => null, (/** @type {unknown} */ error) => error)));
+  const errors = await Promise.all(tabIds.map((tabId) => closeTab(tabId, { check: check && (() => check(tabId)) }).then(() => null, (/** @type {unknown} */ error) => error)));
   /** @type {number[]} */
   const closed = [];
   /** @type {number[]} */
@@ -439,30 +473,49 @@ async function groupAgentTabsNow(tabIds, sessionId) {
     state.tabs[tabId] = { sessionId, mark: null };
     keepLoaded(tabId);
   }
-  try {
-    /** @type {Map<number, [number, ...number[]]>} */
-    const byWindow = new Map();
-    for (const tab of await Promise.all(tabIds.map((tabId) => chrome.tabs.get(tabId).catch(() => null)))) {
-      if (tab?.id === undefined) continue;
-      const ids = byWindow.get(tab.windowId);
-      if (ids) ids.push(tab.id);
-      else byWindow.set(tab.windowId, [tab.id]);
+  await save(state);
+  // The group only tidies the tab strip. The browser refuses to change the strip while the user drags a
+  // tab, for example, and the tab works without the group, so that fails no call and is tried again later.
+  await putInGroups(tabIds, state).catch((error) => {
+    console.warn(`Grouping agent tabs failed: ${errorMessage(error)}`);
+    setTimeout(() => {
+      serialized(async () => {
+        const current = await load();
+        const tabs = await Promise.all(tabIds.map((tabId) => chrome.tabs.get(tabId).catch(() => null)));
+        // A tab the user pinned or grouped meanwhile stays where they put it.
+        const loose = tabs.flatMap((tab) => (tab?.id !== undefined && !tab.pinned && tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE ? [tab.id] : []));
+        await putInGroups(loose.filter((tabId) => current.tabs[tabId]?.sessionId && current.tabs[tabId].groupId === undefined), current);
+      }).catch(logFailure("Grouping agent tabs again"));
+    }, REGROUP_DELAY_MS);
+  });
+}
+
+const REGROUP_DELAY_MS = 3_000;
+
+/** @param {number[]} tabIds @param {AgentState} state */
+async function putInGroups(tabIds, state) {
+  /** @type {Map<number, [number, ...number[]]>} */
+  const byWindow = new Map();
+  for (const tab of await Promise.all(tabIds.map((tabId) => chrome.tabs.get(tabId).catch(() => null)))) {
+    if (tab?.id === undefined) continue;
+    const ids = byWindow.get(tab.windowId);
+    if (ids) ids.push(tab.id);
+    else byWindow.set(tab.windowId, [tab.id]);
+  }
+  for (const [windowId, ids] of byWindow) {
+    // Only a normal window has a tab strip with groups; the tab of a popup window is the session's all the same.
+    if ((await chrome.windows.get(windowId).catch(() => null))?.type !== "normal") continue;
+    const groupId = await agentGroup(windowId, state);
+    if (groupId !== undefined) {
+      await chrome.tabs.group({ tabIds: ids, groupId });
+      await placed(state, ids, groupId);
+    } else {
+      const created = await chrome.tabs.group({ tabIds: ids, createProperties: { windowId } });
+      state.windowGroups[windowId] = created;
+      await placed(state, ids, created);
+      // Collapsed, so that the tabs of several agent sessions take one chip in the user's tab strip.
+      await chrome.tabGroups.update(created, { title: GROUP_TITLE, color: GROUP_COLOR, collapsed: true });
     }
-    for (const [windowId, ids] of byWindow) {
-      // Only a normal window has a tab strip with groups; the tab of a popup window is the session's all the same.
-      if ((await chrome.windows.get(windowId).catch(() => null))?.type !== "normal") continue;
-      const groupId = await agentGroup(windowId, state);
-      if (groupId !== undefined) {
-        await chrome.tabs.group({ tabIds: ids, groupId });
-      } else {
-        const created = await chrome.tabs.group({ tabIds: ids, createProperties: { windowId } });
-        // Collapsed, so that the tabs of several agent sessions take one chip in the user's tab strip.
-        await chrome.tabGroups.update(created, { title: GROUP_TITLE, color: GROUP_COLOR, collapsed: true });
-        state.windowGroups[windowId] = created;
-      }
-    }
-  } finally {
-    await save(state);
   }
 }
 
@@ -474,7 +527,7 @@ export async function agentTabs() {
 
 
 // Closes the session's unmarked tabs (those it opened and those its pages opened) and forgets the
-// session. Its marked and pinned tabs leave the agent group: they are the user's now. When no live session has a
+// session. Its marked tabs and those the user took (userTookTab) leave the agent group: they are the user's now. When no live session has a
 // tab in a window's group anymore, the remaining tabs (ones the user moved there or opened from an agent
 // page) leave it too, so the group goes away. While agents are paused, a session that owns tabs is only
 // noted as ended (pausedEnds), and all this happens when the user resumes.
@@ -503,8 +556,15 @@ async function endSessionNow(sessionId, cause, superseded = () => false) {
     if (endedSessions.get(sessionId) === cause) endedSessions.delete(sessionId);
   };
   const state = await load();
-  // A tab the user pinned is kept like a marked one; closeTab would refuse it anyway.
-  const pinned = new Set((await chrome.tabs.query({ pinned: true })).map((tab) => tab.id));
+  // A tab the user took is kept like a marked one.
+  /** @type {Set<number>} */
+  const taken = new Set();
+  /** @param {number} tabId @param {AgentTabEntry} entry */
+  const checkTaken = async (tabId, entry) => {
+    if (await userTookTab(tabId, entry, state)) taken.add(tabId);
+    return taken.has(tabId);
+  };
+  await Promise.all(Object.entries(state.tabs).filter(([, entry]) => entry.sessionId === sessionId && !isKept(entry.mark)).map(([tabId, entry]) => checkTaken(Number(tabId), entry)));
   if (await isPaused()) return keepUntilResume(state, sessionId, cause);
   if (superseded()) {
     forget();
@@ -521,7 +581,7 @@ async function endSessionNow(sessionId, cause, superseded = () => false) {
   const ended = {};
   for (const [tabId, entry] of Object.entries(state.tabs)) {
     if (entry.sessionId !== sessionId) continue;
-    if (isKept(entry.mark) || pinned.has(Number(tabId))) kept.push(Number(tabId));
+    if (isKept(entry.mark) || taken.has(Number(tabId))) kept.push(Number(tabId));
     else toClose.push(Number(tabId));
     ended[tabId] = entry;
     state.closing[tabId] = entry;
@@ -552,9 +612,13 @@ async function endSessionNow(sessionId, cause, superseded = () => false) {
     return keepUntilResume(state, sessionId, cause);
   }
   if (superseded()) return undo([]);
-  const { closed, open, error, refusedForPause } = await closeTabs(toClose, async () => {
+  const { closed, open: left, error, refusedForPause } = await closeTabs(toClose, async (tabId) => {
     if (superseded()) throw new Error("The session was reported live again");
+    // The user may turn to the tab while its close is prepared.
+    if (await checkTaken(tabId, ended[tabId])) throw new Error("The user took this tab");
   });
+  const open = left.filter((tabId) => !taken.has(tabId));
+  kept.push(...left.filter((tabId) => taken.has(tabId)));
   if (superseded()) return undo(closed);
   if (open.length && (refusedForPause || (await isPaused()))) {
     restore(closed);

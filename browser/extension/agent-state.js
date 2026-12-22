@@ -54,6 +54,7 @@ function tabEntries(value) {
     const sessionId = stringOrNull(entry.sessionId);
     entries[tabId] = { sessionId, mark: stringOrNull(entry.mark) };
     if (sessionId && isTabName(entry.name)) entries[tabId].name = entry.name;
+    if (typeof entry.groupId === "number") entries[tabId].groupId = entry.groupId;
     if (sessionId && entry.mark === "handoff" && isRecord(handoff) && typeof handoff.id === "string" && isHandoffReason(handoff.reason) && typeof handoff.done === "boolean") {
       entries[tabId].handoff = { id: handoff.id, reason: handoff.reason, done: handoff.done };
     }
@@ -99,6 +100,26 @@ export function saveAgentState(state) {
  */
 export async function tabOwner(tabId) {
   return (await loadAgentState()).tabs[tabId]?.sessionId ?? null;
+}
+
+/**
+ * Whether the user took an agent's tab for themselves: pinned it, moved it out of the group Bruse or the
+ * agent put it in, or has it in front of them. A tab in front is the active one of the focused window, or
+ * of any window that also holds tabs of no session, where agents open tabs in the background only and may
+ * not switch them. Such a tab may hold what the user typed, so it stays open when its session ends.
+ * @param {number} tabId
+ * @param {AgentTabEntry} entry
+ * @param {AgentState} state
+ * @returns {Promise<boolean>}
+ */
+export async function userTookTab(tabId, entry, state) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) return false;
+  if (tab.pinned || (entry.groupId !== undefined && tab.groupId !== entry.groupId)) return true;
+  if (!tab.active) return false;
+  if ((await chrome.windows.get(tab.windowId).catch(() => null))?.focused) return true;
+  const others = await chrome.tabs.query({ windowId: tab.windowId });
+  return others.some(({ id }) => id !== undefined && !state.tabs[id]?.sessionId && !state.closing[id]?.sessionId);
 }
 
 export async function waitingHandoffs() {

@@ -327,6 +327,8 @@ The `js` tool repeats these rules in its documentation, which the first call ret
   - Pinned tabs stay open. In every access mode, agents cannot close, unpin, move to another window,
     group, crash or discard a tab you pinned, or close a window that holds one, and they cannot pin tabs
     themselves. An agent tab you pin stays when its session ends. Page scripts can still call `window.close()`, as above.
+  - An agent tab you make your own stays when its session ends, with what you typed in it: one you move
+    out of its tab group, or have in front of you at that moment.
 
   Under **Access** in the popup you can let agents use all tabs instead. Shares end when the browser
   restarts. A shared tab is shared with every agent session, not with one, and nothing locks it to one
@@ -423,8 +425,10 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 - Agent tabs open without focus in the window's grey "Bruse" tab group, which all agent sessions share and
   which starts collapsed, so that many sessions' tabs take one chip in the tab strip;
   the extension remembers which session owns each tab, also across extension reloads. When a session
-  ends, its unmarked tabs close, including tabs its pages opened in response to the agent's input: the
-  page reported the opening (`Page.windowOpen`) right after the agent's input, and the browser
+  ends, its unmarked tabs close, unless you took them (pinned them, moved them out of the group or have
+  them in front of you). They include tabs its pages opened in response to the agent's input: the
+  page reported the opening (`Page.windowOpen`) within 5 s of the agent's input, or the agent clicked for
+  a new tab (with Command, Ctrl or the middle button), and the browser
   reported the new tab with its opener (`webNavigation.onCreatedNavigationTarget`), so tool results
   name the exact new tab. Tabs the user opens from an agent page, for example from its context menu,
   stay the user's. `markDeliverable()` and `markHandoff()` keep a tab, which then leaves the group.

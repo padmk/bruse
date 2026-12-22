@@ -112,7 +112,11 @@ export function isHandoffReason(reason) {
 export function isTabName(name) {
   return typeof name === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name);
 }
-/** @typedef {{ sessionId: string | null, mark: string | null, handoff?: Handoff, name?: string }} AgentTabEntry */
+/**
+ * A tab of an agent session. `groupId` is the tab group Bruse or the agent last put it in, so that a tab
+ * found elsewhere is one the user moved (see userTookTab in agent-state.js).
+ * @typedef {{ sessionId: string | null, mark: string | null, handoff?: Handoff, name?: string, groupId?: number }} AgentTabEntry
+ */
 /** @typedef {{ id: string, url?: string, title?: string, lastVisitTime?: number, visitCount?: number, typedCount?: number }} HistoryEntry */
 /** @typedef {{ path: string, url: string, mime: string }} DownloadInfo */
 
@@ -276,8 +280,10 @@ export const MANAGEMENT_METHODS = {
   bookmarks: ["search", "getTree", "getChildren", "getRecent", "get", "create", "update", "move", "remove", "removeTree"],
 };
 
-// How long after the agent's input in a tab an opening by its page counts as caused by that input.
-export const AGENT_INPUT_WINDOW_MS = 1_500;
+// How long after the agent's input in a tab an opening by its page counts as caused by that input: as long
+// as Chromium lets a page open a window after a click or key press (its transient user activation), since a
+// page may first wait for its server.
+export const AGENT_INPUT_WINDOW_MS = 5_000;
 
 // Input that can make a page open a tab or window: a pressed mouse button or key. Pointer moves and
 // inserted text cannot.
@@ -285,6 +291,17 @@ export const AGENT_INPUT_WINDOW_MS = 1_500;
 export function isPressInput(cdpMethod, params) {
   const type = params?.type;
   return (cdpMethod === "Input.dispatchMouseEvent" && type === "mousePressed") || (cdpMethod === "Input.dispatchKeyEvent" && (type === "keyDown" || type === "rawKeyDown"));
+}
+
+// CDP's modifier bits for Ctrl and Command.
+const CTRL_OR_META = 2 | 4;
+
+// Whether a press asks the browser itself to open a link in a new tab (a click with Command or Ctrl or with
+// the middle button). The page then reports no opening.
+/** @param {string} cdpMethod @param {{ button?: unknown, modifiers?: unknown } | null | undefined} params */
+export function isNewTabClick(cdpMethod, params) {
+  if (cdpMethod !== "Input.dispatchMouseEvent") return false;
+  return params?.button === "middle" || (params?.button === "left" && (Number(params.modifiers ?? 0) & CTRL_OR_META) !== 0);
 }
 
 // Element names of password managers' in-page UI (menu wrappers, buttons), as the source of a regular

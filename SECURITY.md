@@ -64,7 +64,8 @@ A tab the user pinned never closes through Bruse: every close (the tab API, mana
 `windows.remove`, raw `Page.close`, session cleanup) passes one check in the extension right before the
 tab goes, which refuses a pinned tab. A window that holds a pinned tab is refused whole, and management
 calls that would unpin a pinned tab (unpinning, moving it to another window, grouping) or discard it are
-refused too. Agents cannot pin tabs either, so a pinned tab is always one the user pinned. `window.close()` from page JavaScript is outside this check, as below.
+refused too. Agents cannot pin tabs either, so a pinned tab is always one the user pinned. A session's end also leaves open a tab the user moved
+out of its group or has in front (the active tab of the focused window, or of a window that holds tabs of no session). `window.close()` from page JavaScript is outside this check, as below.
 Reloading and navigating shared tabs are allowed. Page JavaScript can call `window.close()` when
 Chromium permits it, including code evaluated by an agent or triggered through page input. Sharing
 allows that JavaScript, so it does not guarantee that the tab stays open. Replacing `window.close`

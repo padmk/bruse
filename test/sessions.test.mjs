@@ -13,6 +13,8 @@ before(async () => {
     "/link": "<title>Link child</title>",
     "/popup": "<title>Popup child</title>",
     "/page": "<title>Page</title>",
+    "/draft": '<title>Draft</title><textarea></textarea><script>addEventListener("beforeunload", (event) => event.preventDefault())</script>',
+    "/late-opener": '<title>Late opener</title><button onclick="setTimeout(() => window.open(\'/popup?late\'), 2000)">Open later</button>',
     "/slow-opener": '<title>Slow opener</title><a href="/slow" target="_blank">Open slow</a>',
     // Answers only when the test lets it, so the tab opened to it stays on its first navigation.
     "/slow": (req, res) => slowResponses.push(() => res.writeHead(200, { "content-type": "text/html" }).end("<title>Slow</title>")),
@@ -41,6 +43,79 @@ test("session closes its agent tabs and retains marked tabs", async () => {
   await waitPage(a, false);
   assert.equal(await present(b), true);
   assert.equal(await present(c), true);
+});
+
+// The user's own handling of a tab, which the test does through the extension's popup page.
+const tabOf = (u) => until(() => env.inPopup(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === ${JSON.stringify(u)}))`), { message: `${u} in the tabs API` });
+
+test("a tab the user took out of the group or has in front stays open with its text when the session ends", async () => {
+  const s = await env.session();
+  const [ungrouped, viewed, regrouped, left] = ["ungrouped", "viewed", "regrouped", "left"].map((name) => url(`/draft?${name}`));
+  await s.js(`const tabs = []; for (const u of ${JSON.stringify([ungrouped, viewed, regrouped, left])}) { const tab = await cua.createBrowserTab("1", u, { emit: false }); await tab.playwright.locator("textarea").fill("kept"); tabs.push(tab); }`);
+  const ids = {};
+  for (const u of [ungrouped, viewed, regrouped, left]) {
+    const tab = await tabOf(u);
+    ids[u] = tab.id;
+    assert.notEqual(tab.groupId, -1, `${u} starts in the agent group`);
+  }
+  await env.inPopup(`chrome.tabs.ungroup(${ids[ungrouped]})`);
+  await env.inPopup(`chrome.tabs.group({ tabIds: [${ids[regrouped]}] })`);
+  await env.inPopup(`chrome.tabs.update(${ids[viewed]}, { active: true }).then(() => new Promise((resolve) => setTimeout(resolve, 200)))`);
+  // The popup page the test opened took the front; the user goes back to the tab.
+  const { targetInfos } = await env.browser.cdp.send("Target.getTargets");
+  await env.browser.cdp.send("Target.activateTarget", { targetId: targetInfos.find((info) => info.url === viewed).targetId });
+  await s.close();
+  await waitPage(left, false);
+  for (const u of [ungrouped, viewed, regrouped]) assert.equal(await present(u), true, `${u} stays open`);
+  const worker = await env.worker();
+  try {
+    assert.deepEqual(Object.keys(await worker.evaluate(`chrome.storage.local.get("agentState").then(({ agentState }) => agentState.tabs)`)).filter((id) => Object.values(ids).includes(Number(id))), [], "the kept tabs are no session's");
+    const [{ result }] = await worker.evaluate(`chrome.scripting.executeScript({ target: { tabId: ${ids[viewed]} }, func: () => document.querySelector("textarea").value })`);
+    assert.equal(result, "kept");
+    await worker.evaluate(`chrome.tabs.remove(${JSON.stringify([ids[ungrouped], ids[viewed], ids[regrouped]])}).catch(() => {})`);
+  } finally {
+    await worker.close();
+  }
+});
+
+test("a tab the agent itself moved out of the group still closes with its session", async () => {
+  const s = await env.session();
+  const u = url("/page?agent-ungrouped");
+  await s.js(`const tab = await cua.createBrowserTab("1", ${JSON.stringify(u)}, { emit: false }); const m = await (await cua.getBrowser()).capabilities.get("management"); await m.tabs.ungroup(Number(tab.id));`);
+  assert.equal((await tabOf(u)).groupId, -1);
+  await s.close();
+  await waitPage(u, false);
+});
+
+test("a tab opens for the agent when the browser refuses to group it, and is grouped later", async () => {
+  const s = await env.session();
+  await s.js("await cua.getState();");
+  const worker = await env.worker();
+  const u = url("/page?no-group");
+  try {
+    await worker.evaluate(`globalThis.group = chrome.tabs.group; chrome.tabs.group = async () => { throw new Error("Tabs cannot be edited right now (user may be dragging a tab)."); }; 0`);
+    assert.match(await s.js(`const tab = await cua.createBrowserTab("1", ${JSON.stringify(u)}); nodeRepl.write(await tab.title());`), /Page/);
+    await worker.evaluate("chrome.tabs.group = globalThis.group; 0");
+    await until(async () => (await tabOf(u)).groupId !== -1, { message: "the tab to be grouped later" });
+  } finally {
+    await worker.close();
+  }
+  await s.close();
+  await waitPage(u, false);
+});
+
+test("a click for a new tab and an opening 2 s after a click give tabs the agent sees", async () => {
+  const s = await env.session();
+  await s.js(`const tab = await cua.createBrowserTab("1", ${JSON.stringify(url("/"))}, { emit: false }); const later = await cua.createBrowserTab("1", ${JSON.stringify(url("/late-opener"))}, { emit: false });`);
+  const modifier = process.platform === "darwin" ? "Meta" : "Control";
+  const clicked = await s.js(`await tab.playwright.locator("a").click({ modifiers: [${JSON.stringify(modifier)}] }); for (let i = 0; i < 50 && !(await cua.listTabs({ emit: false })).some((tab) => tab.url.endsWith("/link")); i++) await new Promise((resolve) => setTimeout(resolve, 100));`);
+  assert.match(clicked, new RegExp(`opened a new tab \\d+ \\(${url("/link")}\\); bind it`), clicked);
+  const opened = await s.js(`await later.playwright.getByText("Open later").click(); for (let i = 0; i < 50 && !(await cua.listTabs({ emit: false })).some((tab) => tab.url.endsWith("/popup?late")); i++) await new Promise((resolve) => setTimeout(resolve, 100));`);
+  assert.match(opened, /opened a new tab \d+ \([^)]*\/popup\?late\); bind it/, opened);
+  const tabs = await json(s, "await cua.listTabs({emit:false})");
+  for (const path of ["/link", "/popup?late"]) assert.ok(tabs.some((t) => t.url === url(path)), JSON.stringify(tabs));
+  await s.close();
+  for (const path of ["/link", "/popup?late"]) await waitPage(url(path), false);
 });
 
 test("a user tab stays hidden until shared, and binding a shared tab does not transfer ownership", async () => {
