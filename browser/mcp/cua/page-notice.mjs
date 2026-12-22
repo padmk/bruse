@@ -28,3 +28,18 @@ export function pageNotice(page) {
   }
   return "";
 }
+
+// The button an AI chat shows while it writes its answer. Only these fixed names count, so the advice
+// repeats no text of the page's own.
+const STOP_ANSWER = /^(?:stop (?:generating|generation|(?:model )?response|responding|answering|streaming)|zatrzymaj (?:odpowiedź|odpowiadanie|generowanie)|przerwij (?:odpowiedź|generowanie))$/iu;
+
+/** Advice on how to wait while a chat's answer is still being written, or "". */
+export function answerNotice(page) {
+  for (const { nodes } of page.trees) {
+    for (const node of nodes) {
+      const name = node.role?.value === "button" && !node.ignored && node.name?.value?.trim();
+      if (name && STOP_ANSWER.test(name)) return `An answer seems to be still coming; do not sleep: await tab.waitFor({ gone: ${JSON.stringify(name)}, timeoutMs: 110000 }) with the call's timeout_ms at 120000 shows it once it is complete.`;
+    }
+  }
+  return "";
+}

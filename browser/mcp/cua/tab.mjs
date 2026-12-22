@@ -12,7 +12,7 @@ import { Locator, functionSource, isRegExp } from "./locator.mjs";
 import { emitImage, emitText } from "./output.mjs";
 import { waitForChange, waitForCondition } from "./change-wait.mjs";
 import { pickNumber, pickText } from "./find.mjs";
-import { pageNotice } from "./page-notice.mjs";
+import { answerNotice, pageNotice } from "./page-notice.mjs";
 import { printPdf } from "./pdf.mjs";
 import { captureScreenshot, screenshotBaseline, compareScreenshot, forgetScreenshots } from "./screenshot-diff.mjs";
 import { FOCUSED_FRAME, PASTE_INTO_FOCUSED, SELECT_TEXT } from "./page-scripts.mjs";
@@ -428,6 +428,8 @@ export class Tab {
       const tree = this.tracker.render(page, { disableDiffing, interactiveOnly, changesOnly });
       if (!tree) return null;
       text += `\n${tree.text}${tree.focusedLine ? `\nThe focused UI element is ${tree.focusedLine}` : ""}`;
+      const notice = answerNotice(page);
+      if (notice) text += `\n${notice}`;
     } else if (changesOnly) return null;
     this.lastAX = { header, interactiveOnly };
     return text;

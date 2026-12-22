@@ -80,6 +80,12 @@ test("a text over several elements is found, and a part can be read by number", 
 test("waitFor waits out an answer that takes a moment to begin", async () => {
   const send = number(await open("/chat"), "button Send");
   assert.match(await session.js(`await tab.click(${send}); await tab.waitFor({ gone: "Stop generating" });`), /^(?![\s\S]*at any time)[\s\S]*word8/);
+  await open("/chat");
+  const during = await session.js(`await tab.getByRole("button", { name: "Send" }).click(); await tab.getAXState();`);
+  assert.match(during, /still coming; do not sleep: await tab\.waitFor\(\{ gone: "Stop generating"/);
+  const after = await session.js('await tab.waitFor({ gone: "Stop generating" });');
+  assert.match(after, /word8/);
+  assert.doesNotMatch(after, /still coming/);
   assert.match(await session.js('await tab.waitFor({ gone: "Stop answering" });'), /"Stop answering" was not on the page at any time of this wait/);
   await open("/chat");
   assert.match(await session.js(`await tab.getByRole("button", { name: "Send" }).click(); await tab.waitFor({ quietMs: 600, text: "word0" });`), /word8/);
