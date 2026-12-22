@@ -55,22 +55,6 @@ export function registrationOf(entry, serverPath) {
   return "other";
 }
 
-// A CLI cannot replace an existing entry in one step. Do not remove anything on
-// a first install or try to add a second entry after a failed removal.
-/** @param {{ path: string, add: string[], remove: string[] }} cli */
-export function cliActions(cli) {
-  const remove = () => runClient(cli.path, cli.remove);
-  /** @param {string[]} command @param {Registration} state */
-  const add = (command, state) => {
-    if (state !== "missing") {
-      const result = remove();
-      if (result.status !== 0) return result;
-    }
-    return runClient(cli.path, [...cli.add, ...command]);
-  };
-  return { add, remove };
-}
-
 export function moreClients(onPath, name, serverPath) {
   const home = homedir();
   const appData = platform() === "darwin" ? join(home, "Library", "Application Support") : process.env.XDG_CONFIG_HOME || join(home, ".config");
@@ -174,8 +158,6 @@ function configClient({ label, choice, path, key, entry, cli }, name, serverPath
     return existing === undefined ? "missing" : registrationOf(existing, serverPath);
   };
 
-  if (cli) return { name: label, choice, ...cliActions(cli), registration };
-
   const write = (expected, change) => {
     const config = read();
     if (!config) return UNREADABLE;
@@ -193,10 +175,36 @@ function configClient({ label, choice, path, key, entry, cli }, name, serverPath
     }
   };
 
+  if (cli) {
+    const remove = () => runClient(cli.path, cli.remove);
+    const add = (command, state) => {
+      const config = read();
+      if (!config || registration(config) !== state) return UNREADABLE;
+      if (state === "missing") return runClient(cli.path, [...cli.add, ...command]);
+      const previous = config[key][name];
+      try {
+        backUp(path, label);
+      } catch (error) {
+        return { status: 1, stdout: "", stderr: error.message };
+      }
+      const removed = remove();
+      if (removed.status !== 0) return removed;
+      const result = runClient(cli.path, [...cli.add, ...command]);
+      if (result.status === 0) return result;
+      // Restore just this entry, including settings the CLI cannot express. Never
+      // overwrite a concurrent replacement or roll back unrelated config edits.
+      const restored = write("missing", (current) => {
+        current[key] = { ...current[key], [name]: previous };
+      });
+      return { ...result, recovery: restored.status === 0 ? "Previous registration restored." : `Could not restore the previous registration: ${restored.stderr}.` };
+    };
+    return { name: label, choice, path, cli: cli.path, add, remove, registration };
+  }
+
   const remove = () => write("installed", (config) => delete config[key][name]);
   const add = (command, state = registration()) => write(state, (config) => {
     config[key] = { ...config[key], [name]: entry(command) };
   });
 
-  return { name: label, choice, add, remove, registration };
+  return { name: label, choice, path, cli: null, add, remove, registration };
 }

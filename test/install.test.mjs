@@ -75,3 +75,21 @@ test("setup is not ready while the extension reports a problem or is paused", { 
   assert.match(paused.output, /Agents are paused in Brave/);
   assert.equal(requireReady({ name: "Brave", paused: false }).code, 0);
 });
+
+test("a blocked state directory stops setup before it replaces an existing copy", () => {
+  const home = join(dataHome, "blocked");
+  const browser = join(home, "bruse", "browser");
+  mkdirSync(browser, { recursive: true });
+  mkdirSync(join(home, "Applications", "Chromium.app"), { recursive: true });
+  writeFileSync(join(home, "chromium"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(join(browser, "previous.txt"), "keep");
+  const state = join(home, "bruse", "state");
+  writeFileSync(state, "blocked");
+  const result = spawnSync(process.execPath, [installer], {
+    encoding: "utf8", timeout: 10_000,
+    env: { HOME: home, XDG_DATA_HOME: home, PATH: home + ":/usr/bin:/bin", BROWSER_CONTROL_TRASH_DIR: join(home, "trash"), BRUSE_NO_OPEN: "1" },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Cannot write to .*state/);
+  assert.equal(readFileSync(join(browser, "previous.txt"), "utf8"), "keep");
+});

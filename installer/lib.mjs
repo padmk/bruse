@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { homedir, platform } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cliActions, moreClients, registrationOf, runClient } from "./clients.mjs";
+import { moreClients, registrationOf, runClient } from "./clients.mjs";
 import { DATA_DIR } from "../browser/mcp/config.mjs";
 
 export { installedBrowser } from "./browsers.mjs";
@@ -72,7 +72,7 @@ export function fail(text) {
 
 // The problem a connected extension reports in its browser.info, which keeps it from running agent
 // requests, and what to do about it.
-export const problemMessage = (info) => `${info.name} refuses agent requests: ${info.problem} Update ${info.name}, then run \`bruse setup\` to reload the extension.`;
+export const problemMessage = (info) => `${info.name} refuses agent requests: ${info.problem} Update ${info.name}, then run \`bruse setup\` to check the extension.`;
 
 export function requireNode() {
   if (Number(process.versions.node.split(".")[0]) < MIN_NODE_MAJOR) fail(`${product} needs Node.js ${MIN_NODE_MAJOR} or newer (this is ${process.version}).`);
@@ -122,7 +122,11 @@ export function agentClients() {
   if (codex) {
     clients.push({
       name: "Codex",
-      ...cliActions({ path: codex, add: ["mcp", "add", MCP_NAME, "--"], remove: ["mcp", "remove", MCP_NAME] }),
+      // Codex mcp add replaces an existing registration in one operation.
+      cli: codex,
+      path: null,
+      add: (command) => runClient(codex, ["mcp", "add", MCP_NAME, "--", ...command]),
+      remove: () => runClient(codex, ["mcp", "remove", MCP_NAME]),
       registration: () => codexRegistration(codex),
     });
   }

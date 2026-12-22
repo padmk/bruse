@@ -1,20 +1,20 @@
 // Installs the browser extension files and the MCP server to a stable per-user location, registers the
 // server with the agent clients the user picks, opens the browser's extensions page for the one manual
 // step (Load unpacked), and waits until the extension connects and pairs. An extension that is already
-// connected is reloaded and must come back with this version.
+// connected needs a reload only if its code differs.
 
-import { installPairingHost, installedPairingHosts, pairingHostProblems } from "./native-host.mjs";
+import { hostManifestPath, installPairingHost, installedPairingHosts, pairingHostProblems } from "./native-host.mjs";
 import { installedBrowserDataDirs, supportedBrowserNames } from "./browsers.mjs";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
-import { cpSync, existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { accessSync, constants, statSync, cpSync, existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { platform } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HUB_VERSION_MISMATCH, PORT, UPDATE_SOURCE_FILE } from "../browser/mcp/config.mjs";
-import { protectBackups } from "./clients.mjs";
-import { FORMER_CLIENT_IDS, agentClients, clientId, installedBrowser, showPage, extensionDir, fail, failureReason, installRoot, installed, isDevelopmentFile, manifest, note, onPath, problemMessage, product, requireNode, serverPath, source, step, moveToTrash } from "./lib.mjs";
+import { STATE_DIR, HUB_VERSION_MISMATCH, PORT, UPDATE_SOURCE_FILE } from "../browser/mcp/config.mjs";
+import { protectBackups, runClient } from "./clients.mjs";
+import { MIN_NODE_MAJOR, FORMER_CLIENT_IDS, agentClients, clientId, installedBrowser, showPage, extensionDir, fail, failureReason, installRoot, installed, isDevelopmentFile, manifest, note, onPath, problemMessage, product, requireNode, serverPath, source, step, moveToTrash } from "./lib.mjs";
 import { ignore } from "../browser/extension/shared.js";
 
 const PAIR_WAIT_MS = 10 * 60_000;
@@ -116,7 +116,7 @@ async function chooseClients(clients, requested) {
     if (unknown.length) fail(`Unknown or not installed client: ${unknown.join(", ")}. Found: ${choices.join(", ") || "none"}.`);
     return of(ids);
   }
-  // Without a selection, decide for each installation immediately before registering it.
+  // Without a selection, preflight picks only existing registrations for unattended updates.
   if (!process.stdin.isTTY || clients.length < 2) return null;
   step("Agent clients found");
   choices.forEach((id, i) => note(`${i + 1}. ${of([id]).map((client) => client.name).join(" and ")}`));
@@ -129,46 +129,80 @@ async function chooseClients(clients, requested) {
   return of(choices.filter((_, i) => picked.includes(i + 1)));
 }
 
-// Returns whether every chosen client took the registration.
-async function registerServer(requested) {
-  const { STATE_DIR } = await import("../browser/mcp/config.mjs");
-  const command = ["/usr/bin/env", `BROWSER_CONTROL_STATE_DIR=${STATE_DIR}`, nodePath(), serverPath];
+// Test existing targets or the nearest parent that must allow their creation.
+function writable(path, directory = false) {
+  try {
+    let target = path;
+    while (!existsSync(target)) {
+      if (dirname(target) === target) return false;
+      target = dirname(target);
+      directory = true;
+    }
+    const stat = statSync(target);
+    if (directory ? !stat.isDirectory() : !stat.isFile()) return false;
+    accessSync(target, constants.W_OK | (directory ? constants.X_OK : 0));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function preflight(requested) {
+  requireNode();
+  const node = nodePath();
+  const version = spawnSync(node, ["-p", "process.versions.node"], { encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" });
+  if (version.status !== 0 || !(Number(version.stdout.split(".")[0]) >= MIN_NODE_MAJOR)) fail(`The native pairing host would not start with ${node}. Check that it runs Node.js ${MIN_NODE_MAJOR} or newer.`);
+  for (const dir of [installRoot, STATE_DIR]) if (!writable(dir, true)) fail(`Cannot write to ${dir}.`);
+  const dataDirs = installedBrowserDataDirs();
+  if (!dataDirs.length) fail(`No supported browser is installed (${supportedBrowserNames().join(", ")}). Install one and run setup again.`);
+  if (!dataDirs.some((dir) => writable(hostManifestPath(dir)))) fail("No browser directory could take the native pairing host. Check write permissions and run setup again.");
   const found = agentClients();
   const clients = await chooseClients(found, requested);
+  const selected = new Map();
+  for (const client of found) {
+    if (clients && !clients.includes(client)) continue;
+    const state = client.registration();
+    if (state === "unknown") fail(`${client.name}: failed (could not read its MCP configuration)`);
+    if (!clients && state !== "installed" && !(process.stdin.isTTY && state === "missing")) continue;
+    if (client.path && existsSync(client.path) && !writable(join(installRoot, "backups"), true)) fail(`Cannot write client backups in ${installRoot}.`);
+    if (client.path && (!writable(client.path) || !writable(dirname(client.path), true))) fail(`Cannot write to ${client.path}.`);
+    // Codex already answered mcp get. Other clients are read from JSON.
+    if (client.cli && client.path && runClient(client.cli, ["--version"], { timeout: 5000, killSignal: "SIGKILL" }).status !== 0) fail(`${client.name}: its CLI did not answer --version.`);
+    selected.set(client, state);
+  }
+  if (found.length && !clients && !selected.size) {
+    const choices = [...new Set(found.map(clientId))];
+    fail(`Choose the agent clients to register with: bruse setup --clients ${choices.join(",")} (any subset of these).`);
+  }
+  return { found, selected, dataDirs };
+}
+
+function registerServer({ found, selected }) {
+  const command = ["/usr/bin/env", `BROWSER_CONTROL_STATE_DIR=${STATE_DIR}`, nodePath(), serverPath];
   step("Registering the MCP server");
   let failed = 0;
-  let selected = 0;
   for (const client of found) {
-    if (clients && !clients.includes(client)) {
+    const state = selected.get(client);
+    if (!state) {
       note(`${client.name}: skipped (add it later with \`bruse setup --clients ${clientId(client)}\`)`);
       continue;
     }
-    const state = client.registration();
-    if (state === "unknown") {
+    if (client.registration() !== state) {
       failed++;
-      note(`${client.name}: failed (could not read its MCP configuration)`);
+      note(`${client.name}: failed (registration changed, try again)`);
       continue;
     }
-    if (!clients && state !== "installed" && !(process.stdin.isTTY && state === "missing")) {
-      note(`${client.name}: ${state === "other" ? "kept another server's registration" : "skipped"}`);
-      continue;
-    }
-    selected++;
     const result = client.add(command, state);
     if (result.status === 0) note(`${client.name}: added`);
     else {
       failed++;
       note(`${client.name}: failed (${failureReason(result)})`);
+      if (result.recovery) note(result.recovery);
     }
   }
   if (!found.length) {
     note("No supported agent client found. Add this stdio server to your MCP client:");
     note(`  ${command.map((part) => JSON.stringify(part)).join(" ")}`);
-  }
-  if (found.length && !clients && !selected) {
-    if (failed) fail("Check the unreadable MCP configurations above and run setup again.");
-    const choices = [...new Set(found.map(clientId))];
-    fail(`Choose the agent clients to register with: bruse setup --clients ${choices.join(",")} (any subset of these).`);
   }
   return failed === 0;
 }
@@ -193,9 +227,7 @@ function openExtensionsPage() {
 // Registers the pairing host with the installed browsers and moves this installation's manifests of
 // browsers that are no longer installed to the Trash. Setup goes on without a browser directory it
 // cannot write, but not when no extension could pair.
-async function registerPairingHost() {
-  const dataDirs = installedBrowserDataDirs();
-  if (!dataDirs.length) fail(`No supported browser is installed (${supportedBrowserNames().join(", ")}). Install one and run setup again.`);
+async function registerPairingHost(dataDirs) {
   const { written, failed } = await installPairingHost({ browserDir: installed, node: nodePath(), dataDirs }).catch((error) => fail(`Could not set up the native pairing host: ${error.message}`));
   for (const { path, reason } of failed) note(`Could not register the native pairing host at ${path}: ${reason}`);
   for (const host of installedPairingHosts(installed)) {
@@ -298,17 +330,17 @@ const runsThisCode = (info, build) => info?.version === manifest.version && Bool
 
 /** @param {{ clients?: string }} [options] `clients`: the comma-separated client IDs of --clients. */
 export async function setup({ clients } = {}) {
-  requireNode();
+  const plan = await preflight(clients);
   const firstInstall = !existsSync(installed);
   installFiles();
   protectBackups();
-  await registerPairingHost();
+  await registerPairingHost(plan.dataDirs);
   if (firstInstall) trustNotice();
   const build = await import(join(installed, "extension", "shared.js"))
     .then(({ extensionBuild }) => extensionBuild((file) => readFile(join(extensionDir, file), "utf8")))
     .then(({ hash }) => hash, () => null);
   if (!build) fail(`The installation is damaged: the code in ${extensionDir} cannot be read in full. Reinstall ${product} from Homebrew or a new release zip, then run setup again.`);
-  const registered = await registerServer(clients);
+  const registered = registerServer(plan);
   const { callBrowser, isNotConnected } = await import(join(installed, "mcp", "browser-link.mjs"));
   // A hub of an older version, run by an agent session started before the update, cannot be reached.
   const connected = await callBrowser("browser.info").catch((error) => {
@@ -316,8 +348,10 @@ export async function setup({ clients } = {}) {
     if (!isNotConnected(error)) fail(portTaken(error));
     return null;
   });
-  if (connected) await reloadExtension(callBrowser, connected, build);
-  else {
+  if (connected) {
+    if (runsThisCode(connected, build)) note(`Connected to ${connected.name}. The extension is up to date.`);
+    else await reloadExtension(callBrowser, connected, build);
+  } else {
     openExtensionsPage();
     const info = await waitForExtension(callBrowser);
     // An extension enabled from another folder, or an older copy, connects too; it must run this version.

@@ -86,7 +86,7 @@ li:last-child { padding-bottom: 0; }
 }
 
 .connected #status { color: var(--ready); }
-.paused #status, [role="alert"] { color: var(--alert); }
+.failed #status, .paused #status, [role="alert"] { color: var(--alert); }
 
 svg {
   flex: none;

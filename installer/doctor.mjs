@@ -1,11 +1,31 @@
 // Checks an installation step by step and says what to do about each problem.
 
+import { spawnSync } from "node:child_process";
 import { installedBrowserDataDirs } from "./browsers.mjs";
 import { pairingHostProblems } from "./native-host.mjs";
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { MIN_NODE_MAJOR, agentClients, clientId, installed, installedVersion, manifest, note, problemMessage, product, serverPath, source, step } from "./lib.mjs";
+
+// Discovery does not use a browser session. EOF ends the server without hub election.
+function listsTools() {
+  const input = [
+    { id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "doctor", version: "1" } } },
+    { method: "notifications/initialized" },
+    { id: 2, method: "tools/list" },
+  ].map((message) => JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n").join("");
+  const child = spawnSync(process.execPath, [serverPath], { input, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" });
+  if (child.status !== 0) return false;
+  try {
+    const replies = child.stdout.trim().split("\n").map((line) => JSON.parse(line));
+    const tools = replies.find((reply) => reply.id === 2)?.result?.tools;
+    return replies.some((reply) => reply.id === 1 && reply.result?.serverInfo) &&
+      Array.isArray(tools) && ["js", "js_reset"].every((name) => tools.some((tool) => tool.name === name));
+  } catch {
+    return false;
+  }
+}
 
 export async function doctor() {
   let problems = 0;
@@ -70,6 +90,10 @@ export async function doctor() {
     // Nothing a connected extension reports can be checked against this copy.
     bad(`The installation is damaged: the code in ${browserDir} cannot be read in full. Reinstall ${product}, then run \`bruse setup\`.`);
     return finish();
+  }
+  if (copy) {
+    if (listsTools()) ok("MCP server listed js and js_reset");
+    else bad("The installed MCP server failed to list its tools. Run `bruse setup`.");
   }
   if (existsSync(EXTENSION_SECRET_PATH)) ok("Native pairing secret exists");
   else bad("No native pairing secret yet; run `bruse setup` and load the extension.");

@@ -24,7 +24,7 @@ MCP server (hub) ◀──WebSocket 127.0.0.1:47615──▶ extension ──chr
   of all agent sessions in one tab group per window. `tab-metadata.js` uses the session queue for names, marks
   and handoff requests. Writes check that the tab still exists before and after saving. At startup
   the worker reconciles stored entries against open tabs. Only the popup can acknowledge a pending request, with its ID and current origin.
-  While open, `popup.js` receives the hub's verified connection state over a popup-only runtime port.
+  While open, `popup.js` receives the verified connection state and pairing status over a popup-only runtime port.
   It reads tab access, pause and handoffs from the same stores the worker uses. The [artwork guide](brand/README.md)
   covers the two icon masters, the popup states and how to regenerate the PNGs.
   `sessions.js` tracks tab ownership and closes unmarked, unpinned tabs when their session ends or the hub
@@ -201,6 +201,12 @@ yet installed the native host. Reinstalls obtain the host's secret without reset
 `pair` message, reset approval command and pairing-offer error codes are removed. Setup creates the
 secret before it reloads the extension, because a still-running 0.18 hub stores a `pair` secret from any
 local process while no secret file exists.
+
+A second profile that proves the secret and sends `acceptsBusy: true` in `auth` receives
+`busy` with an HMAC of `busy:<extension nonce>`. This proof cannot authorize requests.
+The profile retries after the existing handshake deadline, using its saved secret for fresh
+proofs until the hub accepts it, stops answering or rejects the proof. Older extensions
+receive no extra message and older hubs ignore the optional field.
 
 An extension that has no secret to answer the hub's challenge with (no host and none saved) sends
 `{"type": "pairing-failed", "reason": <code>}` instead, with a code from `PAIRING_FAILURES` in

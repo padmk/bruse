@@ -30,16 +30,34 @@ element("name", HTMLElement).textContent = chrome.runtime.getManifest().name;
 
 let paused = await isPaused();
 let connected = false;
+let pairing = "idle";
+let closing = 0;
 let hasAgentTabs = false;
 let pending = 0;
+
+async function closingCount() {
+  const { tabs, pausedEnds } = await loadAgentState();
+  if (!pausedEnds.length) return 0;
+  const open = await chrome.tabs.query({ pinned: false });
+  return open.filter(({ id }) => {
+    const entry = id === undefined ? undefined : tabs[id];
+    return entry && pausedEnds.includes(entry.sessionId) && entry.mark !== "handoff" && entry.mark !== "deliverable";
+  }).length;
+}
 
 function renderStatus() {
   document.body.classList.toggle("paused", paused);
   document.body.classList.toggle("connected", connected);
-  status.textContent = paused ? "Paused" : connected ? "Connected" : "Offline";
+  const busy = pairing === "busy";
+  const failed = !connected && !busy && pairing !== "idle";
+  document.body.classList.toggle("failed", failed);
+  status.textContent = paused ? "Paused" : connected ? "Connected" : busy ? "Waiting" : failed ? "Pairing failed" : "Idle";
   toggleLabel.textContent = paused ? "Resume agents" : "Pause agents";
-  hint.textContent = paused ? "Agents are paused. Their tabs stay open." : connected ? "" : "Start an agent session to connect.";
-  const mood = paused ? "paused" : pending ? "waiting" : !connected ? "offline" : hasAgentTabs ? "working" : "ready";
+  const warning = closing ? `Resuming will close ${closing} agent tab${closing === 1 ? "" : "s"}.` : "Agents are paused. Their tabs stay open.";
+  const fault = pairing === "host-missing" ? "Pairing host missing. Run bruse setup." : "Could not pair. Run bruse doctor.";
+  const detail = busy ? "Another browser or profile is connected." : failed ? fault : "";
+  hint.textContent = paused ? [warning, detail].filter(Boolean).join(" ") : detail || (connected ? "" : "Start an agent session to connect.");
+  const mood = paused ? "paused" : pending ? "waiting" : failed ? "offline" : busy ? "waiting" : hasAgentTabs ? "working" : "ready";
   if (mascot.dataset.mood !== mood) {
     mascot.dataset.mood = mood;
     mascot.src = `icons/mascot.svg#${mood}`;
@@ -49,17 +67,28 @@ function renderStatus() {
 const connection = chrome.runtime.connect({ name: "popup" });
 connection.onMessage.addListener((verified) => {
   connected = verified === true;
+  pairing = typeof verified === "string" ? verified : "idle";
   renderStatus();
 });
 connection.onDisconnect.addListener(() => {
   connected = false;
+  pairing = "idle";
   renderStatus();
 });
+let countRevision = 0;
+async function refreshCount() {
+  const revision = ++countRevision;
+  const count = paused ? await closingCount() : 0;
+  if (revision !== countRevision) return false;
+  closing = count;
+  renderStatus();
+  return true;
+}
 onPausedChange((value) => {
   paused = value;
-  renderStatus();
+  refreshCount().catch(logFailure("Counting tabs before resume"));
 });
-renderStatus();
+await refreshCount();
 toggle.disabled = false;
 toggle.addEventListener("click", () => {
   togglePause().catch(logFailure("Pausing or resuming agents"));
@@ -69,6 +98,10 @@ async function togglePause() {
   toggle.disabled = true;
   error.textContent = "";
   try {
+    if (paused) {
+      const shown = closing;
+      if (!await refreshCount() || shown !== closing || !paused) return;
+    }
     await setPaused(!paused);
     paused = await isPaused();
     renderStatus();
@@ -227,9 +260,11 @@ async function renderRequests() {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (paused && area === "local" && "agentState" in changes) refreshCount().catch(logFailure("Counting tabs before resume"));
   if (area === "local" && "agentState" in changes) renderRequests().catch(logFailure("Listing handoffs"));
 });
 chrome.tabs.onUpdated.addListener((_, changes) => {
+  if (paused && changes.pinned !== undefined) refreshCount().catch(logFailure("Counting tabs before resume"));
   if (changes.url && !handoffs.hidden) renderRequests().catch(logFailure("Refreshing handoff origins"));
 });
 await renderRequests();

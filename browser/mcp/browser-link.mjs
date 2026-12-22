@@ -274,10 +274,14 @@ function becomeHub() {
       let authenticated = false;
       peer.send(JSON.stringify({ type: "challenge", nonce }));
 
-      const activate = (secret, extensionNonce) => {
+      const activate = (secret, extensionNonce, acceptsBusy) => {
         // The hub exposes one browser. A second paired profile must not take
         // over live tab IDs. Leave it on the bounded handshake retry timer.
-        if (extension) return;
+        if (extension) {
+          // Older extensions reconnect immediately on an unknown message.
+          if (acceptsBusy) peer.send(JSON.stringify({ type: "busy", mac: hmac(secret, `busy:${extensionNonce}`) }));
+          return;
+        }
         authenticated = true;
         pairingFailure = null;
         admitted.authenticated();
@@ -306,7 +310,7 @@ function becomeHub() {
           } catch {
             // No pairing secret yet: the proof below cannot match, and the cause is reported.
           }
-          if (message.type === "auth" && secret && typeof message.nonce === "string" && HEX_NONCE.test(message.nonce) && sameHex(message.mac, hmac(secret, `extension:${nonce}`))) activate(secret, message.nonce);
+          if (message.type === "auth" && secret && typeof message.nonce === "string" && HEX_NONCE.test(message.nonce) && sameHex(message.mac, hmac(secret, `extension:${nonce}`))) activate(secret, message.nonce, message.acceptsBusy === true);
           else {
             if (message.type === "auth") pairingFailure = { cause: secret ? OTHER_SECRET : NO_HUB_SECRET, at: Date.now() };
             peer.close();

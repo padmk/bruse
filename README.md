@@ -90,7 +90,7 @@ Setup:
 - when the extension is not connected yet, shows its folder in Finder and opens the browser's
   extensions page (the first time, macOS asks to let the terminal control the browser);
 - registers the native pairing host and waits until the extension connects (see [Security and privacy](#security-and-privacy)),
-  or reloads an extension that is already connected and waits until it runs the new version.
+  or reloads a connected extension only when its version or code differs.
 
 The one manual step, on first install only, takes three clicks on the extensions page that setup opens:
 
@@ -102,7 +102,7 @@ The one manual step, on first install only, takes three clicks on the extensions
 
 Setup continues by itself once the extension connects. Chromium browsers let no installer load an
 extension from a folder, so this step stays with you, or with an agent that has a desktop control tool
-and your permission. Updates reload the extension and clear manual tab shares.
+and your permission. Reloading clears manual tab shares. Setup keeps them when the extension is already up to date.
 Use **Share this tab** again for any tabs you still want to share.
 
 A zip downloaded from the internet is quarantined: macOS refuses to open the unsigned
@@ -111,7 +111,7 @@ A zip downloaded from the internet is quarantined: macOS refuses to open the uns
 Start a new agent session afterwards: MCP servers load when a session starts.
 
 Bruse does not update itself. To update, get the new version (`brew upgrade bruse`, or a newer zip or
-checkout) and run `bruse setup`, which replaces the installed copy and reloads the extension; `bruse
+checkout) and run `bruse setup`, which replaces the installed copy and reloads changed extension code; `bruse
 doctor` tells you when the browser still runs older extension code. After `brew upgrade bruse`, agents
 keep the previous version until you run `bruse setup`. When the version you set up is 0.23.0 or later,
 an agent tells you so on its first browser call.
@@ -122,12 +122,12 @@ an agent tells you so on its first browser call.
 | --- | --- |
 | `bruse setup` | Install or update, register the MCP server with the clients you pick and wait for the extension |
 | `bruse setup --clients claude,codex` | The same, with the named clients and without asking (names as `bruse doctor` shows them) |
-| `bruse doctor` | Check Node.js, the installed copy, the registrations, pairing and the browser connection |
+| `bruse doctor` | Check Node.js, the installed server and its tools, registrations, pairing and the browser connection |
 | `bruse uninstall` | Remove the registrations, the installed copy and the pairing state, and open the extensions page for removing the extension |
 | `bruse version` | Print the version |
 
 From a checkout or the unpacked zip, run them as `node bin/bruse.mjs <command>`. To update, run `bruse setup` again with
-the new version; it reloads the extension in the browser. Agent sessions started before the update
+the new version. It reloads the extension if its code changed. Agent sessions started before the update
 keep working when their hub protocol is compatible. If setup or newer sessions report a version
 mismatch, restart the older sessions. To uninstall, run `bruse uninstall` and, after a Homebrew install,
 `brew uninstall bruse`. On macOS the command opens the browser's extensions page; remove the extension
@@ -200,8 +200,10 @@ The full API is in [browser/mcp/cua/docs.mjs](browser/mcp/cua/docs.mjs).
 </p>
 
 The toolbar popup shows the connection and your tab access setting. **Connected** means the
-extension has authenticated the local hub. **Offline** means there is no verified connection.
-Starting an agent session brings the hub online. **Paused** takes priority over both states.
+extension has authenticated the local hub. **Idle** means no hub is connected. Starting an agent
+session brings the hub online. **Waiting** means another browser or profile is connected.
+**Pairing failed** shows how to check the installation. **Paused** takes priority and shows
+how many tabs from ended sessions will close when you resume, if any.
 Open **Access** to change which tabs agents can use or to manage history and bookmark permissions.
 
 A number on the toolbar icon means an agent has asked you to sign in, complete verification or

@@ -777,31 +777,35 @@ const OUTDATED_HUB = `The ${chrome.runtime.getManifest().name} MCP server that r
  * @typedef {object} HubConnection
  * @property {number} gen
  * @property {boolean} verified
+ * @property {boolean} busy
  * @property {boolean} challenged
+ * @property {string | null} expectedBusyMac
  * @property {string | null} expectedHubMac
  */
 /** @param {number} gen @returns {HubConnection} */
-const unverifiedHub = (gen) => ({ gen, verified: false, challenged: false, expectedHubMac: null });
+const unverifiedHub = (gen) => ({ gen, verified: false, busy: false, challenged: false, expectedBusyMac: null, expectedHubMac: null });
 let hub = unverifiedHub(0);
 
-// Only the popup needs live connection state. Send the authentication bit on
+// Only the popup needs live connection state. Send the verified state or the last pairing result on
 // change, without storing a status that could outlive the worker or the hub.
 /** @type {Set<chrome.runtime.Port>} */
 const popups = new Set();
+let pairingStatus = "idle";
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "popup" || port.sender?.id !== chrome.runtime.id || port.sender.url !== chrome.runtime.getURL("popup.html")) return;
   popups.add(port);
   port.onDisconnect.addListener(() => popups.delete(port));
-  port.postMessage(hub.verified);
+  port.postMessage(hub.verified || pairingStatus);
 });
 
 /** @param {boolean} verified */
-function updateConnection(verified) {
-  if (hub.verified === verified) return;
+function updateConnection(verified, status = "idle") {
+  if (hub.verified === verified && pairingStatus === status) return;
+  pairingStatus = status;
   hub.verified = verified;
   for (const port of popups) {
     try {
-      port.postMessage(verified);
+      port.postMessage(verified || pairingStatus);
     } catch {
       // The popup closed before its disconnect event reached the worker.
       popups.delete(port);
@@ -812,7 +816,7 @@ function updateConnection(verified) {
 // A new connection, or none: its hub has yet to authenticate and to report the live sessions.
 /** @param {number} gen */
 function resetHub(gen) {
-  updateConnection(false);
+  updateConnection(false, pairingStatus);
   hub = unverifiedHub(gen);
   setLiveSessions(null);
 }
@@ -847,27 +851,30 @@ function pairingFailure(error) {
 // The answer to a hub's challenge: proof of the pairing secret, or why the extension has none.
 /** @param {string} nonce @param {HubConnection} connection */
 async function answerChallenge(nonce, connection) {
-  // Always consult the host: a reinstall or a restored browser profile may retain a stale secret.
+  // A restored profile can retain a stale secret. Only reuse it after a verified busy reply.
   // An existing pairing can still connect before setup installs the host during an upgrade.
   const stored = (await chrome.storage.local.get("hubSecret")).hubSecret;
   let hubSecret = typeof stored === "string" ? stored : undefined;
-  try {
-    /** @type {unknown} */
-    const response = await chrome.runtime.sendNativeMessage(PAIRING_HOST, { type: "secret" });
-    const secret = isRecord(response) ? response.secret : undefined;
-    if (typeof secret !== "string" || !/^[0-9a-f]{64}$/.test(secret)) throw new Error("Invalid native pairing response");
-    hubSecret = secret;
-    await chrome.storage.local.set({ hubSecret });
-    await chrome.storage.local.remove("pendingHubSecret");
-  } catch (error) {
-    if (!hubSecret) {
-      console.warn(`Native pairing unavailable: ${errorText(error)}`);
-      return { type: "pairing-failed", reason: pairingFailure(error) };
+  if (!hubSecret || pairingStatus !== "busy") {
+    try {
+      /** @type {unknown} */
+      const response = await chrome.runtime.sendNativeMessage(PAIRING_HOST, { type: "secret" });
+      const secret = isRecord(response) ? response.secret : undefined;
+      if (typeof secret !== "string" || !/^[0-9a-f]{64}$/.test(secret)) throw new Error("Invalid native pairing response");
+      hubSecret = secret;
+      await chrome.storage.local.set({ hubSecret });
+      await chrome.storage.local.remove("pendingHubSecret");
+    } catch (error) {
+      if (!hubSecret) {
+        console.warn(`Native pairing unavailable: ${errorText(error)}`);
+        return { type: "pairing-failed", reason: pairingFailure(error) };
+      }
     }
   }
   const ownNonce = randomHex();
+  connection.expectedBusyMac = await hmac(hubSecret, `busy:${ownNonce}`);
   connection.expectedHubMac = await hmac(hubSecret, `hub:${ownNonce}`);
-  return { type: "auth", mac: await hmac(hubSecret, `extension:${nonce}`), nonce: ownNonce };
+  return { type: "auth", acceptsBusy: true, mac: await hmac(hubSecret, `extension:${nonce}`), nonce: ownNonce };
 }
 
 // Sends a message to the authenticated hub.
@@ -913,10 +920,18 @@ async function handle(gen, text) {
     if (typeof nonce !== "string" || !/^[0-9a-f]{64}$/.test(nonce)) return null;
     const connection = hub;
     const reply = await answerChallenge(nonce, connection);
-    return hub === connection ? JSON.stringify(reply) : null;
+    if (hub !== connection) return null;
+    if (reply.type === "pairing-failed") updateConnection(false, reply.reason);
+    return JSON.stringify(reply);
+  }
+  if (message.type === "busy" && hub.expectedBusyMac && message.mac === hub.expectedBusyMac) {
+    hub.busy = true;
+    updateConnection(false, "busy");
+    return null;
   }
   if (message.type === "auth-ok") {
-    updateConnection(Boolean(hub.expectedHubMac) && message.mac === hub.expectedHubMac);
+    const valid = Boolean(hub.expectedHubMac) && message.mac === hub.expectedHubMac;
+    updateConnection(valid, valid ? "idle" : "failed");
     return null;
   }
   const { id, method } = message;
@@ -1028,7 +1043,11 @@ startHubConnection({
   // A new connection, or none: its hub has yet to authenticate.
   opened: resetHub,
   closed: (gen) => {
-    if (gen >= hub.gen) resetHub(gen);
+    if (gen < hub.gen) return;
+    // A refused socket means no hub. A rejected proof must refresh the secret next time.
+    if (gen > hub.gen || hub.verified) updateConnection(false);
+    else if (hub.challenged && !hub.busy && !pairingStatus.startsWith("host-")) updateConnection(false, "failed");
+    resetHub(gen);
   },
   message: (gen, text) =>
     handle(gen, text).catch((error) => {

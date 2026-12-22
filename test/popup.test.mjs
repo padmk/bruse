@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { startEnvironment, startSite, until } from "./harness.mjs";
+import { hubClient, startEnvironment, startSite, until } from "./harness.mjs";
 
 // A regular tab hides popup auto-sizing bugs. In Chrome for Testing a max-height
 // based on 100vh locked the popup at its initial height even after Access opened.
@@ -48,7 +48,7 @@ test("toolbar popup follows the connection, grows for Access and offers one Stop
     await click("#toggle");
     await wait("document.querySelector('#mascot').dataset.mood === 'ready'");
     await session.close();
-    await wait("document.querySelector('#status').textContent === 'Offline'");
+    await wait("document.querySelector('#status').textContent === 'Idle'");
     const next = await env.session();
     await next.js("await cua.getState()");
     await wait("document.querySelector('#status').textContent === 'Connected'");
@@ -97,4 +97,31 @@ test("optional switches reflect permission refusals and removals", async (t) => 
   })()`);
   const sequence = [[false, false], [true, false], [false, false]];
   assert.deepEqual(states, [...sequence, ...sequence]);
+});
+
+test("Resume counts only open, unpinned tabs of ended sessions without a kept mark", async (t) => {
+  const env = await startEnvironment();
+  t.after(() => env.close());
+  const session = await env.session();
+  await session.js("await cua.getState()");
+  const client = await hubClient(env.port, env.stateDir);
+  t.after(() => client.close());
+  const create = () => client.call("tabs.create", { url: "about:blank" });
+  const first = await create();
+  const second = await create();
+  const kept = await create();
+  await client.call("tabs.mark", { tabId: kept.id, mark: "deliverable" });
+  await env.inPopup("chrome.storage.local.set({ paused: true })");
+  await client.call("session.end");
+  const hint = () => env.inPopup('import("./popup.js").then(() => document.getElementById("hint").textContent)');
+  assert.equal(await hint(), "Resuming will close 2 agent tabs.");
+  await env.inPopup(`chrome.tabs.update(${first.id}, { pinned: true })`);
+  assert.equal(await hint(), "Resuming will close 1 agent tab.");
+  await env.inPopup(`import("./popup.js").then(async () => {
+    const button = document.getElementById("toggle");
+    button.click();
+    while (button.disabled) await new Promise(resolve => setTimeout(resolve, 10));
+  })`);
+  await until(() => env.inPopup(`chrome.tabs.get(${second.id}).then(() => false, () => true)`));
+  for (const tab of [first, kept]) assert.ok(await env.inPopup(`chrome.tabs.get(${tab.id})`));
 });

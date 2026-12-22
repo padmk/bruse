@@ -3,6 +3,8 @@
 ## Unreleased
 
 - `textContent()`, `innerText()`, `getAttribute()` and `isEnabled()` on a page that stopped responding fail after 8 seconds again, not 30. `evaluate()`, which runs the agent's own code, keeps the 30-second limit.
+- **The popup says what is going on.** Resume shows how many tabs of ended sessions will close. An idle Bruse reads **Idle**, not Offline; a pairing problem says what to run; a second browser or profile reads **Waiting** and no longer starts Node every few seconds while it waits for the first one.
+- **Setup changes nothing it cannot finish.** It checks Node.js, the browsers, the folders and the agent clients first, puts back the previous registration when an agent's CLI fails to add the new one, and leaves your tab shares alone when the extension is already up to date. `bruse doctor` starts the installed server and checks that it answers.
 
 ## 0.30.2
 

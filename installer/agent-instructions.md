@@ -61,8 +61,7 @@ Both parts are needed: the server cannot reach tabs, and the extension cannot ac
    or open the extensions page by hand (`brave://extensions`, `chrome://extensions`).
 4. **Confirm.** The installer prints `Connected to <browser>` and `Bruse is ready`. The extension
    retrieves its pairing secret through the native host, never through the hub port. If the extension
-   was already connected (an update), the
-   installer reloads it instead and opens nothing.
+   was already connected, setup opens nothing and reloads it only if its version or code differs.
 5. **Tell the user to start a new agent session.** MCP servers load at session start. In the new session,
    the `js` tool of the `bruse` server works; its first call returns the API documentation.
 

@@ -227,6 +227,8 @@ test("an extension that cannot pair tells the agent why", { timeout: 60_000 }, a
     await evaluate("globalThis.rejections = []; self.addEventListener('unhandledrejection', (event) => rejections.push(String(event.reason?.message ?? event.reason)))");
     session = await startSession(copy.serverPath, { stateDir });
     await assert.rejects(session.js("await cua.getState()"), /could not pair with it: the browser did not find the native pairing host\. The user runs `bruse setup`/);
+    const popup = await popupText(browser);
+    await until(async () => /Pairing failed.*Pairing host missing/s.test(await popup()));
     assert.deepEqual(await evaluate("rejections"), []);
   } finally { await session?.close(); await browser?.close(); copy.remove(); }
 });
@@ -272,8 +274,8 @@ test("a native reply from an old connection cannot replace the current hub proof
     await evaluate(`nativeReplies[1]({secret: 'c'.repeat(64)});`);
     const auth = await until(() => messages.get(current).find((message) => message.type === "auth"));
     await evaluate(`nativeReplies[0]({secret: 'c'.repeat(64)});`);
-    // Both HMAC operations of each answer finish before auth-ok arrives.
-    await until(() => evaluate("nativeSigns === 4"));
+    // All three HMAC operations of each answer finish before auth-ok arrives.
+    await until(() => evaluate("nativeSigns === 6"));
     current.send(JSON.stringify({ type: "auth-ok", mac: createHmac("sha256", secret).update(`hub:${auth.nonce}`).digest("hex") }));
     current.send(JSON.stringify({ id: 1, method: "browser.info", params: {} }));
     await until(() => peers.length > 2 || messages.get(current).some((message) => message.id === 1));
@@ -287,4 +289,34 @@ test("a native reply from an old connection cannot replace the current hub proof
     await new Promise((resolve) => server.close(resolve));
     copy.remove();
   }
+});
+
+async function popupText({ cdp, extensionId }) {
+  const { targetId } = await cdp.send("Target.createTarget", { url: `chrome-extension://${extensionId}/popup.html` });
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+  return async () => (await cdp.send("Runtime.evaluate", { expression: "document.body?.innerText", returnByValue: true }, sessionId)).result.value;
+}
+
+test("a second profile waits without relaunching the host and takes over after disconnect", { timeout: 60_000 }, async () => {
+  const copy = browserCopy(await freePort());
+  const pairing = { browserDir: copy.browserDir, stateDir: join(copy.dir, "state") };
+  let first, second, session;
+  try {
+    first = await launchBrowser(copy.extensionDir, { pairing });
+    session = await startSession(copy.serverPath, { stateDir: pairing.stateDir });
+    await session.js("await cua.getState()");
+    const host = join(copy.browserDir, "native-host", "pairing.mjs");
+    const calls = join(copy.dir, "calls");
+    writeFileSync(host, readFileSync(host, "utf8") + `\nimport { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(calls)}, "x");\n`);
+    second = await launchBrowser(copy.extensionDir, { pairing });
+    const text = await popupText(second);
+    await until(async () => /Another browser or profile is connected/.test(await text()));
+    await new Promise((resolve) => setTimeout(resolve, 6500));
+    assert.equal(readFileSync(calls, "utf8"), "x");
+    await first.close();
+    first = null;
+    await until(async () => /Connected/.test(await text()), { timeoutMs: 12_000 });
+    await session.js("await cua.getState()");
+    assert.equal(readFileSync(calls, "utf8"), "x");
+  } finally { await session?.close(); await second?.close(); await first?.close(); copy.remove(); }
 });

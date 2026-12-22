@@ -118,8 +118,13 @@ test("setup, reload, doctor and uninstall", { timeout: 180_000 }, async () => {
   const secret = readFileSync(secretPath, "utf8");
   const second = await run("setup").done;
   assert.equal(second.code, 0, second.output);
-  assert.match(second.output, /Reloaded in/);
-  assert.match(second.output, /clears manually shared tabs/);
+  assert.doesNotMatch(second.output, /Reloaded in|clears manually shared tabs/);
+  const css = join(copy.extensionDir, "popup.css");
+  writeFileSync(css, readFileSync(css, "utf8") + "\n/* changed */\n");
+  const changed = await run("setup").done;
+  assert.equal(changed.code, 0, changed.output);
+  assert.match(changed.output, /Reloaded in/);
+  assert.match(changed.output, /clears manually shared tabs/);
   assert.doesNotMatch(second.output, /meant for agents you trust/);
   assert.match(second.output, /is ready/);
   assert.equal(readFileSync(secretPath, "utf8"), secret);
@@ -137,6 +142,7 @@ test("setup, reload, doctor and uninstall", { timeout: 180_000 }, async () => {
   const doctor = await run("doctor").done;
   assert.equal(doctor.code, 0, doctor.output);
   assert.match(doctor.output, /Installed in/);
+  assert.match(doctor.output, /MCP server listed js and js_reset/);
   assert.match(doctor.output, /Native pairing secret exists/);
   assert.match(doctor.output, /Connected to/);
   assert.match(doctor.output, /No supported agent client found/);
@@ -192,12 +198,15 @@ test("file clients preserve configuration and reject comments", { timeout: 180_0
   const clients = "cursor,claude,devin-desktop,windsurf,vs-code,vs-code-insiders,github-copilot-cli,antigravity-cli";
   // Setup registers clients in name order and then waits for the extension, so the test stops it once every client has a result.
   const allReported = (output) => files.every(([name]) => output.includes(`${name}: added`) || output.includes(`${name}: failed`));
+  const result = await run("setup", "--clients", clients).done;
+  assert.match(result.output, /Cursor: failed \(could not read its MCP configuration\)/);
+  assert.equal(readFileSync(malformed, "utf8"), "{ // comment\n}\n");
+  assert.equal(readFileSync(empty, "utf8"), "");
+  writeFileSync(malformed, JSON.stringify({ other: 42, mcpServers: { existing: { command: "other" } } }));
   const setup = run("setup", "--clients", clients);
   await until(() => allReported(setup.output()), { timeoutMs: 60_000 });
   setup.child.kill("SIGTERM");
-  const result = await setup.done;
-  assert.match(result.output, /Cursor: failed \(could not read its MCP configuration\)/);
-  assert.equal(readFileSync(malformed, "utf8"), "{ // comment\n}\n");
+  await setup.done;
   for (const [, path, key] of files.slice(1)) {
     const value = JSON.parse(readFileSync(path, "utf8"));
     if (path !== empty) {
@@ -429,6 +438,13 @@ test("doctor reports a damaged installation", { timeout: 60_000 }, async () => {
   await removed(join(installed, "browser", "mcp", "websocket.mjs"));
   await removed(join(installed, "browser", "mcp", "server.mjs"));
   await removed(join(installed, "browser", "extension", "manifest.json"));
+  const server = join(installed, "browser", "mcp", "server.mjs");
+  renameSync(server, server + ".original");
+  writeFileSync(server, "setInterval(() => {}, 1000);");
+  const hung = await run("doctor").done;
+  assert.equal(hung.code, 1, hung.output);
+  assert.match(hung.output, /MCP server failed to list its tools/);
+  renameSync(server + ".original", server);
   // The command's own copy, which it needs before it can look at anything.
   const own = join(copy.extensionDir, "shared.js");
   renameSync(own, `${own}.away`);
@@ -499,6 +515,7 @@ test("setup goes on without a browser directory it cannot write", { timeout: 120
     environment = { ...plain, HOME: allBlocked };
     const none = await run("setup").done;
     assert.equal(none.code, 1, none.output);
+    assert.equal(existsSync(join(allBlocked, ".local", "share", "bruse")), false);
     assert.match(none.output, /No browser directory could take the native pairing host/);
     assert.doesNotMatch(none.output, /Waiting for the extension|at async/);
     // A launcher that cannot start: setup stops instead of waiting for an extension that cannot pair.
@@ -506,6 +523,7 @@ test("setup goes on without a browser directory it cannot write", { timeout: 120
     environment = { ...plain, HOME: join(home, "bad-node"), INSTALL_NODE: "/nonexistent/node" };
     const badNode = await run("setup").done;
     assert.equal(badNode.code, 1, badNode.output);
+    assert.equal(existsSync(join(home, "bad-node", ".local", "share", "bruse")), false);
     assert.match(badNode.output, /native pairing host would not start.*\/nonexistent\/node/);
     assert.doesNotMatch(badNode.output, /Waiting for the extension/);
   } finally {
@@ -516,4 +534,37 @@ test("unknown command prints usage and exits 2", async () => {
   const result = await run("unknown").done;
   assert.equal(result.code, 2);
   assert.match(result.output, /Usage: bruse/);
+});
+
+test("setup checks a CLI before installing and restores a removed entry after add fails", { timeout: 60_000 }, async () => {
+  const plain = environment;
+  const dir = join(home, "rollback");
+  mkdirSync(dir);
+  installFakeBrowsers(dir);
+  const config = join(dir, ".claude.json");
+  const previous = { command: "node", args: ["old server"], env: { KEY: "value" } };
+  writeFileSync(config, JSON.stringify({ mcpServers: { bruse: previous } }));
+  writeFileSync(join(dir, "claude"), `#!/bin/sh
+case "$1 $2" in
+  "--version ") exit "$PROBE" ;;
+  "mcp remove") echo '{"newKey":1,"mcpServers":{}}' > "$HOME/.claude.json" ;;
+  "mcp add") exit 1 ;;
+esac
+`, { mode: 0o755 });
+  environment = { ...plain, HOME: dir, PATH: `${dir}:${plain.PATH}`, CLAUDE_CONFIG_DIR: dir, PROBE: "1" };
+  try {
+    const failed = await run("setup", "--clients", "claude").done;
+    assert.equal(failed.code, 1);
+    assert.match(failed.output, /did not answer/);
+    assert.equal(existsSync(join(dir, ".local", "share", "bruse")), false);
+    environment.PROBE = "0";
+    const attempt = run("setup", "--clients", "claude");
+    try {
+      await until(() => attempt.output().includes("Previous registration restored."));
+      assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { newKey: 1, mcpServers: { bruse: previous } });
+    } finally {
+      attempt.child.kill("SIGTERM");
+      await attempt.done;
+    }
+  } finally { environment = plain; }
 });
