@@ -478,9 +478,9 @@ export class Tab {
    * @param {{ timeoutMs?: number, emit?: boolean }} [more] the options, also accepted apart, as Playwright takes them
    */
   async waitFor(condition, more = {}) {
-    /** @type {import("./change-wait.mjs").WaitCondition & { timeoutMs?: number, emit?: boolean }} */
+    /** @type {import("./change-wait.mjs").WaitCondition & { timeout?: number, timeoutMs?: number, emit?: boolean }} */
     const options = { ...more, ...(typeof condition === "string" || isRegExp(condition) ? { text: condition } : condition) };
-    const { timeoutMs = DEFAULT_WAIT_MS, emit = true, ...wanted } = options;
+    const { timeout = DEFAULT_WAIT_MS, timeoutMs = timeout, emit = true, ...wanted } = options;
     const note = await waitForCondition(this, wanted, this.waitTime(timeoutMs));
     if (note && emit) emitText(note);
     this.changeExpected = false;
@@ -551,7 +551,9 @@ export class Tab {
   // --- Input ---
 
   async click(target, options = {}) {
-    inputOptions(options, "mouseButton clickCount key durationMs force fast trial timeoutMs");
+    if (typeof target === "string") return this.locator(target).click(options);
+    inputOptions(options, "mouseButton clickCount key durationMs force fast trial timeoutMs timeout");
+    if (options.timeout !== undefined) options = { ...options, timeoutMs: options.timeout };
     await this.ensureNoDialog();
     if (!Array.isArray(target)) {
       const ref = await this.nodeFor(target);
@@ -572,6 +574,7 @@ export class Tab {
 
   // Moves the pointer over an element or point, e.g. to open hover menus.
   async hover(target) {
+    if (typeof target === "string") return this.locator(target).hover();
     await this.ensureNoDialog();
     await moveTo(this, await this.pointFor(target));
     await this.afterInput({ changes: true });
@@ -667,6 +670,23 @@ export class Tab {
     await pressChord(this.cdpSender(), key, { ...options, verifyFocus });
     // Other keys, such as Tab and the arrows, often only move the focus.
     await this.afterInput({ mayNavigate: true, changes: /^(return|enter|kp_enter|space)$/i.test(key) });
+  }
+
+  // Names agents know from Playwright, for an element number or a CSS selector; `type` and `press` with one
+  // argument go to the element with the focus.
+  /** @param {number | string} target @param {string} value @param {import("./locator.mjs").TimeoutOptions} [options] */
+  async fill(target, value, options) {
+    return typeof target === "string" ? this.locator(target).fill(value, options) : this.setValue(target, value, options);
+  }
+  /** @param {number | string | null} target @param {string} [text] @param {object} [options] */
+  async type(target, text, options) {
+    if (typeof text !== "string") return this.typeText(null, String(target), text);
+    return typeof target === "string" ? this.locator(target).pressSequentially(text, options) : this.typeText(target, text, options);
+  }
+  /** @param {number | string | null} target @param {string} [key] @param {object} [options] */
+  async press(target, key, options) {
+    if (typeof key !== "string") return this.pressKey(null, String(target), key);
+    return typeof target === "string" ? this.locator(target).press(key, options) : this.pressKey(target, key, options);
   }
 
   // Calls a function with `this` = the document that holds the keyboard focus and returns its value. A
@@ -829,8 +849,13 @@ export class Tab {
         return ariaSnapshot(await fetchPageTree((sessionId) => tab.cdpSender(sessionId, { timeoutMs: PAGE_CODE_MS }), frames));
       },
       waitForTimeout: (ms) => sleep(ms),
-      // "networkidle" waits until the tab has had no request in flight for NETWORK_IDLE_MS.
-      async waitForLoadState({ state = "load", timeoutMs = NAVIGATION_TIMEOUT_MS } = {}) {
+      // The state may also come first, as in Playwright. "networkidle" waits until the tab has had no request in flight for NETWORK_IDLE_MS.
+      /**
+       * @param {string | { state?: string, timeout?: number, timeoutMs?: number }} [wanted]
+       * @param {{ timeout?: number, timeoutMs?: number }} [more]
+       */
+      async waitForLoadState(wanted = {}, more = {}) {
+        let { state = "load", timeout = NAVIGATION_TIMEOUT_MS, timeoutMs = timeout } = typeof wanted === "string" ? { ...more, state: wanted } : wanted;
         timeoutMs = tab.waitTime(timeoutMs);
         const deadline = Date.now() + timeoutMs;
         const timedOut = (what) => notReached(what, timeoutMs);
@@ -851,7 +876,7 @@ export class Tab {
           await sleep(Math.max(50, Math.min(NETWORK_IDLE_MS - networkQuietMs, 100)));
         }
       },
-      async waitForURL(pattern, { timeoutMs = NAVIGATION_TIMEOUT_MS } = {}) {
+      async waitForURL(pattern, { timeout = NAVIGATION_TIMEOUT_MS, timeoutMs = timeout } = {}) {
         timeoutMs = tab.waitTime(timeoutMs);
         const deadline = Date.now() + timeoutMs;
         for (;;) {
@@ -864,8 +889,8 @@ export class Tab {
         if (!end.loaded) throw notLoaded(end, timeoutMs);
       },
       // Waits for a new document, so a reload or a submission back to the same URL also counts.
-      /** @param {() => unknown} action @param {{ timeoutMs?: number, url?: string | RegExp }} [options] */
-      async expectNavigation(action, { timeoutMs = NAVIGATION_TIMEOUT_MS, url } = {}) {
+      /** @param {() => unknown} action @param {{ timeout?: number, timeoutMs?: number, url?: string | RegExp }} [options] */
+      async expectNavigation(action, { timeout = NAVIGATION_TIMEOUT_MS, timeoutMs = timeout, url } = {}) {
         const loaderId = async () => (await tab.cdpSender()("Page.getFrameTree")).frameTree.frame.loaderId;
         const before = await loaderId();
         const result = await action();
@@ -879,8 +904,8 @@ export class Tab {
         if (!end.loaded) throw notLoaded(end, timeoutMs);
         return result;
       },
-      /** @param {string} event @param {{ timeoutMs?: number }} [options] */
-      async waitForEvent(event, { timeoutMs } = {}) {
+      /** @param {string} event @param {{ timeout?: number, timeoutMs?: number }} [options] */
+      async waitForEvent(event, { timeout, timeoutMs = timeout } = {}) {
         if (event === "download") {
           // Only a download this tab starts counts, not unrelated ones elsewhere in the browser.
           const download = tab.context.call("downloads.wait", { tabId: tab.tabId, timeoutMs: timeoutMs ?? DOWNLOAD_WAIT_MS });

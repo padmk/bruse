@@ -15,7 +15,7 @@ const tab = await cua.createBrowserTab("1", url)  // opens a page and shows its 
 await cua.getState(); const tab = await cua.getTab(id)  // or finds a tab the user has open and binds it
 await tab.getAXState()         // numbered elements; later only what changed. Options: interactiveOnly (long pages), within: 12, disableDiffing (all again)
 await tab.find("Invoice 4711") // only the parts with this text, numbered: use it on large pages
-await tab.click(12)            // or a point [x, y] of a screenshot; also hover(12), typeText(12, text), setValue(12, value), pressKey(null, "Return"), scroll(null, "down"), paste(null, text)
+await tab.click(12)            // or a point [x, y] of a screenshot; also hover(12), fill(12, value), typeText(12, text), pressKey(null, "Return"), scroll(null, "down"), paste(null, text)
 await tab.waitFor("Saved")     // then shows the changes; also { gone: "Stop generating" } for a chat's answer, { quietMs: 2000 }, with timeoutMs
 await tab.getByRole("button", { name: "Save" }).click()  // Playwright locators, also locator(css), getByText, getByLabel…
 await tab.evaluate(() => document.title)  // also goto, back, reload, close, url, title, getScreenshot, screenshot, pdf, getJsDialog
@@ -79,6 +79,7 @@ interface Tab {
   performSecondaryAction(elementIndex: number, action: string): Promise<void>; // Expand, Collapse, ShowMenu, Increment, Decrement, Cancel, Focus, ScrollToVisible
   typeText(elementIndex: number | null, text: string): Promise<void>;   // null types into the focused element
   pressKey(elementIndex: number | null, key: string, options?: { durationMs?: number }): Promise<void>; // xdotool syntax: "Return", "Tab", "ctrl+a", "super+c", "shift+Tab", "Down", "KP_0"
+  fill(target: number | string, value: string): Promise<void>; type(target: number | string | null, text: string): Promise<void>; press(target: number | string | null, key: string): Promise<void>; // setValue, typeText and pressKey under Playwright's names; a string target is a CSS selector, as in click and hover; type(text) and press(key) go to the focus
   paste(elementIndex: number | null, text: string, options?: { format?: "text" | "md" | "html" }): Promise<void>; // "md" pastes the Markdown source as plain text
   goto(url: string): Promise<void>; back(): Promise<void>; forward(): Promise<void>; reload(): Promise<void>; close(): Promise<void>; // back and forward go one history entry, also one the browser's Back button would skip
   url(): Promise<string | undefined>; title(): Promise<string | undefined>;
@@ -121,7 +122,7 @@ interface PlaywrightAPI {             // locators: getByRole/getByText/getByLabe
 // Locator: click, dblclick, hover, dragTo(locator), fill, clear, focus, type, pressSequentially, press, check, uncheck, setChecked, selectOption,
 // setInputFiles, isEditable, inputValue, textContent, innerText, allTextContents, getAttribute, isVisible, isEnabled, isChecked, count, all,
 // first, last, nth, filter({ hasText, hasNotText, has, hasNot, visible }), and, or, locator, getBy…,
-// evaluate(fn(element, arg)), evaluateAll(fn(elements, arg)), waitFor({ state }). Single-element actions are strict.
+// evaluate(fn(element, arg)), evaluateAll(fn(elements, arg)), waitFor({ state, timeoutMs }). \`timeout\` works like \`timeoutMs\`. Single-element actions are strict.
 // click waits until no other element covers the target; { trial: true } checks without pressing; { force: true } clicks the point anyway; { fast: true } as in tab.click.
 // type and pressSequentially enter a line break as Shift+Enter, which sends nothing in a chat; press("Enter") submits.
 // isChecked() returns false for mixed controls. check() and uncheck() verify the resulting state.

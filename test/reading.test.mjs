@@ -121,8 +121,20 @@ test("errors say what the agent needs to go on", async () => {
   });
   await open("/table");
   await assert.rejects(session.js('await tab.getByRole("button").click();'), /matched 400 elements on http[\s\S]*nth\(1\) <button> "Delete"/);
-  await assert.rejects(session.js("await tab.press();"), /is not a function\n[\s\S]*cua\.help/);
+  await assert.rejects(session.js("await tab.submit();"), /is not a function\n[\s\S]*cua\.help/);
   await assert.rejects(session.js("await lost.click(1);"), /lost is not defined\n[\s\S]*Bind an open tab again:[\s\S]*cua\.getTab\("\d+"\) {2}"Table"/);
+});
+
+test("fields take Playwright's names, by number or selector, and waits its timeout", async () => {
+  const name = number(await open("/split"), "text field");
+  const value = () => session.js('nodeRepl.write(await tab.locator("input").inputValue());');
+  await session.js(`await tab.fill(${name}, "one"); await tab.type(" two"); await tab.press("Backspace");`);
+  assert.match(await value(), /one tw$/);
+  await session.js('await tab.fill("input", ""); await tab.click("input"); await tab.type("input", "ab"); await tab.press("input", "ArrowLeft"); await tab.type(null, "-"); await tab.click(' + name + ', { timeout: 3000 });');
+  assert.match(await value(), /a-b$/);
+  await assert.rejects(session.js('await tab.getByRole("button", { name: "Send" }).waitFor({ timeout: 300 });'), /getByRole\("button", \{ name: "Send" \}\) did not become visible within 300 ms on http/);
+  await session.js('await tab.waitForLoadState("domcontentloaded", { timeout: 2000 });');
+  await assert.rejects(session.js('await tab.waitForURL("**/never", { timeout: 300 });'), /within 300 ms/);
 });
 
 test("an address without a scheme opens", async () => {

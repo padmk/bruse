@@ -33,7 +33,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** @typedef {string | RegExp} TextMatcher */
 /** @typedef {{ exact?: boolean }} ExactOptions */
-/** @typedef {{ timeoutMs?: number }} TimeoutOptions */
+/** @typedef {{ timeout?: number, timeoutMs?: number }} TimeoutOptions */
 /** @typedef {TimeoutOptions & { timeout?: number }} ActionOptions */
 /** @typedef {ActionOptions & { delay?: number, noWaitAfter?: boolean }} KeyOptions */
 
@@ -238,7 +238,7 @@ export class Locator {
   // with the element as `this` and `args`, as callOn does. Matching and reading take one engine run per
   // attempt. JSON has no undefined, so the arguments that are undefined are listed apart.
   /** @param {string} functionDeclaration @param {unknown[]} [args] @param {TimeoutOptions} [options] @param {number} [commandTimeoutMs] */
-  async readOne(functionDeclaration, args = [], { timeoutMs = DEFAULT_TIMEOUT_MS } = {}, commandTimeoutMs) {
+  async readOne(functionDeclaration, args = [], { timeout = DEFAULT_TIMEOUT_MS, timeoutMs = timeout } = {}, commandTimeoutMs) {
     const deadline = Date.now() + timeoutMs;
     const consume = `async (elements, { values, absent }) => {
       if (elements.length !== 1) return { count: elements.length };
@@ -280,7 +280,7 @@ export class Locator {
 
   // The agent's own code may take its time; it gets the long command limit.
   /** @param {Function | string} fn @param {unknown} [arg] @param {TimeoutOptions} [options] */
-  async evaluate(fn, arg, { timeoutMs } = {}) {
+  async evaluate(fn, arg, { timeout, timeoutMs = timeout } = {}) {
     return this.readOne(`function (arg) { return (${functionSource(fn, "element, arg")})(this, arg); }`, [arg], { timeoutMs }, PAGE_CODE_MS);
   }
   async evaluateAll(fn, arg) {
@@ -320,14 +320,15 @@ export class Locator {
     }`, [], { timeoutMs: actionTimeout(options) });
   }
 
-  async waitFor({ state = "visible", timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  async waitFor({ state = "visible", timeout = DEFAULT_TIMEOUT_MS, timeoutMs = timeout } = {}) {
+    timeoutMs = this.tab.waitTime(timeoutMs);
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const done = state === "attached" || state === "detached"
         ? ((await this.count()) > 0) === (state === "attached")
         : (await this.isVisible()) === (state !== "hidden");
       if (done) return;
-      if (Date.now() > deadline) throw new Error(`Locator did not become ${state} within ${timeoutMs} ms`);
+      if (Date.now() > deadline) throw new Error(`${describeSteps(this.steps)} did not become ${state} within ${timeoutMs} ms on ${await this.tab.url()}`);
       await sleep(POLL_MS);
     }
   }
