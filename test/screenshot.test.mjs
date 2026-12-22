@@ -16,24 +16,21 @@ before(async () => {
   env = await startEnvironment();
 });
 // Each scenario owns its REPL. A timeout in Chromium can reset that worker.
-async function openScreen(t, visible = true) {
+async function openScreen(t) {
   const session = await env.session();
   t.after(() => session.close());
   await session.js(`const openTab = () => cua.createBrowserTab("1", "${site.origin}/", {emit:false}); const screenTab = await openTab()`);
   const json = async (code) => lastJson(await session.js(`nodeRepl.write(JSON.stringify(await (${code})))`));
   // Only the disposable headless profile. Chromium can stop producing frames
-  // for idle background tabs, so use a visible tab for exact pixel assertions.
-  const activate = async () => {
-    const id = await json("screenTab.id");
-    const worker = await env.worker();
-    try {
-      await worker.evaluate(`chrome.tabs.update(${Number(id)}, { active: true })`);
-    } finally {
-      await worker.close();
-    }
-  };
-  if (visible) await activate();
-  return { session, json, activate };
+  // for idle background tabs, so every scenario captures a visible tab.
+  const id = await json("screenTab.id");
+  const worker = await env.worker();
+  try {
+    await worker.evaluate(`chrome.tabs.update(${Number(id)}, { active: true })`);
+  } finally {
+    await worker.close();
+  }
+  return { session, json };
 }
 after(async () => {
   await env?.close();
@@ -94,14 +91,13 @@ test("threshold counts each changed pixel once and leaves the reference reusable
 });
 
 test("a missing frame fails without resetting the REPL or losing its reference", async (t) => {
-  const { session, json, activate } = await openScreen(t, false);
+  const { session, json } = await openScreen(t);
   // Headless Chrome on macOS can resize a tab when it becomes active.
   await session.js("await screenTab.setViewport({width:320,height:240,deviceScaleFactor:1}); const ref = await screenTab.screenshotBaseline()");
   const held = await env.holdCall("chrome.debugger.sendCommand", 'args[1] === "Page.captureScreenshot"');
   try {
     const failed = assert.rejects(session.js("await screenTab.compareScreenshot(ref)"), /No screenshot frame arrived/);
     await Promise.all([held.held(), failed]);
-    await activate();
   } finally {
     await held.release();
   }
