@@ -2,13 +2,14 @@
 // long-lived vm context; top-level declarations are rewritten into context globals (see hoist.mjs) so
 // that values such as `const tab = …` survive between calls and can be redeclared.
 
+import { setMaxListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspect, types } from "node:util";
 import vm from "node:vm";
-import { abandonPendingCalls, currentCell } from "./browser-port.mjs";
+import { STOPPED_ERROR, abandonPendingCalls, currentCell, mayHear, onStop, refusal, takeSilenced } from "./browser-port.mjs";
 import { createCua } from "./cua/index.mjs";
 import { hoistTopLevelDeclarations } from "./hoist.mjs";
 import { useOutput } from "./cua/output.mjs";
@@ -114,18 +115,60 @@ const NODE_GLOBALS = {
   require: cellRequire(),
 };
 
+const PAGE_GLOBALS = new Set(["document", "window", "location", "localStorage", "sessionStorage", "getComputedStyle", "scrollTo", "alert"]);
 const MAX_STRAY_ERRORS = 5;
 
 const isStopped = () => currentCell.getStore()?.stopped === true;
 
-// `fetch` for cells: like a browser call, one of a stopped call is not made, and a reply to it stays unread.
+// How many requests and timers of a call that ended before a stop still get an answer after it (see Cell).
+const LEEWAY = 100;
+
+/** What the calls between two stops share. @typedef {{ stopped: boolean, controller: AbortController }} Life */
+/** @returns {Life} */
+function newLife() {
+  const controller = new AbortController();
+  setMaxListeners(0, controller.signal);
+  return { stopped: false, controller };
+}
+/** @param {Life} life */
+function endLife(life) {
+  life.stopped = true;
+  life.controller.abort(new Error(STOPPED_ERROR));
+}
+
+// `fetch` for cells: like a browser call, one of a stopped call is not made. One under way is aborted, also
+// while its body is read. A response an earlier call only keeps stays readable, like its other variables.
 /** @param {Parameters<typeof fetch>[0]} input @param {Parameters<typeof fetch>[1]} [init] @returns {Promise<Response>} */
 function stoppableFetch(input, init) {
   const cell = currentCell.getStore();
-  if (cell?.stopped) return new Promise(() => {});
+  const refused = refusal(cell);
+  if (refused) return refused;
+  const request = input instanceof Request ? input : null;
+  const own = init?.signal ?? request?.signal;
+  const stop = new AbortController();
+  const signal = own ? AbortSignal.any([own, stop.signal]) : stop.signal;
+  // Options may be a Request too, whose fields are no properties of its own. Any option given makes `fetch`
+  // forget where a Request came from, so that is given as well.
+  const given = init ?? (request ? { referrer: request.referrer, referrerPolicy: request.referrerPolicy } : {});
+  const options = new Proxy({}, { get: (_, key) => (key === "signal" ? signal : Reflect.get(given, key)) });
+  /** @type {WeakRef<Response> | undefined} */
+  let received;
+  const unwatch = onStop((reason, heard) => {
+    const response = received?.deref();
+    if (!heard || !response || response.bodyUsed) stop.abort(reason);
+  });
   return new Promise((resolve, reject) => {
     const silent = () => cell?.stopped && !cell.ended;
-    fetch(input, init).then((response) => silent() || resolve(response), (error) => silent() || reject(error));
+    fetch(input, options).then(
+      (response) => {
+        received = new WeakRef(response);
+        if (!silent()) resolve(response);
+      },
+      (error) => {
+        unwatch();
+        if (!silent()) reject(error);
+      },
+    );
   });
 }
 
@@ -139,26 +182,29 @@ export class Repl {
   constructor() {
     /** @type {string[]} */
     this.strayErrors = [];
+    // Whether the agent was told of code that ended with the last stop.
+    this.toldOfStop = false;
     // Shared by all calls since the last stop, which ends the code of each of them.
-    this.life = { stopped: false };
+    this.life = newLife();
     this.reset();
   }
 
   reset() {
     // Of a call that is still running, only its writing ends (see run).
-    if (!this.items) this.life.stopped = true;
-    this.life = { stopped: false };
+    if (!this.items) endLife(this.life);
+    this.life = newLife();
     this.cuaSession?.dispose();
     for (const clear of this.timers?.values() ?? []) clear();
     this.cuaSession = createCua();
     // Timers the code scheduled, cleared on reset so that leftover callbacks never run.
     const timers = (this.timers = new Map());
-    // A stopped call's code runs no timer callback anymore, which also ends its sleeps for good.
+    // A stopped call's code runs no timer callback anymore, which also ends its sleeps for good (but see Cell).
     const track = (start, stop, once) => (callback, ms, ...args) => {
       const cell = currentCell.getStore();
       const handle = start((...callbackArgs) => {
-        if (once || cell?.stopped) timers.delete(handle);
-        if (cell?.stopped) return stop(handle);
+        const over = cell?.stopped && !mayHear(cell);
+        if (once || over) timers.delete(handle);
+        if (over) return stop(handle);
         return callback(...callbackArgs);
       }, ms, ...args);
       timers.set(handle, () => stop(handle));
@@ -199,14 +245,15 @@ export class Repl {
   // Stops the code of the call that is running and what earlier calls left running: at its next browser
   // call, fetch or timer it goes no further, and it writes nothing more. What the calls declared stays.
   stop() {
-    this.life.stopped = true;
-    this.life = { stopped: false };
+    endLife(this.life);
+    this.life = newLife();
+    this.toldOfStop = false;
     // The stopped call may end much later, with its timeout; the next one is not to notice.
     this.items = null;
     useOutput(null);
     this.cuaSession.setDeadline(Infinity);
     // The extension cancels every request in flight, also one an earlier call left running.
-    abandonPendingCalls("This browser request was cancelled when a js call was stopped");
+    abandonPendingCalls(STOPPED_ERROR);
   }
 
   // An error nothing in the agent's code handled, such as that of a call it did not await; the agent
@@ -215,6 +262,9 @@ export class Repl {
   noteStrayError(error) {
     if (this.strayErrors.length >= MAX_STRAY_ERRORS) return;
     const message = error && typeof error === "object" && "message" in error ? error.message : error;
+    // An interval left by an earlier call fails at each tick.
+    if (message === STOPPED_ERROR && this.toldOfStop) return;
+    if (message === STOPPED_ERROR) this.toldOfStop = true;
     this.strayErrors.push(`Code of this or an earlier call failed without being awaited: ${String(message)}`);
   }
 
@@ -233,10 +283,10 @@ export class Repl {
   async run(code, timeoutMs, replyBy = Date.now() + timeoutMs) {
     const output = (this.items = []);
     const session = this.cuaSession;
-    if (this.life.stopped) this.life = { stopped: false };
+    if (this.life.stopped) this.life = newLife();
     const { life } = this;
     /** @type {import("./browser-port.mjs").Cell} */
-    const cell = { get stopped() { return life.stopped; }, ended: false };
+    const cell = { get stopped() { return life.stopped; }, signal: life.controller.signal, ended: false, leeway: LEEWAY };
     session.setDeadline(replyBy);
     useOutput({
       text: (text) => isStopped() || this.pushText(text),
@@ -265,15 +315,20 @@ export class Repl {
       // Errors thrown in the vm come from another realm, so instanceof Error does not apply.
       const text = typeof error?.stack === "string" ? error.stack : error?.message ?? String(error);
       this.pushText(errorText(text), output);
+      const missing = /^ReferenceError: (\w+) is not defined/.exec(text)?.[1];
+      if (missing && PAGE_GLOBALS.has(missing)) this.pushText("This code runs in Node.js, not in the page. Page code goes into await tab.evaluate(() => …).", output);
       // Most often a tab from before a restart.
-      if (/^ReferenceError: \w+ is not defined/.test(text)) this.pushText(await session.tabsHint(), output);
+      else if (missing) this.pushText(await session.tabsHint(), output);
       if (error?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT") timedOut = true;
     } finally {
       // Also when the vm timeout threw before the race began, so the timer does not reject unobserved.
       clearTimeout(timer);
     }
-    if (timedOut) life.stopped = true;
-    else cell.ended = true;
+    if (timedOut) {
+      endLife(life);
+      this.toldOfStop = false;
+      if (takeSilenced()) this.pushText("If this call waited for a promise from before the last stopped call: the code behind it no longer runs, so start it again.", output);
+    } else cell.ended = true;
     const result = () => ({ content: output.length ? limitText(output) : [{ type: "text", text: "" }], isError, timedOut });
     // Stopped or reset meanwhile: what the REPL holds for its next call is not this one's.
     if (this.items !== output) return result();

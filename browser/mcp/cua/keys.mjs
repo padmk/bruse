@@ -86,6 +86,17 @@ function parseChord(chord) {
   return { modifiers, mask, key, command };
 }
 
+/**
+ * The text or key an input call got. A missing one is most often a variable without a value.
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function inputText(value) {
+  if (typeof value === "string") return value;
+  if (typeof value === "number") return String(value);
+  throw new Error(`The text or key to enter is ${value === null ? "null" : typeof value === "object" ? "an object" : String(value)}, not a string; nothing was entered`);
+}
+
 // Only use a physical key when the keyboard mapping knows it. A line break is typed with Shift+Enter, as
 // Enter alone would send a half-typed message in a chat; in a single-line field (where it would still
 // submit the form) it goes in as text, which the field drops.

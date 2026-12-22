@@ -9,7 +9,7 @@
 import { EXTENSION_WORK, agentActedSince, cdp, onCdpEvent, sinceAgentInput } from "./cdp.js";
 import { ALL_TABS, accessMode, parseSharedTabs, sharedTabs, wasSharedWhenClosed } from "./access.js";
 import { tabOwner } from "./agent-state.js";
-import { agentOpenerChain, onTabOpened, openingSession, rememberedOwner, tabInFront } from "./sessions.js";
+import { agentActedRightBefore, agentOpenerChain, onTabOpened, openingSession, rememberedOwner, tabInFront } from "./sessions.js";
 import { PAUSED_ERROR, isPaused, onPausedChange } from "./pause.js";
 import { CANCELLED_ERROR } from "./requests.js";
 import { AGENT_INPUT_WINDOW_MS, ignore, logFailure } from "./shared.js";
@@ -372,11 +372,13 @@ async function takeEarly(waiter, startedAt) {
   if (pairing && (await claim(waiter, downloadId, source, pairing))) update(downloadId);
 }
 
-// A new tab that shows no page yet offers nothing to click, even in front.
+// Whether a download may be the user's own: from the tab they are looking at, unless the agent acted right
+// before. A new tab without a page yet offers nothing to click.
 /** @param {number} tabId */
 async function userMayHaveStarted(tabId) {
+  if (agentActedRightBefore(tabId)) return false;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  return Boolean(tab?.url && tab.url !== "about:blank") && tabInFront(tabId);
+  return Boolean(tab?.url) && tabInFront(tabId);
 }
 
 /**
@@ -610,7 +612,7 @@ export function waitForDownload(tabId, timeoutMs, caller) {
     setTimeout(() => {
       takeEarly(waiter, startedAt).catch(logFailure("Handing out a download that started before the wait"));
     }, Math.min(EARLY_GRACE_MS, timeoutMs / 2));
-    const timer = setTimeout(() => waiter.fail(new Error("The tab started no download that completed in time")), timeoutMs);
+    const timer = setTimeout(() => waiter.fail(new Error("The tab started no download that completed in time. One that began while the user had the page in front may count as theirs: ask them before starting it again")), timeoutMs);
     for (const older of waiters) if (older.tabId === tabId && older.claimed === null) older.supersede();
     waiters.add(waiter);
     caller.signal.addEventListener("abort", cancelled, { once: true });

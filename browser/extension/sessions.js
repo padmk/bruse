@@ -9,7 +9,7 @@ import { loadAgentState as load, saveAgentState as save, userTookTab } from "./a
 import { anyoneMayAccess } from "./access.js";
 import { closeTab, detach, forgetEmulation, onAgentPress, onCdpEvent, sinceAgentInput } from "./cdp.js";
 import { PAUSED_ERROR, isPaused, onPausedChange } from "./pause.js";
-import { AGENT_INPUT_WINDOW_MS, ignore, logFailure } from "./shared.js";
+import { AGENT_INPUT_WINDOW_MS, FRONT_INPUT_WINDOW_MS, ignore, logFailure } from "./shared.js";
 
 /** @typedef {import("./agent-state.js").AgentState} AgentState */
 /** @typedef {import("./shared.js").AgentTabEntry} AgentTabEntry */
@@ -83,9 +83,9 @@ const agentAncestorsOf = new Map(); // tab id -> tabs whose agent actions led to
 // A page opened a tab from an agent action when all of this holds: the page itself reported the opening
 // (Page.windowOpen: a link click or window.open, unlike the browser's own context menu commands) or the
 // agent's press was a click that opens a link in a new tab (with Command or Ctrl or the middle button,
-// which the page does not report), the agent pressed a button or key in that tab just before, and that
-// tab is not the one the user is looking at (the active tab of the focused window, where a click may be
-// the user's). Other tabs opened from agent pages stay the user's.
+// which the page does not report), and the agent pressed a button or key in that tab just before: right
+// before (FRONT_INPUT_WINDOW_MS) in the tab the user is looking at (the active tab of the focused window),
+// where a later click may be the user's. Other tabs opened from agent pages stay the user's.
 const WINDOW_OPEN_MATCH_MS = 2_000;
 /** @typedef {{ url: string, at: number, sessionId: string | null }} PageOpen */
 /** @type {Map<number, PageOpen[]>} */
@@ -192,6 +192,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   pageOpens.delete(tabId);
   inputSessions.delete(tabId);
   newTabClicks.delete(tabId);
+  activatedAt.delete(tabId);
+  activatedFrom.delete(tabId);
+  openedAt.delete(tabId);
 });
 
 chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
@@ -204,8 +207,8 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
  */
 async function recordOpenedTab({ sourceTabId, tabId, url }) {
   const clickedAt = Date.now();
-  const sourceInFront = await tabInFront(sourceTabId, tabId);
-  const recentInput = sinceAgentInput(sourceTabId) < AGENT_INPUT_WINDOW_MS && !sourceInFront;
+  const sinceInput = sinceAgentInput(sourceTabId);
+  const recentInput = sinceInput < AGENT_INPUT_WINDOW_MS && (agentActedRightBefore(sourceTabId) || !(await tabInFront(sourceTabId, tabId)));
   const newTabClick = newTabClicks.get(sourceTabId);
   // The page's report may arrive just after the browser's.
   let reported = takePageOpen(sourceTabId, url);
@@ -219,7 +222,10 @@ async function recordOpenedTab({ sourceTabId, tabId, url }) {
   const byAgent = recentInput && Boolean(reported ?? clicked);
   // The session recorded with the page's report; an opening it could not attribute has no owner.
   const reportedSession = (reported ?? clicked)?.sessionId ?? null;
-  if (byAgent) agentAncestorsOf.set(tabId, [sourceTabId, ...agentOpenerChain(sourceTabId)].slice(0, 8));
+  if (byAgent) {
+    agentAncestorsOf.set(tabId, [sourceTabId, ...agentOpenerChain(sourceTabId)].slice(0, 8));
+    openedAt.set(tabId, clickedAt);
+  }
   // The new tab gets its owner before listeners hear of it, so the report goes to that session.
   const owned = byAgent
     ? await serialized(async () => {
@@ -241,6 +247,20 @@ async function recordOpenedTab({ sourceTabId, tabId, url }) {
     : null;
   for (const listener of openedListeners) listener(sourceTabId, tabId, url, byAgent);
   if (owned) serialized(() => keepInBackground(tabId, sourceTabId)).catch(logFailure("Keeping an agent's new tab in the background"));
+}
+
+/**
+ * Whether what happens now in a tab the user may be looking at is the agent's doing: its input there, or in a
+ * tab that led to it, came right before, and the user has not turned to the tab since. Turning to a tab does
+ * not count when that input opened it: a page brings its new tab to the front by itself.
+ * @param {number} tabId
+ */
+export function agentActedRightBefore(tabId) {
+  const now = Date.now();
+  return [tabId, ...agentOpenerChain(tabId)].some((source) => {
+    const inputAt = now - sinceAgentInput(source);
+    return now - inputAt < FRONT_INPUT_WINDOW_MS && (inputAt > (activatedAt.get(tabId) ?? 0) || (source !== tabId && inputAt < (openedAt.get(tabId) ?? 0)));
+  });
 }
 
 const KEEP_BACKGROUND_CHECKS = 7;
@@ -277,6 +297,12 @@ async function keepInBackground(tabId, sourceTabId) {
 const lastActive = new Map(); // window id -> tab id
 /** @type {Map<number, number>} */
 const currentActive = new Map();
+/** @type {Map<number, number>} */
+const activatedFrom = new Map(); // tab id -> the tab that was active when it first became the active one
+/** @type {Map<number, number>} */
+const activatedAt = new Map(); // tab id -> when it last became the active one of its window
+/** @type {Map<number, number>} */
+const openedAt = new Map(); // tab id -> when an agent's action opened it
 // The service worker may start long after the last switch; begin with the tabs active now.
 chrome.tabs
   .query({ active: true })
@@ -287,7 +313,9 @@ chrome.tabs
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
   const current = currentActive.get(windowId);
   if (current !== undefined) lastActive.set(windowId, current);
+  if (current !== undefined && !activatedFrom.has(tabId)) activatedFrom.set(tabId, current);
   currentActive.set(windowId, tabId);
+  activatedAt.set(tabId, Date.now());
 });
 
 // The window that has the focus and the one that had it before; WINDOW_ID_NONE while another app has it.
@@ -321,7 +349,8 @@ export async function tabInFront(tabId, openedTabId) {
   const [tab, opened] = await Promise.all([tabId, openedTabId].map((id) => (id === undefined ? null : chrome.tabs.get(id).catch(() => null))));
   if (!tab) return false;
   const { windowId } = tab;
-  if (!tab.active && !(openedTabId !== undefined && currentActive.get(windowId) === openedTabId && lastActive.get(windowId) === tabId)) return false;
+  // The user may already be at a third tab, and the event of the switch to the new one may still be on its way.
+  if (!tab.active && (openedTabId === undefined || (activatedFrom.get(openedTabId) ?? currentActive.get(windowId)) !== tabId)) return false;
   if ((await chrome.windows.get(windowId).catch(() => null))?.focused) return true;
   if (!opened || opened.windowId === windowId) return false;
   return (focused.windowId === opened.windowId || focusPassing() ? focusedBefore : focused.windowId) === windowId;
@@ -673,7 +702,7 @@ async function endSessionNow(sessionId, cause, superseded = () => false) {
     return { closed: closed.length };
   }
   if (superseded()) return undo(closed);
-  forgetEmulation(sessionId);
+  forgetEmulation(sessionId).catch(logFailure("Taking back an ended session's emulation settings"));
   // The end is done: the tabs that stayed open stay the session's, the kept ones are no one's.
   for (const tabId of Object.keys(ended)) delete state.closing[tabId];
   for (const tabId of open) state.tabs[tabId] = ended[tabId];

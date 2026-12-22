@@ -9,7 +9,16 @@ import { ignore } from "../browser/extension/shared.js";
 let env, site, session;
 before(async () => {
   env = await startEnvironment();
-  site = await startSite({ "/": `<title>Page</title><button onclick="document.body.dataset.clicks = Number(document.body.dataset.clicks ?? 0) + 1">Count</button>` });
+  site = await startSite({ "/drip": (_req, res) => {
+      const timer = setInterval(() => res.write("x"), 50);
+      res.on("close", () => clearInterval(timer));
+    },
+    "/echo": async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      res.end(JSON.stringify({ method: req.method, kind: req.headers["x-kind"], referer: req.headers.referer, body }));
+    },
+    "/": `<title>Page</title><button onclick="document.body.dataset.clicks = Number(document.body.dataset.clicks ?? 0) + 1">Count</button>` });
   session = await env.session();
   await session.js(`const tab = await cua.createBrowserTab("1", ${JSON.stringify(site.origin)}, { emit: false }); let steps = 0;`);
 });
@@ -73,6 +82,58 @@ test("a stopped call ends its requests and the loops of earlier calls, and takes
   assert.doesNotMatch(text, /getByRole/, "the stopped call wrote into this one");
   assert.deepEqual(await value("[asked, ticks]"), [asked, ticks]);
   assert.match((await run("await (await waiting).path();", 3_000)).text, /cancelled when a js call was stopped/);
+});
+
+test("a promise of an earlier call fails after a stop instead of holding the next call, and a response is read no further", async () => {
+  await session.js(`let chunks = 0; const sleepy = (async () => { await new Promise((resolve) => setTimeout(resolve, 900)); return tab.title(); })();
+    const never = tab.waitFor("Never there", { timeoutMs: 60000, emit: false }); for (const promise of [sleepy, never]) promise.catch(() => {});`);
+  const id = session.nextRequestId;
+  session.request("tools/call", { name: "js", arguments: { code: `for await (const chunk of (await fetch(${JSON.stringify(`${site.origin}/drip`)})).body) chunks++;` } }).catch(ignore("a cancelled call gets no reply"));
+  await pause(500);
+  session.notify("notifications/cancelled", { requestId: id });
+  await pause(200);
+  const read = await value("chunks");
+  assert.ok(read > 0);
+  for (const promise of ["never", "sleepy"]) assert.match((await run(`await ${promise};`, 5_000)).text, /cancelled when a js call was stopped/, promise);
+  assert.equal(await value("chunks"), read);
+});
+
+test("what earlier calls left behind comes to its end after a stop, and a response they kept stays readable", async () => {
+  await session.js(`const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const kept = await fetch(${JSON.stringify(`${site.origin}/echo`)});
+    const left = {
+      ticking: new Promise((resolve) => { let ticks = 0; const timer = setInterval(() => { if (++ticks > 20) { clearInterval(timer); resolve("ticked"); } }, 50); }),
+      sleeping: (async () => { for (let i = 0; i < 20; i++) await pause(50); return "slept"; })(),
+      parallel: Promise.allSettled(Array.from({ length: 14 }, async () => { await pause(600); await fetch(${JSON.stringify(site.origin)}); })).then(() => "all settled"),
+      chooser: tab.playwright.waitForEvent("filechooser", { timeoutMs: 20000 }).catch((error) => error.message),
+    };`);
+  await session.js(`left.polling = (async () => { for (let i = 0; i < 20; i++) { try { if (await tab.title() === "Never") return; } catch {} await pause(50); } return "gave up"; })();`);
+  await session.js(`let rounds = 0;
+    const endless = (async () => { for (;;) { rounds++; try { await tab.title(); } catch {} await pause(1); } })();`);
+  const id = session.nextRequestId;
+  session.request("tools/call", { name: "js", arguments: { code: "await pause(20000);" } }).catch(ignore("a cancelled call gets no reply"));
+  await pause(300);
+  session.notify("notifications/cancelled", { requestId: id });
+  await pause(200);
+  for (const [name, end] of Object.entries({ ticking: /ticked/, sleeping: /slept/, parallel: /all settled/, polling: /gave up/, chooser: /cancelled when a js call was stopped/ })) {
+    const { isError, text } = await run(`nodeRepl.write(await left.${name});`, 4_000);
+    assert.equal(isError, false, `${name}: ${text}`);
+    assert.match(text, end);
+  }
+  assert.equal(JSON.parse(await value("await kept.text()")).method, "GET");
+  const rounds = await value("rounds");
+  await pause(300);
+  assert.equal(await value("rounds"), rounds, "an endless loop goes on");
+  assert.match((await run("await endless;", 1_000)).text, /the code behind it no longer runs, so start it again/);
+});
+
+test("fetch takes its options from a Request too and keeps a Request's referrer", async () => {
+  const [posted, referred] = await value(`await Promise.all([
+    fetch(${JSON.stringify(`${site.origin}/echo`)}, new Request("http://unused.test", { method: "POST", headers: { "x-kind": "order" }, body: "two" })),
+    fetch(new Request(${JSON.stringify(`${site.origin}/echo`)}, { referrer: "http://from.test/page", referrerPolicy: "unsafe-url" })),
+  ].map(async (response) => (await response).json()))`);
+  assert.deepEqual(posted, { method: "POST", kind: "order", body: "two" });
+  assert.equal(referred.referer, "http://from.test/page");
 });
 
 test("a call stuck in a loop that never yields is replaced and says so", async () => {

@@ -66,6 +66,34 @@ test("messages, requests and the viewport outlast a detach for idleness", async 
   assert.equal(state.width, 390);
 });
 
+test("a session that ends leaves no settings in a shared tab, and holds up no one while a dialog is open there", async () => {
+  await env.browser.cdp.send("Target.createTarget", { url: url("/other?dialog") });
+  const tabId = await until(() => env.inPopup(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === ${JSON.stringify(url("/other?dialog"))})?.id ?? null)`), { message: "the user's tab" });
+  await env.share(tabId);
+  const bind = `const tab = await cua.getTab("${tabId}", { emit: false });`;
+  const look = "nodeRepl.write(JSON.stringify(await tab.evaluate(() => [innerWidth, matchMedia('print').matches])));";
+  const [first, second] = [await env.session(), await env.session()];
+  const original = lastJson(await second.js(`${bind} ${look}`));
+  assert.deepEqual(lastJson(await first.js(`${bind} await tab.cdpSender()("Emulation.setEmulatedMedia", { media: "print" }); await tab.setViewport({ width: 390, height: 700 }); ${look}`)), [390, true]);
+  // The other session's command goes on through the end of the first.
+  const running = second.js("nodeRepl.write(await tab.evaluate(async () => { await new Promise((resolve) => setTimeout(resolve, 1500)); setTimeout(() => alert('Wait'), 0); return 'went on'; }));");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await first.close();
+  assert.match(await running, /went on/);
+  await until(async () => (await second.js("nodeRepl.write(String(Boolean(await tab.getJsDialog())));")).includes("true"), { message: "the dialog" });
+  const third = await env.session();
+  await third.js(`${bind} await (await tab.getJsDialog()).accept(); await tab.setViewport({ width: 400, height: 700 }); await tab.evaluate(() => { setTimeout(() => alert('Again'), 0); });`);
+  await until(async () => (await second.js("nodeRepl.write(String(Boolean(await tab.getJsDialog())));")).includes("true"), { message: "the second dialog" });
+  await third.close();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const start = Date.now();
+  await second.js(`const own = await cua.createBrowserTab("1", ${JSON.stringify(url("/other"))}, { emit: false });`);
+  assert.ok(Date.now() - start < 5_000, `opening a tab took ${Date.now() - start} ms`);
+  await second.js("await (await tab.getJsDialog()).accept();");
+  await until(async () => JSON.stringify(lastJson(await second.js(look))) === JSON.stringify(original), { timeoutMs: 5_000, message: "the settings of the ended sessions to go" });
+  await second.close();
+});
+
 test("the viewport of a session that ended does not come back in a shared tab", async () => {
   await env.browser.cdp.send("Target.createTarget", { url: url("/other?shared") });
   const tabId = await until(() => env.inPopup(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === ${JSON.stringify(url("/other?shared"))})?.id ?? null)`), { message: "the user's tab" });
@@ -76,8 +104,9 @@ test("the viewport of a session that ended does not come back in a shared tab", 
   const original = lastJson(await first.js(`${bind} ${width}`));
   assert.equal(lastJson(await first.js(`await tab.setViewport({ width: 390, height: 700 }); ${width}`)), 390);
   await first.close();
-  await detachIdleTabs();
   const second = await env.session();
+  await until(async () => lastJson(await second.js(`${bind} ${width}`)) === original, { timeoutMs: 5000, message: "the viewport of the ended session to go" });
+  await detachIdleTabs();
   assert.equal(lastJson(await second.js(`${bind} ${width}`)), original);
   await second.close();
 });

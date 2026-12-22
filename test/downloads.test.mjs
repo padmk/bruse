@@ -10,6 +10,7 @@ let env,
 before(async () => {
   env = await startEnvironment();
   site = await startSite({
+    "/writes": `<title>Writes</title><button onclick="const w=window.open('');w.document.write('<title>Written</title><a href=/file download style=font-size:60px>Get</a>')">Open</button>`,
     "/": '<a href="/file" download>Download</a><a href="/file" target="_blank">Blank</a><a href="/slow" target="_blank">Delayed</a><a href="/slow" target="_blank" referrerpolicy="no-referrer">Unreferred</a>',
     "/file": (_req, res) =>
       res.writeHead(200, { "content-disposition": 'attachment; filename="file.txt"', "content-type": "text/plain" }).end(`content ${++count}`),
@@ -47,6 +48,35 @@ test("a wait begun after the click that started the download gets it, unless the
   await session.js(`await early.playwright.getByRole("link", {name: "Download"}).click(); await new Promise((resolve) => setTimeout(resolve, 700));`);
   const next = await download("early", "Download");
   assert.equal(readFileSync(next, "utf8"), `content ${before + 3}`);
+});
+test("a download the user starts in a popup they turned to is not the agent's", async () => {
+  await session.js(`const writer = await cua.createBrowserTab("1", ${JSON.stringify(`${site.origin}/writes`)}, { emit: false }); await writer.getByRole("button").click();`);
+  const { cdp } = env.browser;
+  const { targetId } = await until(async () => (await cdp.send("Target.getTargets")).targetInfos.find((info) => info.title === "Written"), { message: "the written popup" });
+  await session.js(`const popup = await cua.getTab((await cua.listTabs({ emit: false })).find((tab) => tab.title === "Written" || tab.url === "about:blank").id);`);
+  await new Promise((resolve) => setTimeout(resolve, 1_300));
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+  await cdp.send("Target.activateTarget", { targetId });
+  const before = count;
+  for (const type of ["mousePressed", "mouseReleased"]) await cdp.send("Input.dispatchMouseEvent", { type, x: 30, y: 40, button: "left", clickCount: 1 }, sessionId);
+  await until(() => count > before, { message: "the user's download" });
+  await cdp.send("Target.detachFromTarget", { sessionId });
+  await assert.rejects(session.js(`await (await popup.waitForEvent("download", { timeoutMs: 2500 })).path();`), /started no download/);
+});
+test("a download the user starts in the agent's tab they just turned to is not the agent's", async () => {
+  const address = `${site.origin}/?turned-to`;
+  await session.js(`const turned = await cua.createBrowserTab("1", ${JSON.stringify(address)}, { emit: false }); const link = await turned.evaluate(() => { const r = document.querySelector("a").getBoundingClientRect(); return { x: r.x + 5, y: r.y + 5 }; });`);
+  const { cdp } = env.browser;
+  const { targetId } = (await cdp.send("Target.getTargets")).targetInfos.find((info) => info.url === address);
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+  const point = lastJson(await session.js("nodeRepl.write(JSON.stringify(link));"));
+  const before = count;
+  await session.js(`await turned.press("a");`);
+  await cdp.send("Target.activateTarget", { targetId });
+  for (const type of ["mousePressed", "mouseReleased"]) await cdp.send("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 }, sessionId);
+  await until(() => count > before, { message: "the user's download" });
+  await cdp.send("Target.detachFromTarget", { sessionId });
+  await assert.rejects(session.js(`await (await turned.waitForEvent("download", { timeoutMs: 2500 })).path();`), /started no download/);
 });
 // The new tab turns into the download and closes before its response can be held.
 test("blank attachment belongs to its opener", async () => {

@@ -6,7 +6,7 @@ import { squareToQuad } from "./geometry.mjs";
 import { AXTracker, fetchPageTree, findReplacement, simplifyTree, verifyIdentity } from "./ax-tree.mjs";
 import { createContentApi } from "./content.mjs";
 import { DISABLED, OFF_PAGE, PAGE_CODE_MS, callOn, coveringElement, elementCenter, fillNode, focusNode, isAttached, pageException, prepareClick, takeFocus, watchFramePointer, STALE_ELEMENT_MESSAGE } from "./elements.mjs";
-import { modifierMask, pressChord } from "./keys.mjs";
+import { inputText, modifierMask, pressChord } from "./keys.mjs";
 import { clickAt, dragBetween, inputOptions, moveTo } from "./pointer.mjs";
 import { Locator, functionSource, isRegExp } from "./locator.mjs";
 import { emitImage, emitText } from "./output.mjs";
@@ -18,7 +18,11 @@ import { captureScreenshot, screenshotBaseline, compareScreenshot, forgetScreens
 import { FOCUSED_FRAME, PASTE_INTO_FOCUSED, SELECT_TEXT } from "./page-scripts.mjs";
 import { ignore } from "../../extension/shared.js";
 
+/** @param {unknown} value @returns {value is object} */
+const isOptions = (value) => typeof value === "object" && value !== null;
+
 const SETTLE_LOAD_MS = 5_000;
+const READY_CHECK_MS = 1_000;
 // How long after a click or key press a navigation it started is looked for.
 const NAVIGATION_START_MS = 50;
 // After an action, state reads wait until the DOM has had no mutations for QUIET_MS, for at most
@@ -120,7 +124,9 @@ export class Tab {
     this.tracker = new AXTracker();
     this.lastActionAt = 0;
     this.changeExpected = false;
-    this.usable = false; // whether the last wait for a page still loading ended as it could be used
+    // The document (loader ID) a wait found ready before all its files were.
+    /** @type {string | null | undefined} */
+    this.usable = null;
     this.playwright = this.createPlaywright();
     // The locators and waits agents know from Playwright's page, also on the tab itself.
     this.evaluate = this.playwright.evaluate;
@@ -215,7 +221,16 @@ export class Tab {
 
   async waitUntilUsable() {
     const end = await this.context.call("tabs.waitForLoad", { tabId: this.tabId, timeoutMs: SETTLE_LOAD_MS, usable: true }).catch(ignore("settling is best effort: the state is read as it is"));
-    this.usable = Boolean(end?.loaded);
+    this.usable = end?.loaded ? await this.readyLoader().catch(ignore("a page that cannot be asked is not called ready")) : null;
+  }
+
+  // The document that is ready to use, null while one is still being parsed: the page found usable may have
+  // been left meanwhile.
+  async readyLoader() {
+    const cdp = this.cdpSender(null, { timeoutMs: READY_CHECK_MS });
+    const { frameTree } = await cdp("Page.getFrameTree");
+    const { result } = await cdp("Runtime.evaluate", { expression: "document.readyState", returnByValue: true });
+    return result.value === "loading" ? null : frameTree.frame.loaderId;
   }
 
   // Returns whether there was an answer to wait for.
@@ -396,7 +411,6 @@ export class Tab {
   async readState(remaining) {
     let [info, state] = await Promise.all([this.info(), this.pageState()]);
     if (!remaining && await this.settle(info, state)) [info, state] = await Promise.all([this.info(), this.pageState()]);
-    const loading = info.status !== "loading" ? "" : this.usable ? "Its text and controls are ready; images or other files still load." : "The page is still loading; more content may come.";
     const header = `Browser tab: ${this.id}, Title: ${JSON.stringify(info.title ?? "")}, URL: ${JSON.stringify(info.url ?? "")}.`;
     let page = null;
     if (!state.dialog) {
@@ -411,6 +425,9 @@ export class Tab {
         if (!state.dialog) throw error;
       }
     }
+    const loader = page?.trees.find((tree) => tree.main)?.loaderId;
+    const ready = this.usable && this.usable === loader;
+    const loading = info.status !== "loading" ? "" : ready ? "Its text and controls are ready; images or other files still load." : "The page is still loading; more content may come.";
     if (state.dialog) {
       const { type, message } = state.dialog;
       return { header: `${header}\nA JavaScript ${type} dialog is open: ${JSON.stringify(message)}. Handle it with \`const dialog = await tab.getJsDialog()\` and \`dialog.accept()\` or \`dialog.dismiss()\`.`, page: null, loading };
@@ -629,14 +646,8 @@ export class Tab {
     const cdp = this.cdpSender(sessionId);
     if (["press", "click", "activate", "open", "expand", "collapse", "toggle", "select", "raise"].includes(name)) return this.click(elementIndex);
     if (["showmenu", "contextmenu", "menu"].includes(name)) return this.click(elementIndex, { mouseButton: "right" });
-    if (name === "increment" || name === "decrement") {
-      await focusNode(cdp, node);
-      return pressChord(this.cdpSender(), name === "increment" ? "Up" : "Down");
-    }
-    if (["cancel", "dismiss", "close"].includes(name)) {
-      await focusNode(cdp, node);
-      return pressChord(this.cdpSender(), "Escape");
-    }
+    const key = { increment: "Up", decrement: "Down", cancel: "Escape", dismiss: "Escape", close: "Escape" }[name];
+    if (key) return this.pressKey(elementIndex, key);
     if (name === "focus") return focusNode(cdp, node);
     if (name === "scrolltovisible" || name === "scrollintoview") return cdp("DOM.scrollIntoViewIfNeeded", { backendNodeId: node });
     throw new Error(`Unsupported secondary action "${action}". Supported: Press, Expand, Collapse, ShowMenu, Increment, Decrement, Cancel, Focus, ScrollToVisible`);
@@ -659,6 +670,7 @@ export class Tab {
 
   async typeText(elementIndex, text, options = {}) {
     inputOptions(options, "");
+    text = inputText(text);
     await this.ensureNoDialog();
     await this.focusTarget(elementIndex);
     await this.cdpSender()("Input.insertText", { text });
@@ -667,6 +679,7 @@ export class Tab {
 
   async pressKey(elementIndex, key, options = {}) {
     inputOptions(options, "durationMs");
+    key = inputText(key);
     await this.ensureNoDialog();
     const verifyFocus = await this.focusTarget(elementIndex);
     await pressChord(this.cdpSender(), key, { ...options, verifyFocus });
@@ -680,14 +693,14 @@ export class Tab {
   async fill(target, value, options) {
     return typeof target === "string" ? this.locator(target).fill(value, options) : this.setValue(target, value, options);
   }
-  /** @param {number | string | null} target @param {string} [text] @param {object} [options] */
+  /** @param {number | string | null} target @param {string | object} [text] @param {object} [options] */
   async type(target, text, options) {
-    if (typeof text !== "string") return this.typeText(null, String(target), text);
+    if (arguments.length === 1 || isOptions(text)) return this.typeText(null, target, text);
     return typeof target === "string" ? this.locator(target).pressSequentially(text, options) : this.typeText(target, text, options);
   }
-  /** @param {number | string | null} target @param {string} [key] @param {object} [options] */
+  /** @param {number | string | null} target @param {string | object} [key] @param {object} [options] */
   async press(target, key, options) {
-    if (typeof key !== "string") return this.pressKey(null, String(target), key);
+    if (arguments.length === 1 || isOptions(key)) return this.pressKey(null, target, key);
     return typeof target === "string" ? this.locator(target).press(key, options) : this.pressKey(target, key, options);
   }
 

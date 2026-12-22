@@ -92,6 +92,7 @@ const EDITOR_CHECK_MS = 50;
 
 // Sets a field's value. `send` is the tab's own sender: the browser routes its input to the focused frame.
 export async function fillNode(cdp, send, id, value) {
+  if (value === undefined || value === null) throw new Error(`The value to fill in is ${value}; nothing was changed. To empty a field, pass ""`);
   const result = await callOn(cdp, id, SET_VALUE, [value]);
   if (typeof result === "string") emitText(result);
   if (typeof result?.before !== "string") return;

@@ -4,7 +4,7 @@
 import { verifyIdentity } from "./ax-tree.mjs";
 import { PAGE_CODE_MS, callOn, fillNode, focusNode, pageException, takeFocus } from "./elements.mjs";
 import { dragBetween, inputOptions, moveTo } from "./pointer.mjs";
-import { pressChord, typeCharacter } from "./keys.mjs";
+import { inputText, pressChord, typeCharacter } from "./keys.mjs";
 import { CHECKED_STATE, FIELD_STATE, LOCATOR_ENGINE, SELECT_OPTIONS } from "./page-scripts.mjs";
 import { ignore } from "../../extension/shared.js";
 
@@ -392,6 +392,7 @@ export class Locator {
 
   /** @param {string} text @param {ActionOptions & { delay?: number }} [options] */
   async pressSequentially(text, options = {}) {
+    text = inputText(text);
     const { id, cdp } = await this.resolveOne({ timeoutMs: actionTimeout(options, "delay") });
     const singleLine = text.includes("\n") && await callOn(cdp, id, 'function () { return this.matches("input"); }');
     let sent = 0;
@@ -411,6 +412,7 @@ export class Locator {
   }
   /** @param {string} key @param {KeyOptions} [options] */
   async press(key, options = {}) {
+    key = inputText(key);
     const { id, cdp } = await this.resolveOne({ timeoutMs: actionTimeout(options, "delay noWaitAfter") });
     await takeFocus(cdp, id);
     await pressChord(this.tab.cdpSender(), key, { durationMs: options.delay, verifyFocus: () => focusNode(cdp, id, true) });

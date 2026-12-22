@@ -285,6 +285,8 @@ export const MANAGEMENT_METHODS = {
 // as Chromium lets a page open a window after a click or key press (its transient user activation), since a
 // page may first wait for its server.
 export const AGENT_INPUT_WINDOW_MS = 5_000;
+// The same in the tab the user is looking at, where what comes later may be from the user's own click.
+export const FRONT_INPUT_WINDOW_MS = 1_000;
 
 // Input that can make a page open a tab or window: a pressed mouse button or key. Pointer moves and
 // inserted text cannot.

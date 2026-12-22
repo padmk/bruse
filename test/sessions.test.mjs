@@ -123,7 +123,22 @@ test("a mark made while the page's new tab is being recorded is kept", async () 
   await env.inPopup(`chrome.tabs.remove(${id})`);
 });
 
-test("a tab the user opens from the agent's page they turned to stays theirs, right after an agent's key too", async () => {
+test("a tab the agent opens from its page stays the agent's while the user watches", async () => {
+  const s = await env.session();
+  const u = url("/?watched");
+  await s.js(`const tab = await cua.createBrowserTab("1", ${JSON.stringify(u)}, { emit: false });`);
+  const { targetInfos } = await env.browser.cdp.send("Target.getTargets");
+  await env.browser.cdp.send("Target.activateTarget", { targetId: targetInfos.find((info) => info.url === u).targetId });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.match(await s.js(`await tab.getByText("Open link").click();`), /opened a new tab \d+ [^\n]*bind it/);
+  // The tab in front stays the user's when the session ends; the one the agent opened closes.
+  await s.close();
+  await waitPage(url("/link"), false);
+  const { id } = await tabOf(u);
+  await env.inPopup(`chrome.tabs.remove(${id})`);
+});
+
+for (const movesOn of [false, true]) test(`a tab the user opens from the agent's page they turned to stays theirs, right after an agent's key too${movesOn ? ", when they go on to a third tab" : ""}`, async () => {
   const s = await env.session();
   const u = url("/?turned-to");
   await s.js(`const tab = await cua.createBrowserTab("1", ${JSON.stringify(u)}, { emit: false });`);
@@ -132,16 +147,23 @@ test("a tab the user opens from the agent's page they turned to stays theirs, ri
   const { targetInfos } = await cdp.send("Target.getTargets");
   const { targetId } = targetInfos.find((info) => info.url === u);
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+  const worker = await env.worker();
+  const third = url("/page?third");
   try {
     const { result } = await cdp.send("Runtime.evaluate", { expression: "(() => { const r = document.querySelector('a').getBoundingClientRect(); return { x: r.x + 5, y: r.y + 5 }; })()", returnByValue: true }, sessionId);
     await s.js(`await tab.pressKey(null, "a");`);
     await cdp.send("Target.activateTarget", { targetId });
+    // Holds the extension's look at the tabs until the user has gone on.
+    if (movesOn) await worker.evaluate("globalThis.get = chrome.tabs.get; chrome.tabs.get = async (id) => { await new Promise((resolve) => setTimeout(resolve, 700)); return globalThis.get.call(chrome.tabs, id); }; 0");
     for (const type of ["mousePressed", "mouseReleased"]) await cdp.send("Input.dispatchMouseEvent", { type, ...result.value, button: "left", clickCount: 1 }, sessionId);
     const opened = await tabOf(url("/link"));
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    if (movesOn) await env.inPopup(`chrome.tabs.create({ url: ${JSON.stringify(third)} })`);
+    await new Promise((resolve) => setTimeout(resolve, movesOn ? 2_000 : 1_000));
     assert.ok(!(await json(s, "await cua.listTabs({emit:false})")).some((tab) => tab.id === String(opened.id)), "the user's tab became the agent's");
-    await env.inPopup(`chrome.tabs.remove(${opened.id})`);
   } finally {
+    if (movesOn) await worker.evaluate("chrome.tabs.get = globalThis.get; 0");
+    await worker.close();
+    for (const u of [url("/link"), third]) await env.inPopup(`chrome.tabs.query({}).then((tabs) => chrome.tabs.remove(tabs.filter((tab) => tab.url === ${JSON.stringify(u)}).map((tab) => tab.id)))`);
     await cdp.send("Target.detachFromTarget", { sessionId }).catch(ignore("cleanup"));
     await s.close();
     await env.inPopup(`chrome.tabs.remove(${id})`).catch(ignore("the tab may have closed with its session"));

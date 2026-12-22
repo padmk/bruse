@@ -1,7 +1,7 @@
 // The `cua` object exposed in the REPL: browser inventory, browser selection and tab binding.
 
 import { MANAGEMENT_METHODS, isPageGoneError, isTabName } from "../../extension/shared.js";
-import { callBrowser, onBrowserEvent, sessionId } from "../browser-port.mjs";
+import { callBrowser, onBrowserEvent, onStop, sessionId } from "../browser-port.mjs";
 import { PRODUCT_NAME, VERSION } from "../config.mjs";
 import { GUIDE, help } from "./docs.mjs";
 import { emitText } from "./output.mjs";
@@ -17,15 +17,23 @@ const MAX_HINTED_TABS = 8;
 
 function waitForEvent(predicate, timeoutMs) {
   return new Promise((resolve, reject) => {
+    const end = () => {
+      clearTimeout(timer);
+      stopEvents();
+      stopWatch();
+    };
     const timer = setTimeout(() => {
-      stop();
+      end();
       reject(new Error("The expected browser event did not happen in time"));
     }, timeoutMs);
-    const stop = onBrowserEvent((event) => {
+    const stopEvents = onBrowserEvent((event) => {
       if (!predicate(event)) return;
-      clearTimeout(timer);
-      stop();
+      end();
       resolve(event);
+    });
+    const stopWatch = onStop((reason, heard) => {
+      end();
+      if (heard) reject(reason);
     });
   });
 }
@@ -177,7 +185,7 @@ export function createCua() {
         ? n.byAgent === false
           ? `Tab ${n.opener} opened a new tab ${n.tabId} (${n.url}) on its own, not from the agent's input; it is the user's tab, not part of this session.`
           : `Tab ${n.opener} opened a new tab ${n.tabId} (${n.url}); bind it with \`await cua.getTab("${n.tabId}")\`.`
-        : `Tab ${n.opener} tried to open ${n.url}, but no new tab appeared (the browser may have blocked the popup); check with cua.listTabs().`;
+        : `Tab ${n.opener} tried to open ${n.url}, but this session got no new tab: the browser blocked it, or it counts as the user's because they have this page in front. Do not repeat the click; look at cua.listTabs(), open the address yourself or ask the user.`;
     });
   }
 

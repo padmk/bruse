@@ -11,6 +11,10 @@ async function focusPassedOn({ run, json, page, number }) {
     await assert.rejects(run(`await ${code}`), /does not have keyboard focus/, code);
   }
   assert.equal(await json('get("#b").inputValue()'), "kept");
+  await fields("<input id=a type=number value=5 aria-label=Count>");
+  await run('await get("#b").evaluate(el=>{el.type="number";el.value=7})');
+  await assert.rejects(run(`await tab.performSecondaryAction(${await number("Count")},"increment")`), /does not have keyboard focus/);
+  assert.equal(await json('get("#b").inputValue()'), "7");
   await fields("<div contenteditable id=a>old</div>");
   for (const code of ['get("#a").fill("secret")', 'get("#a").clear()']) {
     await run("await p.evaluate(()=>document.activeElement.blur())");

@@ -82,14 +82,51 @@ const sessions = new Map();
 /** @type {Map<number, RestingTab>} */
 const resting = new Map();
 
+// What takes back a setting of the Emulation domain; one not listed lasts until the debugger leaves the tab.
+/** @type {Map<string, [method: string, params?: CommandParams]>} */
+const SETTING_RESETS = new Map([
+  ["DeviceMetricsOverride", ["Emulation.clearDeviceMetricsOverride"]],
+  ["GeolocationOverride", ["Emulation.clearGeolocationOverride"]],
+  ["IdleOverride", ["Emulation.clearIdleOverride"]],
+  ["EmulatedMedia", ["Emulation.setEmulatedMedia", { media: "", features: [] }]],
+  ["EmulatedVisionDeficiency", ["Emulation.setEmulatedVisionDeficiency", { type: "none" }]],
+  ["CPUThrottlingRate", ["Emulation.setCPUThrottlingRate", { rate: 1 }]],
+  ["TouchEmulationEnabled", ["Emulation.setTouchEmulationEnabled", { enabled: false }]],
+  ["ScriptExecutionDisabled", ["Emulation.setScriptExecutionDisabled", { value: false }]],
+  ["PageScaleFactor", ["Emulation.setPageScaleFactor", { pageScaleFactor: 1 }]],
+  ["FocusEmulationEnabled", ["Emulation.setFocusEmulationEnabled", { enabled: true }]],
+]);
+
 /**
- * An ended agent session's emulation settings are not made again in a tab that outlives it.
+ * Takes back an ended agent session's emulation settings in the tabs that outlive it. A tab behind a dialog
+ * takes the commands once that closes, so nothing else should wait for them.
  * @param {string | null} sessionId
  */
-export function forgetEmulation(sessionId) {
-  for (const { overrides } of [...sessions.values(), ...resting.values()]) {
-    for (const [method, override] of overrides) if (override.sessionId === sessionId) overrides.delete(method);
-  }
+export async function forgetEmulation(sessionId) {
+  /** @param {RestingTab} tab */
+  const forget = ({ overrides }) => {
+    const made = [...overrides].filter(([, override]) => override.sessionId === sessionId).map(([method]) => method);
+    for (const method of made) overrides.delete(method);
+    return made.map((method) => method.replace("Emulation.set", ""));
+  };
+  for (const tab of resting.values()) forget(tab);
+  await Promise.all([...sessions].map(async ([tabId, session]) => {
+    const settings = forget(session);
+    for (const setting of settings) {
+      const [method, params] = SETTING_RESETS.get(setting) ?? [];
+      if (method) rawSend(tabId, method, params).catch(ignore("a tab that closed or detached has no settings left, and one behind a dialog takes the command later"));
+    }
+    // The next command attaches again, with the settings of the other sessions.
+    if (settings.some((setting) => !SETTING_RESETS.has(setting)) && sessions.get(tabId) === session) await leave(tabId, session);
+  }));
+}
+
+// Detaches from a tab that keeps its records (see resting).
+/** @param {number} tabId @param {DebuggerSession} session */
+async function leave(tabId, session) {
+  const detached = detach(tabId);
+  resting.set(tabId, { console: session.console, requests: session.requests, overrides: session.overrides, loggedUntil: session.lastLogAt });
+  await detached;
 }
 
 /** @type {Set<CdpEventListener>} */
@@ -265,9 +302,7 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
     const now = Date.now();
     for (const [tabId, session] of sessions) {
       if (now - session.lastUsed <= IDLE_DETACH_MS || session.dialog) continue;
-      const detached = detach(tabId);
-      resting.set(tabId, { console: session.console, requests: session.requests, overrides: session.overrides, loggedUntil: session.lastLogAt });
-      await detached;
+      await leave(tabId, session);
     }
   })().catch(ignore("detach catches its own failures"));
 });

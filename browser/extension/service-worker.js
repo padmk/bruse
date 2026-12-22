@@ -433,10 +433,13 @@ const handlers = {
     // Refused before any of its own preparation, and checked again right before it takes effect.
     await gate();
     const own = OPENING_METHODS[`${namespace}.${method}`] ?? CLOSING_METHODS[`${namespace}.${method}`] ?? LEAVING_METHODS[`${namespace}.${method}`];
-    const unmoved = await tabsNotMoved(needs.rearrange);
+    /** @param {number} groupId */
+    const members = async (groupId) => (await chrome.tabs.query({ groupId })).map(idOf);
+    const movesGroup = namespace === "tabGroups" && method === "move";
+    const unmoved = await tabsNotMoved([...needs.rearrange, ...(movesGroup ? await members(needs.groups[0]) : [])]);
     const result = await (own ? own(request, call, gate) : gate().then(() => managementCall(namespace, method)(...call)));
     // A group moved to another window may get a new ID there.
-    const moved = namespace === "tabGroups" && method === "move" && isRecord(result) && typeof result.id === "number" ? (await chrome.tabs.query({ groupId: result.id })).map(idOf) : [];
+    const moved = movesGroup && isRecord(result) && typeof result.id === "number" ? await members(result.id) : [];
     // A tab the user had moved stays theirs.
     const placed = [...new Set([...needs.rearrange, ...moved])].filter((tabId) => unmoved.has(tabId));
     if (placed.length) await noteRearranged(placed);

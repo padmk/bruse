@@ -297,8 +297,7 @@ export function simplifyTree(page) {
     children = children.filter((child) => {
       if (child.node.role?.value !== "StaticText" || child.children.length) return true;
       if (editable) return false;
-      const text = clip(child.node.name?.value ?? "");
-      return !(name && name.includes(text));
+      return !(name && wording(node).includes(wording(child.node)));
     });
     return [entry(node, frameId, children)];
   };
@@ -324,14 +323,14 @@ export function simplifyTree(page) {
   return root ?? null;
 }
 
-// The line of a text whose full wording says more than `describe` shows, or null.
-function longText({ node }) {
-  if (node.role?.value !== "StaticText") return null;
-  const text = clip(node.name?.value ?? "", MAX_LONG_TEXT);
-  return text.length > MAX_TEXT + 1 ? `text ${text}` : null;
+const wording = (node) => clip(node.name?.value ?? "", MAX_LONG_TEXT);
+
+// The line of an element whose full wording says more than `describe` shows by itself, or null.
+function longText(element, pageHost) {
+  return wording(element.node).length > MAX_TEXT + 1 ? describe(element, pageHost, MAX_LONG_TEXT) : null;
 }
 
-function describe(element, pageHost) {
+function describe(element, pageHost, maxName = MAX_TEXT) {
   const { node, attrs } = element;
   const role = node.role?.value ?? "unknown";
   if (role === "RootWebArea" || role === "WebArea") return `AXWebArea ${clip(node.name?.value ?? "")}, URL: ${shortUrl(property(node, "url") ?? "")}`;
@@ -349,7 +348,7 @@ function describe(element, pageHost) {
   else if (expanded === false) states.push("collapsed");
 
   const parts = [];
-  const name = clip(node.name?.value ?? "");
+  const name = clip(node.name?.value ?? "", maxName);
   const value = clip(node.value?.value ?? "");
   const url = property(node, "url");
   const level = property(node, "level");
@@ -404,7 +403,7 @@ function listing(order, current, format, shorten) {
       notes.set(left[0], `${"\t".repeat(depth)}… ${left.length} more of ${to - from} items: find(text) shows the one you need, getAXState({ within: ${container} }) all of them`);
     }
   }
-  return order.flatMap((key) => [...(notes.has(key) ? [notes.get(key)] : []), ...(hidden.has(key) ? [] : [format(current.get(key))])]).join("\n");
+  return order.flatMap((key) => [...(notes.has(key) && !hidden.has(current.get(key).parent) ? [notes.get(key)] : []), ...(hidden.has(key) ? [] : [format(current.get(key))])]).join("\n");
 }
 
 function hostOf(page) {
@@ -524,7 +523,7 @@ export class AXTracker {
       if (element.node.backendDOMNodeId !== undefined) indexed.set(index, element);
       const previousSibling = lastChildOf.get(parentKey) ?? null;
       lastChildOf.set(parentKey, element.key);
-      const long = longText(element);
+      const long = longText(element, pageHost);
       current.set(element.key, { index, depth, line, long: long && `${index} ${long}`, parent: parentKey, previousSibling, role: element.node.role?.value });
       order.push(element.key);
       if (property(element.node, "focused")) focusedLine = line;
@@ -601,7 +600,7 @@ export class AXTracker {
         if (lines.length >= maxLines) more++;
         else {
           const index = this.indexFor(element.key, element === root);
-          lines.push(`${"\t".repeat(depth)}${index} ${longText(element) ?? describe(element, pageHost)}`);
+          lines.push(`${"\t".repeat(depth)}${index} ${longText(element, pageHost) ?? describe(element, pageHost)}`);
           if (element.node.backendDOMNodeId !== undefined) {
             const unique = Boolean(element.node.name?.value) && identities.get(identityOf(element)) === 1;
             this.backendByIndex.set(index, { ...nodeRefOf(element), snapshot: this.snapshot, unique });

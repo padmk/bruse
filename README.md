@@ -433,11 +433,12 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
   the extension remembers which session owns each tab, also across extension reloads. When a session
   ends, its unmarked tabs close, unless you took them (pinned them, moved them out of the group or have
   them in front of you). They include tabs its pages opened in response to the agent's input: the
-  page reported the opening (`Page.windowOpen`) within 5 s of the agent's input, or the agent clicked for
+  page reported the opening (`Page.windowOpen`) within 5 s of the agent's input (1 s
+  in the tab you are looking at, where a later click may be yours), or the agent clicked for
   a new tab (with Command, Ctrl or the middle button), and the browser
   reported the new tab with its opener (`webNavigation.onCreatedNavigationTarget`), so tool results
   name the exact new tab. Tabs the user opens from an agent page, for example from its context menu
-  or while looking at it, stay the user's. `markDeliverable()` and `markHandoff()` keep a tab, which then leaves the group.
+  or by a click of their own while looking at it, stay the user's. `markDeliverable()` and `markHandoff()` keep a tab, which then leaves the group.
   Tabs bound with `getTab` stay untouched, and other tabs in the group, such as ones the user moves
   there, leave it once no live session has a tab in it.
 - A session also ends when its MCP server is gone without ending it (killed, also while it was the

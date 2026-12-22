@@ -27,17 +27,64 @@ parentPort.on("message", (message) => {
 
 /**
  * One `js` call as its code sees it. Once `stopped`, its code gets no further: each browser call it makes
- * stays unanswered, as its timers never fire (see repl.mjs). So do the ones it still waits for, unless the
- * call had `ended`: a later call may await a promise from it and then learns that it was cancelled.
- * @typedef {{ readonly stopped: boolean, ended: boolean }} Cell
+ * stays unanswered, as its timers never fire (see repl.mjs), and so do the ones it still waits for.
+ * A call that had `ended` may have left a promise that a later one awaits, which has to learn that it was
+ * cancelled: its browser calls and requests fail and its timers still fire, `leeway` times in all, so that
+ * the code gets to its end. Then it gets no further either, which ends code that never would.
+ * @typedef {{ readonly stopped: boolean, readonly signal: AbortSignal, ended: boolean, leeway: number }} Cell
  */
 /** @type {AsyncLocalStorage<Cell>} */
 export const currentCell = new AsyncLocalStorage();
 
+export const STOPPED_ERROR = "This request was cancelled when a js call was stopped";
+
+let silenced = false;
+/** Whether code left by an earlier call was cut off for good since this was last asked. */
+export function takeSilenced() {
+  const was = silenced;
+  silenced = false;
+  return was;
+}
+
+/**
+ * Whether a stopped call's code is still to hear of what it asks for.
+ * @param {Cell} cell
+ */
+export function mayHear(cell) {
+  if (cell.ended && cell.leeway-- > 0) return true;
+  if (cell.ended) silenced = true;
+  return false;
+}
+
+/**
+ * Calls `listener` when the running code's call is stopped, saying whether the code is to hear of it.
+ * Returns a function that ends the watch.
+ * @param {(reason: Error, heard: boolean) => void} listener
+ * @returns {() => void}
+ */
+export function onStop(listener) {
+  const cell = currentCell.getStore();
+  if (!cell) return () => {};
+  const stopped = () => listener(cell.signal.reason, cell.ended);
+  cell.signal.addEventListener("abort", stopped, { once: true });
+  return () => cell.signal.removeEventListener("abort", stopped);
+}
+
+/**
+ * What a request of a stopped call gets instead of an answer; null while the call may go on.
+ * @param {Cell | undefined} cell
+ * @returns {Promise<never> | null}
+ */
+export function refusal(cell) {
+  if (!cell?.stopped) return null;
+  return mayHear(cell) ? Promise.reject(new Error(STOPPED_ERROR)) : new Promise(() => {});
+}
+
 /** @type {import("../extension/shared.js").BrowserCall} */
 export function callBrowser(method, ...[params = {}]) {
   const cell = currentCell.getStore();
-  if (cell?.stopped) return new Promise(() => {});
+  const refused = refusal(cell);
+  if (refused) return refused;
   return new Promise((settle, fail) => {
     const silent = () => cell?.stopped && !cell.ended;
     const resolve = (result) => silent() || settle(result);
