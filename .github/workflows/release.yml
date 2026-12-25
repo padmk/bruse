@@ -121,20 +121,17 @@ jobs:
     environment: release
     permissions:
       contents: read
-    env:
-      HAS_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: packaging/homebrew
       - name: Update the Homebrew formula
-        # Skipped until the tap token is set up for this repository.
-        if: env.HAS_TAP_TOKEN == 'true'
         env:
           # git asks gh for credentials, so the token stays out of URLs and git config.
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
+          [ -n "$GH_TOKEN" ] || { echo "HOMEBREW_TAP_TOKEN is missing from the release environment; the tap was not updated" >&2; exit 1; }
           version="${GITHUB_REF_NAME#v}"
           # The formula installs from the tag's source archive.
           curl -fsSL -o "$RUNNER_TEMP/source.tar.gz" "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$GITHUB_REF_NAME.tar.gz"

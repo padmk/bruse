@@ -196,8 +196,9 @@ the branch or tag still points to the same commit. Test failures and runs that s
 macOS, creates the GitHub release with the changelog section as notes, and renders
 `packaging/homebrew/bruse.rb.tmpl` into `Formula/bruse.rb` of the owner's `homebrew-tap`. The tap
 step needs a `HOMEBREW_TAP_TOKEN` secret, with write access to the tap, in the repository's
-`release` environment; without it the step is skipped. Running the workflow by hand
-(`workflow_dispatch`) builds and checks everything without publishing.
+`release` environment; without it the job fails and the tap keeps the previous version: add the
+secret and rerun the job. Running the workflow by hand (`workflow_dispatch`) builds and checks
+everything without publishing.
 
 ## Pairing compatibility
 
