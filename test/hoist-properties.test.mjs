@@ -101,7 +101,7 @@ async function oracle(statements) {
 }
 
 function startWorker(t) {
-  const worker = new Worker(new URL("../browser/mcp/repl-worker.mjs", import.meta.url), { workerData: { sessionId: "hoist-properties" } });
+  const worker = new Worker(new URL("../browser/mcp/repl-worker.mjs", import.meta.url));
   t.after(() => worker.terminate());
   const waiting = new Map();
   worker.on("message", (message) => {

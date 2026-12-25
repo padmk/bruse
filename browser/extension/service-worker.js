@@ -808,11 +808,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   endShareOfClosedTab(tabId).catch(logFailure("Ending the share of a closed tab"));
 });
 
-// A hub of a version before tab ownership sends requests without the session they come from.
 // A hub client that did not name its session (no hello) acts for no session. Tabs that no session owns,
 // such as the ones the user shares, would count as its own, so it may use none.
 const NO_SESSION = "This request names no agent session: the MCP server that relays it did not say which session it comes from, so it may use no tab.";
-const OUTDATED_HUB = `The ${chrome.runtime.getManifest().name} MCP server that relays this request is older than the browser extension and does not say which agent session it comes from. Ask the user to run \`bruse setup\` and start new agent sessions.`;
 
 // Native messaging supplies the secret locally. Only HMAC proofs cross the hub port.
 /**
@@ -987,8 +985,7 @@ async function handle(gen, text) {
   }
   if (id === undefined) return null; // keepalive
   if (!hub.verified) return JSON.stringify({ id, error: "The browser connection is being authenticated again; retry the call" });
-  // The hub sends a session ID or null (browser-link.mjs); a hub too old to send any sends no session,
-  // and anything but a session ID names none.
+  // The hub sends a session ID or null (browser-link.mjs); anything but a session ID names none.
   // The request registers before its first await, with the REPL generation the hub says it comes from, so
   // a session.cancel that arrives after it reaches it (see requests.js).
   const { request, end } = beginRequest(isSessionId(message.session) ? message.session : null, message.generation);
@@ -1011,7 +1008,6 @@ async function runRequest(id, method, message, request) {
     const params = message.params ?? {};
     if (!isRecord(params)) throw new Error(`The parameters of ${method} are not an object`);
     if (!rules.pauseExempt && (await isPaused())) throw new Error(PAUSED_ERROR);
-    if (!rules.sessionless && !("session" in message)) throw new Error(OUTDATED_HUB);
     if (!rules.sessionless && session === null) throw new Error(NO_SESSION);
     // Access comes first, so a request for a hidden tab learns nothing about the tab's page.
     /** @type {number | undefined} */

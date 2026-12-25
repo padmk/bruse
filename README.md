@@ -373,9 +373,9 @@ If you are an agent using Bruse: the first browser call returns a short guide wi
   The host reuses existing pairings; removing and loading the extension again needs no pairing reset.
   Programs running as your user remain outside this protection: they can read your files or copy an
   unpacked extension's public key.
-- **Upgrading.** Run `bruse setup` after upgrading. Paired extensions keep working with newer
-  servers. An older extension that was never paired must be updated; the hub no longer accepts secrets
-  over the port. If the browser disables the extension after adding the `nativeMessaging` permission,
+- **Upgrading.** Run `bruse setup` after upgrading. Paired extensions from 0.18.0 on keep working
+  with newer servers. An older extension that was never paired must be updated; the hub no longer
+  accepts secrets over the port. If the browser disables the extension after adding the `nativeMessaging` permission,
   enable it on its extensions page and run setup again.
 
 - **No independent audit yet.** No external security audit of Bruse has been published. The changes

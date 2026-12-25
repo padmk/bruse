@@ -4,7 +4,7 @@
 
 import { Worker } from "node:worker_threads";
 import { ignore, isPressInput, logFailure } from "../extension/shared.js";
-import { callBrowser, endSession, onBrowserEvent, sessionId } from "./browser-link.mjs";
+import { callBrowser, endSession, onBrowserEvent } from "./browser-link.mjs";
 import { PRODUCT_NAME, VERSION } from "./config.mjs";
 import { beforeInput, isOpeningInput, onEvent as guardFocus } from "./focus-guard.mjs";
 import { updateNotice } from "./update-notice.mjs";
@@ -175,7 +175,7 @@ class ReplHost {
     // The server's standard output carries the MCP protocol, so what REPL code or a module it loads prints
     // there (process.stdout) goes to the server's log instead.
     ++this.generation;
-    const worker = (this.worker = new Worker(new URL("./repl-worker.mjs", import.meta.url), { workerData: { sessionId }, stderr: false, stdout: true }));
+    const worker = (this.worker = new Worker(new URL("./repl-worker.mjs", import.meta.url), { stderr: false, stdout: true }));
     worker.stdout.pipe(process.stderr, { end: false });
     let failure = null;
     worker.on("message", (message) => {

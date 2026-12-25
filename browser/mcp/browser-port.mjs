@@ -3,12 +3,10 @@
 // cross the thread boundary as messages.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { parentPort as threadPort, workerData } from "node:worker_threads";
+import { parentPort as threadPort } from "node:worker_threads";
 
 if (!threadPort) throw new Error("browser-port.mjs runs in the REPL worker thread");
 const parentPort = threadPort;
-
-export const sessionId = workerData.sessionId;
 
 const pending = new Map(); // call id -> { resolve, reject }
 const eventListeners = new Set();

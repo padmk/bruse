@@ -105,7 +105,7 @@ for (const [name, source, expected] of [
 // A soft reset keeps the worker, and the server passes on no answer to a browser call from before the
 // reset, so the worker ends such calls itself.
 test("a reset ends the browser call a running cell waits for", async (t) => {
-  const worker = new Worker(new URL("../browser/mcp/repl-worker.mjs", import.meta.url), { workerData: { sessionId: "test-session" } });
+  const worker = new Worker(new URL("../browser/mcp/repl-worker.mjs", import.meta.url));
   t.after(() => worker.terminate());
   const messages = [];
   worker.on("message", (message) => messages.push(message));
@@ -153,7 +153,7 @@ test("completed fetch calls release their stop-signal listeners", async (t) => {
        10_000,
      );
      parentPort.postMessage({ isError: res.isError, listeners: getEventListeners(repl.life.controller.signal, "abort").length });`,
-    { eval: true, execArgv: [], workerData: { sessionId: "test-session", origin, replUrl } },
+    { eval: true, execArgv: [], workerData: { origin, replUrl } },
   );
   t.after(() => worker.terminate());
   const [reply] = await once(worker, "message");
@@ -194,7 +194,7 @@ test("setImmediate forwards its own arguments and stopped running calls do not s
        timersSize,
        stoppedRan: repl.context.stoppedRan,
      });`,
-    { eval: true, execArgv: [], workerData: { sessionId: "test-session", replUrl } },
+    { eval: true, execArgv: [], workerData: { replUrl } },
   );
   t.after(() => worker.terminate());
   const [reply] = await once(worker, "message");

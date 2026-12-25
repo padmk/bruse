@@ -153,12 +153,6 @@ export class Tab {
       writeText: (text) => this.evaluateInPage(`navigator.clipboard.writeText(${JSON.stringify(text)})`, { userGesture: true }),
     };
     this.content = createContentApi(this);
-    this.capabilities = {
-      list: async () => [],
-      get: async (id) => {
-        throw new Error(`Tab capability "${id}" is not available`);
-      },
-    };
   }
 
   // CDP sender for the tab, or for a cross-origin frame's session.

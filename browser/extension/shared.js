@@ -138,7 +138,7 @@ export function isTabName(name) {
  *   "tabs.list": { params: {}, result: TabInfo[] },
  *   "tabs.get": { params: TabParams, result: TabInfo },
  *   "tabs.selected": { params: {}, result: TabInfo | null },
- *   "tabs.create": { params: { url?: string, sessionId?: string }, result: TabInfo },
+ *   "tabs.create": { params: { url?: string }, result: TabInfo },
  *   "tabs.navigate": { params: TabParams & { url: string }, result: TabInfo },
  *   "tabs.history": { params: TabParams & { direction: "back" | "forward" | "reload" }, result: TabInfo },
  *   "tabs.waitForLoad": { params: TabParams & { timeoutMs?: number, usable?: boolean }, result: LoadEnd },
@@ -147,7 +147,7 @@ export function isTabName(name) {
  *   "tabs.handoff": { params: TabParams & { reason: HandoffReason }, result: Handoff },
  *   "tabs.name": { params: TabParams & { name: string | null }, result: null },
  *   "tabs.agent": { params: {}, result: Record<string, AgentTabEntry> },
- *   "session.end": { params: { sessionId?: string }, result: { closed: number } },
+ *   "session.end": { params: {}, result: { closed: number } },
  *   "session.cancel": { params: { before: number }, result: { cancelled: number } },
  *   "cdp": { params: TabParams & { method: string, params?: object, sessionId?: string | null, timeoutMs?: number }, result: unknown },
  *   "page.state": { params: TabParams, result: PageState },
@@ -170,8 +170,7 @@ export function isTabName(name) {
 
 /** @typedef {keyof Protocol} Method */
 /**
- * Sends a request to the extension and resolves with its result. (tabs.create and session.end also name
- * the session in their parameters, where extensions before 0.18.0 took it from.)
+ * Sends a request to the extension and resolves with its result.
  * @typedef {<M extends Method>(method: M, ...params: {} extends Params<M> ? [params?: Params<M>] : [params: Params<M>]) => Promise<Result<M>>} BrowserCall
  */
 /**
@@ -197,7 +196,7 @@ export function isTabName(name) {
  * @property {MethodScope} scope
  * @property {boolean} readOnly Only reads state: the server resends it when the hub exits or the extension disconnects while it is in flight.
  * @property {boolean} pauseExempt Runs while the user has paused agents.
- * @property {boolean} sessionless Runs for a hub too old to say which session a request comes from, and while the extension refuses agent requests (BrowserInfo.problem).
+ * @property {boolean} sessionless Runs for a hub client that names no session, and while the extension refuses agent requests (BrowserInfo.problem).
  */
 
 /** @type {(scope: MethodScope, flags?: Partial<Omit<MethodRules, "scope">>) => MethodRules} */

@@ -84,19 +84,16 @@ test("a client must prove the hub token", { timeout: 60_000 }, async () => {
   }
 });
 
-test("an older client that presents the token in the URL is served", { timeout: 60_000 }, async () => {
+test("the token in the URL does not replace the handshake", { timeout: 60_000 }, async () => {
   const token = readFileSync(join(env.stateDir, "hub-token"), "utf8").trim();
-  assert.equal((await upgrade(env.port, `/client?token=${"0".repeat(64)}`)).socket, undefined, "a wrong token in the URL is refused");
-  const older = await rawPeer(env.port, `/client?token=${token}`);
+  const peer = await rawPeer(env.port, `/client?token=${token}`);
   try {
-    older.send({ type: "hello", sessionId: randomUUID() });
-    older.send({ id: 1, method: "browser.info", params: {} });
-    const reply = await older.next((message) => message.id === 1);
-    assert.equal(reply.error, undefined);
-    assert.ok(reply.result.version);
-    assert.ok(!older.messages.some((message) => message.type === "challenge"), "an older client got the new handshake");
+    peer.send({ type: "hello", sessionId: randomUUID() });
+    peer.send({ id: 1, method: "browser.info", params: {} });
+    await until(() => peer.closed, { message: "client without a proof to be closed" });
+    assert.deepEqual(peer.messages.map((message) => message.type), ["challenge"], "the hub answered a client without a proof");
   } finally {
-    older.destroy();
+    peer.destroy();
   }
 });
 

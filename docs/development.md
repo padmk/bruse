@@ -201,8 +201,8 @@ step needs a `HOMEBREW_TAP_TOKEN` secret, with write access to the tap, in the r
 ## Pairing compatibility
 
 Only HMAC proofs travel on the extension WebSocket. The native host reuses `extension-secret`, so
-paired older extensions and older hubs retain their handshake. Unpaired older extensions cannot pair
-with a newer hub and must be updated. A saved extension secret remains a fallback when setup has not
+paired extensions and hubs from 0.18.0 on retain their handshake; 0.17.0 is no longer supported.
+Unpaired older extensions cannot pair with a newer hub and must be updated. A saved extension secret remains a fallback when setup has not
 yet installed the native host. Reinstalls obtain the host's secret without reset approval. The legacy
 `pair` message, reset approval command and pairing-offer error codes are removed. Setup creates the
 secret before it reloads the extension, because a still-running 0.18 hub stores a `pair` secret from any

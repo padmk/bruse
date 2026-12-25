@@ -1,7 +1,7 @@
 // The `cua` object exposed in the REPL: browser inventory, browser selection and tab binding.
 
 import { MANAGEMENT_METHODS, isPageGoneError, isTabName } from "../../extension/shared.js";
-import { callBrowser, onBrowserEvent, onStop, sessionId } from "../browser-port.mjs";
+import { callBrowser, onBrowserEvent, onStop } from "../browser-port.mjs";
 import { PRODUCT_NAME, VERSION } from "../config.mjs";
 import { GUIDE, help } from "./docs.mjs";
 import { emitText } from "./output.mjs";
@@ -245,7 +245,7 @@ export function createCua() {
   async function createBrowserTab(browserId, address) {
     checkBrowser(browserId);
     const url = withScheme(address);
-    const info = await call("tabs.create", { url, sessionId });
+    const info = await call("tabs.create", { url });
     const tab = bind(info);
     tab.navigated();
     return tab;
@@ -262,13 +262,7 @@ export function createCua() {
         new: () => createBrowserTab(BROWSER_ID),
         // Every window has an active tab; the selected one is in the window the user used last.
         selected: async () => {
-          const active = await call("tabs.selected").catch(async (error) => {
-            // An extension older than this server lacks tabs.selected.
-            if (!/Unknown method tabs\.selected/.test(error.message)) throw error;
-            const focused = await call("browser.manage", { namespace: "windows", method: "getLastFocused", args: [{ windowTypes: ["normal"] }] });
-            const windowId = focused && typeof focused === "object" && "id" in focused ? focused.id : undefined;
-            return (await call("tabs.list")).find((tab) => tab.active && tab.windowId === windowId);
-          });
+          const active = await call("tabs.selected");
           return active ? bind(active) : undefined;
         },
       },
@@ -297,9 +291,6 @@ export function createCua() {
         if (note) emitText(note);
       }
       return state;
-    },
-    async initialize() {
-      return cua.getState();
     },
     async listBrowsers({ emit = true } = {}) {
       const browsers = [await browserInfo()];
@@ -350,10 +341,6 @@ export function createCua() {
       const text = help(topic);
       emitText(text);
       return text;
-    },
-    async rewriteDocumentation() {
-      documentationShown = false;
-      showDocumentation();
     },
   };
 

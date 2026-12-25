@@ -64,7 +64,7 @@ function sameHex(a, b) {
 
 // Identifies this agent session to the extension, which groups and cleans up its tabs. It lives in the
 // server's main thread, so it stays the same when the REPL worker is replaced.
-export const sessionId = randomUUID();
+const sessionId = randomUUID();
 
 const DRAIN_MS = 5_000;
 const eventListeners = new Set();
@@ -147,7 +147,7 @@ export async function callBrowser(method, params = {}, { wanted = () => true, ge
 // requests of other sessions finish before the process exits.
 export async function endSession() {
   sessionEnding = true;
-  if (sessionUsed) await Promise.race([callBrowser("session.end", { sessionId }).catch(ignore("the extension also ends a session the hub stops reporting")), new Promise((r) => setTimeout(r, 2_000))]);
+  if (sessionUsed) await Promise.race([callBrowser("session.end").catch(ignore("the extension also ends a session the hub stops reporting")), new Promise((r) => setTimeout(r, 2_000))]);
   draining = true;
   const deadline = Date.now() + DRAIN_MS;
   while (hubPending && hubPending.size && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
@@ -341,12 +341,8 @@ function becomeHub() {
       // A web page that points its own host name at 127.0.0.1 (DNS rebinding) still sends that name.
       if (!LOCAL_HOSTS.has(req.headers.host ?? "")) return rejectUpgrade(socket);
       if (url.pathname === "/extension" && EXTENSION_ORIGINS.has(req.headers.origin ?? "")) acceptExtension(req, socket);
-      else if (url.pathname === "/client" && !req.headers.origin) {
-        const legacyToken = url.searchParams.get("token");
-        if (legacyToken === null) acceptClient(req, socket, { legacy: false, ...clientHub });
-        else if (sameHex(legacyToken, token)) acceptClient(req, socket, { legacy: true, ...clientHub });
-        else rejectUpgrade(socket);
-      } else rejectUpgrade(socket);
+      else if (url.pathname === "/client" && !req.headers.origin) acceptClient(req, socket, clientHub);
+      else rejectUpgrade(socket);
     });
     server.once("error", reject);
     server.listen(HUB_PORT, "127.0.0.1", () => {
@@ -365,33 +361,27 @@ function becomeHub() {
 }
 
 // A client proves that it read the hub token, and the hub proves it back, with HMAC over fresh
-// nonces (see connectClient); the token itself never crosses the connection. MCP servers of versions
-// before that handshake present the token in the URL instead (`legacy`), which the upgrade handler
-// has checked, so agent sessions started before an update keep working with the new hub. Only an
-// authenticated client's requests are run.
+// nonces (see connectClient); the token itself never crosses the connection. Only an authenticated
+// client's requests are run.
 // The rest of the options are the hub's: `admit` for the connection, its `token`, the `clients` map,
 // `request` to run a request and `reportSessions` to report the live sessions.
-function acceptClient(req, socket, { legacy, admit, token, clients, request, reportSessions }) {
+function acceptClient(req, socket, { admit, token, clients, request, reportSessions }) {
   const admitted = admit(req, socket);
   if (!admitted) return;
   const { peer } = admitted;
   const nonce = randomBytes(32).toString("hex");
   let authenticated = false;
   let clientSession = null;
-  const authenticate = () => {
-    authenticated = true;
-    admitted.authenticated();
-    clients.set(peer, null);
-  };
-  if (legacy) authenticate();
-  else peer.send(JSON.stringify({ type: "challenge", protocol: CLIENT_PROTOCOL, nonce }));
+  peer.send(JSON.stringify({ type: "challenge", protocol: CLIENT_PROTOCOL, nonce }));
   peer.on("message", (text) => {
     const message = parse(text);
     if (!message) return authenticated || peer.close();
     if (!authenticated) {
       const clientNonce = message.nonce;
       if (message.type === "auth" && typeof clientNonce === "string" && HEX_32_BYTES.test(clientNonce) && sameHex(message.mac, hmac(token, `client:${nonce}:${clientNonce}`))) {
-        authenticate();
+        authenticated = true;
+        admitted.authenticated();
+        clients.set(peer, null);
         peer.send(JSON.stringify({ type: "auth-ok", mac: hmac(token, `hub:${clientNonce}:${nonce}`) }));
       } else {
         peer.close();
