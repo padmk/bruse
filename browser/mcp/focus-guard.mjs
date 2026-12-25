@@ -1,6 +1,6 @@
 // Keeps the user's app in front while the agent works. Brave brings its window to the front when a
-// page opens a tab or window, also when the agent's input caused it. Links that open one never get that
-// far (see quiet-navigation.js in the extension); what a script opens (window.open) does. The
+// page opens a tab or window, also when the agent's input caused it. Most never get that far (see
+// quiet-navigation.js in the extension); a window the page needs its own hold on does. The
 // guard notes the frontmost app before the agent's clicks and key presses, and when a page of a tab it
 // just gave input to opens something and the browser took the front, it gives the front back. macOS only.
 

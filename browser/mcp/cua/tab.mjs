@@ -164,8 +164,9 @@ export class Tab {
   // Commands of the tool's own quick operations fail after QUICK_COMMAND_MS, so a stuck page gives an
   // error instead of a hang; reading whole pages and code the agent runs in them get PAGE_CODE_MS.
   // A sender with a `document` (see DOCUMENT_ID) runs page code on a node only while that is the node's.
-  /** @param {string | null} [sessionId] @param {{ timeoutMs?: number, document?: number | null }} [options] @returns {BoundCdpSender} */
-  cdpSender(sessionId = null, { timeoutMs = QUICK_COMMAND_MS, document = null } = {}) {
+  // With `ownWindows` the page opens the windows its scripts ask for itself, in front of the user.
+  /** @param {string | null} [sessionId] @param {{ timeoutMs?: number, document?: number | null, ownWindows?: boolean }} [options] @returns {BoundCdpSender} */
+  cdpSender(sessionId = null, { timeoutMs = QUICK_COMMAND_MS, document = null, ownWindows = false } = {}) {
     /**
      * The browser's reply to a command has the type the protocol defines for that command.
      * @template {import("../../extension/shared.js").CdpMethod} C
@@ -174,7 +175,7 @@ export class Tab {
      */
     const send = (method, params = {}) =>
       /** @type {Promise<import("../../extension/shared.js").CdpCommands[C]["returnType"]>} */ (
-        this.context.call("cdp", { tabId: this.tabId, method, params, timeoutMs, ...(sessionId ? { sessionId } : {}) })
+        this.context.call("cdp", { tabId: this.tabId, method, params, timeoutMs, ...(sessionId ? { sessionId } : {}), ownWindows })
       );
     return Object.assign(send, { document });
   }
@@ -668,7 +669,7 @@ export class Tab {
 
   async click(target, options = {}) {
     if (typeof target === "string") return this.locator(target).click(options);
-    inputOptions(options, "mouseButton clickCount key durationMs force fast trial timeoutMs timeout");
+    inputOptions(options, "mouseButton clickCount key durationMs force fast trial allowPopup timeoutMs timeout");
     if (options.timeout !== undefined) options = { ...options, timeoutMs: options.timeout };
     await this.ensureNoDialog();
     if (!Array.isArray(target)) {

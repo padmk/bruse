@@ -221,8 +221,7 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
  */
 async function recordOpenedTab({ sourceTabId, tabId, url }) {
   const clickedAt = Date.now();
-  const sinceInput = sinceAgentInput(sourceTabId);
-  const recentInput = sinceInput < AGENT_INPUT_WINDOW_MS && (agentActedRightBefore(sourceTabId) || !(await tabInFront(sourceTabId, tabId)));
+  const recentInput = await openingIsAgents(sourceTabId, sinceAgentInput(sourceTabId), tabId);
   const newTabClick = newTabClicks.get(sourceTabId);
   // The page's report may arrive just after the browser's.
   let reported = takePageOpen(sourceTabId, url);
@@ -326,8 +325,14 @@ onCdpEvent((...[tabId, method]) => {
   if (method !== "Page.downloadWillBegin" || !leavingBlank.has(tabId)) return;
   leavingBlank.get(tabId)?.();
   leavingBlank.delete(tabId);
-  setTimeout(() => chrome.tabs.remove(tabId).catch(ignore("the tab may have closed already")), 500);
+  setTimeout(() => closeTab(tabId, { check: () => requireBlank(tabId) }).catch(ignore("it closed already, or the user has a use for it")), 500);
 });
+
+/** @param {number} tabId */
+async function requireBlank(tabId) {
+  const { url } = await chrome.tabs.get(tabId);
+  if (url && url !== "about:blank") throw new Error("The tab shows a page");
+}
 
 /** @param {number} tabId @param {string} url */
 async function leaveBlankPage(tabId, url) {
@@ -364,6 +369,17 @@ export function agentActedRightBefore(tabId) {
     const inputAt = now - sinceAgentInput(source);
     return now - inputAt < FRONT_INPUT_WINDOW_MS && (inputAt > (activatedAt.get(tabId) ?? 0) || (source !== tabId && inputAt < (openedAt.get(tabId) ?? 0)));
   });
+}
+
+/**
+ * Whether a tab that a page opens now is the agent's doing: some seconds after its input, or the script it ran
+ * with a user gesture, unless the user may have clicked in the page themselves meanwhile.
+ * @param {number} tabId
+ * @param {number} sinceMs How long ago the agent's input or script was.
+ * @param {number} [openedTabId] The new tab, if there is one yet.
+ */
+export async function openingIsAgents(tabId, sinceMs, openedTabId) {
+  return sinceMs < AGENT_INPUT_WINDOW_MS && (agentActedRightBefore(tabId) || !(await tabInFront(tabId, openedTabId)));
 }
 
 const KEEP_BACKGROUND_CHECKS = 7;

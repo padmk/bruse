@@ -8,7 +8,8 @@
 
 /**
  * One agent request: the session the hub says it comes from, and whether it was cancelled.
- * @typedef {{ readonly session: string | null, readonly signal: AbortSignal }} AgentRequest
+ * `ownWindows` lets a page open the windows its scripts ask for itself (see quiet-navigation.js).
+ * @typedef {{ readonly session: string | null, readonly signal: AbortSignal, readonly ownWindows?: boolean }} AgentRequest
  */
 
 export const CANCELLED_ERROR = "This request was cancelled: the agent's call that sent it timed out or was cancelled, so it does not take effect.";

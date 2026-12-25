@@ -46,7 +46,7 @@ type StateOptions = ObservationOptions & { disableDiffing?: boolean; interactive
 type Baseline = { readonly width: number; readonly height: number }; // keep the original object
 type Direction = "up" | "down" | "left" | "right" | "u" | "d" | "l" | "r";
 type MouseButton = "left" | "right" | "middle" | "l" | "r" | "m";
-type ClickOptions = { mouseButton?: MouseButton; trial?: boolean /* check and move without pressing */; timeoutMs?: number; clickCount?: number; key?: string /* modifier chord, e.g. "shift" */; durationMs?: number; force?: boolean /* click an element even if another element covers it */; fast?: boolean /* jump and click at once, ~0.2 s quicker; some sites (Gemini) then treat the page as automated */ };
+type ClickOptions = { mouseButton?: MouseButton; trial?: boolean /* check and move without pressing */; timeoutMs?: number; clickCount?: number; key?: string /* modifier chord, e.g. "shift" */; durationMs?: number; force?: boolean /* click an element even if another element covers it */; fast?: boolean /* jump and click at once, ~0.2 s quicker; some sites (Gemini) then treat the page as automated */; allowPopup?: boolean /* the page opens a popup window itself and hears from it, as a sign-in needs; this brings the browser to the front, otherwise the popup becomes a separate background tab */ };
 
 declare const cua: {
   getState(options?: ObservationOptions): Promise<{ apps: []; browsers: Array<BrowserInfo & { tabs: TabInfo[] }> }>;

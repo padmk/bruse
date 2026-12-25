@@ -174,7 +174,7 @@ export function createCua() {
   // its tab is known, and one that no tab answers was blocked.
   const stopEvents = onBrowserEvent((event) => {
     if (!tabs.has(String(event.tabId))) return;
-    if (event.method === "Page.windowOpen") notifications.push({ opener: event.tabId, url: event.params.url, tabId: null });
+    if (event.method === "Page.windowOpen") notifications.push({ opener: event.tabId, url: event.params.url, tabId: null, popup: event.params.popup });
     else if (event.method === "tabs.opened") {
       const unresolved = notifications.filter((n) => typeof n === "object" && n.opener === event.tabId && n.tabId === null);
       const opening = unresolved.find((n) => sameUrl(n.url, event.params.url));
@@ -197,7 +197,7 @@ export function createCua() {
       return n.tabId !== null
         ? n.byAgent === false
           ? `Tab ${n.opener} opened a new tab ${n.tabId} (${n.url}) on its own, not from the agent's input; it is the user's tab, not part of this session.`
-          : `Tab ${n.opener} opened a new tab ${n.tabId} (${n.url}); bind it with \`await cua.getTab("${n.tabId}")\`.`
+          : `Tab ${n.opener} opened a new tab ${n.tabId} (${n.url}); bind it with \`await cua.getTab("${n.tabId}")\`.${n.popup ? " It is a popup window the page may wait for (a sign-in, a payment), but the two are not connected: if the page needs its answer, close the tab and click again with { allowPopup: true }, which brings the browser to the front." : ""}`
         : `Tab ${n.opener} tried to open ${n.url}, but this session got no new tab: the browser blocked it, or it counts as the user's because they have this page in front. Do not repeat the click; look at cua.listTabs(), open the address yourself or ask the user.`;
     });
   }

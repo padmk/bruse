@@ -11,7 +11,7 @@ before(async () => {
   env = await startEnvironment();
   site = await env.site({
     "/writes": `<title>Writes</title><button onclick="const w=window.open('');w.document.write('<title>Written</title><a href=/file download style=font-size:60px>Get</a>')">Open</button>`,
-    "/": '<a href="/file" download>Download</a><a href="/file" target="_blank">Blank</a><a href="/slow" target="_blank" referrerpolicy="no-referrer">Unreferred</a>',
+    "/": '<a href="/file" download>Download</a><a href="/file" target="_blank">Blank</a><a href="/slow" target="_blank" referrerpolicy="no-referrer">Unreferred</a><a id="other" target="_blank">Elsewhere</a><script>other.href = "http://localhost:" + location.port + "/slow"</script>',
     "/file": (_req, res) =>
       res.writeHead(200, { "content-disposition": 'attachment; filename="file.txt"', "content-type": "text/plain" }).end(`content ${++count}`),
     // Answers after the new tab exists, so the extension holds the response and sees the file.
@@ -120,6 +120,20 @@ test("slow blank attachment without a referrer belongs to its opener", async () 
   await tab("unreferred");
   const path = await download("unreferred", "Unreferred", 8000);
   assert.equal(readFileSync(path, "utf8"), "slow");
+});
+test("the blank tab of another site's file closes, unless the user pinned it", async () => {
+  const known = await env.inPopup("chrome.tabs.query({}).then((tabs) => tabs.map((tab) => tab.id))");
+  const blank = `chrome.tabs.query({}).then((tabs) => tabs.find((tab) => !${JSON.stringify(known)}.includes(tab.id) && /^(about:blank)?$/.test(tab.url)) ?? null)`;
+  await tab("elsewhere");
+  for (const pinned of [false, true]) {
+    const result = download("elsewhere", "Elsewhere");
+    const { id } = await until(() => env.inPopup(blank), { message: "the new tab" });
+    if (pinned) await env.inPopup(`chrome.tabs.update(${id}, { pinned: true })`);
+    assert.equal(readFileSync(await result, "utf8"), "slow");
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    assert.equal((await env.inPopup(blank))?.pinned ?? null, pinned || null);
+    if (pinned) await env.inPopup(`chrome.tabs.remove(${id})`);
+  }
 });
 test("tabs downloading the same URL receive their own files", async () => {
   await tab("left");

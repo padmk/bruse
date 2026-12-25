@@ -7,7 +7,7 @@ import { PAUSED_ERROR, isPaused, onPausedChange, setPaused } from "./pause.js";
 import { FrameSessions } from "./frame-sessions.js";
 import { carriesGesture, isOwnMessage, keepWindowBack } from "./quiet-navigation.js";
 import { requireNotCancelled } from "./requests.js";
-import { LOAD_PAGE_HINT, PASSWORD_MANAGER_ELEMENTS, checkPdfSize, errorMessage, ignore, isNewTabClick, isPressInput, logFailure, unresponsivePageError } from "./shared.js";
+import { LOAD_PAGE_HINT, PASSWORD_MANAGER_ELEMENTS, checkPdfSize, errorMessage, ignore, isClickRelease, isNewTabClick, isPressInput, logFailure, unresponsivePageError } from "./shared.js";
 
 /** @typedef {import("./shared.js").PageDialog} PageDialog */
 /** @typedef {import("./shared.js").FrameInfo} FrameInfo */
@@ -66,6 +66,7 @@ export async function hasNoPage(tabId) {
  * @property {boolean} pendingLeave Whether forgetEmulation deferred leaving until commands and dialogs finish
  * @property {number} attachedAt
  * @property {number | null} networkActivityAt
+ * @property {ReturnType<typeof setTimeout> | null} drawing Ends keepDrawing()
  */
 /**
  * A CDP event as listeners get it: the tab, the event's name and parameters, and the child session it
@@ -466,7 +467,7 @@ async function attachNow(tabId) {
     reattached = true;
   }
   /** @type {DebuggerSession} */
-  const session = { lastUsed: Date.now(), dialog: null, console: [], dialogWaiters: [], crashWaiters: [], pageContexts: new Map(), frames: new Map(), requests: [], inflight: new Map(), loggedUntil: 0, overrides: new Map(), ...resting.get(tabId), activeCommands: 0, pendingLeave: false, lastLogAt: resting.get(tabId)?.loggedUntil ?? 0, attachedAt: Date.now(), networkActivityAt: null };
+  const session = { lastUsed: Date.now(), dialog: null, console: [], dialogWaiters: [], crashWaiters: [], pageContexts: new Map(), frames: new Map(), requests: [], inflight: new Map(), loggedUntil: 0, overrides: new Map(), ...resting.get(tabId), activeCommands: 0, pendingLeave: false, lastLogAt: resting.get(tabId)?.loggedUntil ?? 0, attachedAt: Date.now(), networkActivityAt: null, drawing: null };
   sessions.set(tabId, session);
   // A pause or a change of access that came while the attach was in flight found no session to detach;
   // one that comes from now on finds this one.
@@ -864,12 +865,27 @@ export function onAgentPress(listener) {
   pressListeners.add(listener);
 }
 
+/** @param {Caller} caller */
+const sessionOf = (caller) => ("session" in caller ? caller.session : null);
+
 /** @param {number} tabId @param {Caller} caller @param {boolean} newTab */
 function notePress(tabId, caller, newTab) {
   agentInputAt.set(tabId, Date.now());
   agentActedAt.set(tabId, Date.now());
-  const sessionId = "session" in caller ? caller.session : null;
+  const sessionId = sessionOf(caller);
   for (const listener of pressListeners) listener(tabId, sessionId, newTab);
+}
+
+// A press that lasts longer counts again when it ends (see sendChecked).
+const LONG_PRESS_MS = 500;
+/** @type {Map<number, { sessionId: string | null, at: number }>} */
+const held = new Map(); // tab id -> the latest press not released yet
+
+// How long the caller has been holding down a button or key in the tab; 0 when it is not.
+/** @param {number} tabId @param {Caller} caller */
+function heldSince(tabId, caller) {
+  const press = held.get(tabId);
+  return press && press.sessionId === sessionOf(caller) ? Date.now() - press.at : 0;
 }
 
 // Milliseconds since the agent last pressed a mouse button or key in the tab (Infinity if never).
@@ -887,6 +903,7 @@ export function agentActedSince(tabId, time) {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   agentInputAt.delete(tabId);
+  held.delete(tabId);
   agentActedAt.delete(tabId);
 });
 
@@ -1055,10 +1072,12 @@ function requirePageContext(session, method, params = {}, sessionId) {
  * @returns {Promise<unknown>}
  */
 async function sendChecked(tabId, session, method, params, sessionId, timeoutMs, caller) {
-  if (!session.dialog && carriesGesture(method, params)) {
+  // The click of a button held down comes with its release, when what the press prepared may be over.
+  const endsLongPress = isClickRelease(method, params) && heldSince(tabId, caller) > LONG_PRESS_MS;
+  if (!session.dialog && (endsLongPress || carriesGesture(method, params))) {
     await requireDebugAccess(tabId, caller);
-    if (!isPressInput(method, params)) scriptGestures.set(tabId, { sessionId: "session" in caller ? caller.session : null, at: Date.now() });
-    await keepWindowBack(tabId, method, params);
+    if (method.startsWith("Runtime.")) scriptGestures.set(tabId, { sessionId: sessionOf(caller), at: Date.now() });
+    await keepWindowBack(tabId, method, params, "ownWindows" in caller ? caller.ownWindows : undefined);
   }
   await requireDebugAccess(tabId, caller);
   if (method === "Page.crash") await requireUnpinned(tabId);
@@ -1069,8 +1088,11 @@ async function sendChecked(tabId, session, method, params, sessionId, timeoutMs,
   requireNoDialog(session, method);
   // A press counts as the agent's once it goes out: not when it was refused, nor when it is skipped
   // behind a dialog.
-  if (isPressInput(method, params) && !session.dialog) notePress(tabId, caller, isNewTabClick(method, params));
+  if ((endsLongPress || isPressInput(method, params)) && !session.dialog) notePress(tabId, caller, isNewTabClick(method, params));
+  if (isPressInput(method, params)) held.set(tabId, { sessionId: sessionOf(caller), at: Date.now() });
+  else if (isClickRelease(method, params) || (method === "Input.dispatchKeyEvent" && params?.type === "keyUp")) held.delete(tabId);
   if (method === "Page.navigate" && caller !== EXTENSION_WORK) agentActedAt.set(tabId, Date.now());
+  keepDrawing(tabId, session);
   session.activeCommands++;
   try {
     const result = await executeWithDialog(tabId, session, method, params, sessionId, timeoutMs);
@@ -1094,20 +1116,34 @@ const scriptGestures = new Map();
 chrome.tabs.onRemoved.addListener((tabId) => scriptGestures.delete(tabId));
 
 /**
- * The latest script with a user gesture in the tab, if it was sent within `windowMs`.
+ * The latest script with a user gesture that an agent ran in the tab.
  * @param {number} tabId
- * @param {number} windowMs
  */
-export function recentScriptGesture(tabId, windowMs) {
-  const gesture = scriptGestures.get(tabId);
-  return gesture && Date.now() - gesture.at < windowMs ? gesture : null;
-}
+export const recentScriptGesture = (tabId) => scriptGestures.get(tabId) ?? null;
 
 /** @param {DebuggerSession} session @param {string} method */
 function requireNoDialog(session, method) {
   if (session.dialog && !DIALOG_SAFE_METHODS.has(method) && !method.startsWith("Input.")) {
     throw new Error(`A JavaScript ${session.dialog.type} dialog is open on this tab ("${session.dialog.message}"); handle it with getJsDialog() first`);
   }
+}
+
+// How long after the agent's last command its tab goes on drawing at full speed.
+const DRAW_MS = 3_000;
+// Chrome holds back a page whose frames nobody sees: after a few changes one in a hidden tab gets a single frame
+// a second, and with it the pointer's moves, scrolling and whatever the page does with a frame, and screenshots
+// may never come. A picture of the page of a few pixels makes the browser a viewer.
+const SMALLEST_PICTURE = /** @type {const} */ ({ format: "jpeg", quality: 1, maxWidth: 16, maxHeight: 16, everyNthFrame: 1_000 });
+
+/** @param {number} tabId @param {DebuggerSession} session */
+function keepDrawing(tabId, session) {
+  const failed = ignore("a page drawn slowly still works");
+  if (session.drawing === null) rawSend(tabId, "Page.startScreencast", SMALLEST_PICTURE).catch(failed);
+  else clearTimeout(session.drawing);
+  session.drawing = setTimeout(() => {
+    session.drawing = null;
+    if (sessions.get(tabId) === session) rawSend(tabId, "Page.stopScreencast").catch(failed);
+  }, DRAW_MS);
 }
 
 // Sends a command and rejects when the tab's renderer crashes before the reply, which then never comes.

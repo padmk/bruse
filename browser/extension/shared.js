@@ -140,7 +140,7 @@ export function isTabName(name) {
  *   "tabs.agent": { params: {}, result: Record<string, AgentTabEntry> },
  *   "session.end": { params: {}, result: { closed: number } },
  *   "session.cancel": { params: { before: number }, result: { cancelled: number } },
- *   "cdp": { params: TabParams & { method: string, params?: object, sessionId?: string | null, timeoutMs?: number }, result: unknown },
+ *   "cdp": { params: TabParams & { method: string, params?: object, sessionId?: string | null, timeoutMs?: number, ownWindows?: boolean }, result: unknown },
  *   "page.state": { params: TabParams, result: PageState },
  *   "page.console": { params: TabParams, result: ConsoleEntry[] },
  *   "page.network": { params: TabParams, result: NetworkEntry[] },
@@ -289,6 +289,12 @@ export const FRONT_INPUT_WINDOW_MS = 1_000;
 export function isPressInput(cdpMethod, params) {
   const type = params?.type;
   return (cdpMethod === "Input.dispatchMouseEvent" && type === "mousePressed") || (cdpMethod === "Input.dispatchKeyEvent" && (type === "keyDown" || type === "rawKeyDown"));
+}
+
+// Input that ends a press and can make the click: a released mouse button or space bar.
+/** @param {string} cdpMethod @param {{ type?: unknown, key?: unknown } | null | undefined} params */
+export function isClickRelease(cdpMethod, params) {
+  return (cdpMethod === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") || (cdpMethod === "Input.dispatchKeyEvent" && params?.type === "keyUp" && params.key === " ");
 }
 
 // CDP's modifier bits for Ctrl and Command.

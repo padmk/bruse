@@ -40,7 +40,7 @@ function actionTimeout(options, extra = "") {
 }
 
 /** @typedef {{ has?: Locator, hasNot?: Locator, hasText?: TextMatcher, hasNotText?: TextMatcher, visible?: boolean }} FilterOptions */
-/** @typedef {KeyOptions & { button?: string, modifiers?: string[], clickCount?: number, force?: boolean, fast?: boolean, trial?: boolean, position?: { x: number, y: number } }} ClickOptions */
+/** @typedef {KeyOptions & { button?: string, modifiers?: string[], clickCount?: number, force?: boolean, fast?: boolean, trial?: boolean, allowPopup?: boolean, position?: { x: number, y: number } }} ClickOptions */
 
 const MAX_LISTED = 6;
 const LIST_ELEMENTS = `(elements, max) => elements.slice(0, max).map((el) => {
@@ -360,7 +360,7 @@ export class Locator {
 
   /** @param {ClickOptions} [options] */
   async click(options = {}) {
-    const timeoutMs = actionTimeout(options, "button modifiers clickCount force fast trial position delay noWaitAfter");
+    const timeoutMs = actionTimeout(options, "button modifiers clickCount force fast trial allowPopup position delay noWaitAfter");
     const { button, modifiers = [], delay, ...rest } = options;
     const deadline = Date.now() + timeoutMs;
     const node = await this.resolveOne({ timeoutMs });
@@ -370,7 +370,7 @@ export class Locator {
     });
   }
   async dblclick(options = {}) {
-    actionTimeout(options, "button modifiers force fast trial position delay noWaitAfter");
+    actionTimeout(options, "button modifiers force fast trial allowPopup position delay noWaitAfter");
     return this.click({ ...options, clickCount: 2 });
   }
 

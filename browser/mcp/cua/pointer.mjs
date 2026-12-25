@@ -38,7 +38,7 @@ const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
 
 /**
  * A tab as this module uses it.
- * @typedef {{ tabId: number, cdpSender(): import("../../extension/shared.js").CdpSender }} PointerTab
+ * @typedef {{ tabId: number, cdpSender(sessionId?: string | null, options?: { ownWindows?: boolean }): import("../../extension/shared.js").CdpSender }} PointerTab
  */
 
 // Moves the pointer to `target` in steps along a slight curve, from where the last move left it, or at
@@ -82,13 +82,13 @@ export async function moveTo(tab, [x, y], { modifiers = 0, button, buttons = 0, 
 /**
  * @param {PointerTab} tab
  * @param {PressTarget} target
- * @param {{ mouseButton?: string, clickCount?: number, key?: string, durationMs?: number, fast?: boolean, trial?: boolean }} [options]
+ * @param {{ mouseButton?: string, clickCount?: number, key?: string, durationMs?: number, fast?: boolean, trial?: boolean, allowPopup?: boolean }} [options]
  */
-export async function clickAt(tab, { point: [x, y], verify }, { mouseButton = "left", clickCount = 1, key, durationMs = 0, fast = false, trial = false } = {}) {
+export async function clickAt(tab, { point: [x, y], verify }, { mouseButton = "left", clickCount = 1, key, durationMs = 0, fast = false, trial = false, allowPopup = false } = {}) {
   const button = BUTTONS[mouseButton];
   if (!button) throw new Error(`Unknown mouse button ${mouseButton}`);
   const modifiers = modifierMask(key);
-  const cdp = tab.cdpSender();
+  const cdp = tab.cdpSender(null, { ownWindows: allowPopup });
   /** @param {number[]} range */
   const pause = (range) => (fast ? undefined : sleep(between(range)));
   await moveTo(tab, [x, y], { modifiers, direct: fast });
@@ -129,7 +129,7 @@ const modifier = value => {
 };
 const validOption = {
   timeout: milliseconds, timeoutMs: milliseconds, delay: milliseconds, durationMs: milliseconds,
-  force: flag, fast: flag, trial: flag, noWaitAfter: flag,
+  force: flag, fast: flag, trial: flag, allowPopup: flag, noWaitAfter: flag,
   clickCount: value => Number.isSafeInteger(value) && value > 0,
   button: buttonName, mouseButton: buttonName, key: modifier,
   modifiers: value => Array.isArray(value) && value.every(modifier),

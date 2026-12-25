@@ -416,11 +416,12 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
   stays off that list for 45 s ends as above, so its marked tabs stay. While no hub runs, no tab is
   closed.
 - Agent work keeps the user's app in front. Brave brings its window forward when a page opens a tab
-  or window. So the extension opens a link that an agent's click would open in a new tab itself, in the
-  background (without a referrer). What a page's script opens (`window.open`) also becomes a background tab
-  in the agent group, popup windows included, but only after the browser came forward; on macOS
-  `focus-guard.mjs` then returns the front to the app that had it before the agent's input (Brave may show
-  for a fraction of a second).
+  or window. So the extension opens what an agent's input would open in a new tab itself, in the background
+  (without a referrer): links, and the windows a page's script asks for (`window.open`), popup windows
+  included. The script gets a stand-in for the window. Only a window the script writes into or listens to at
+  once, a form sent to a new tab, and one the agent asks for with `{ allowPopup: true }` (a sign-in that has to
+  answer the page) are the page's own; those become background tabs of the agent group after the browser
+  came forward, and on macOS `focus-guard.mjs` returns the front to the app that had it before.
   When Brave cleans the address an agent's click or Enter leads to, it would raise its window as well;
   there the navigation is started again without the user gesture, so the window stays where it is.
 - Password manager menus are frames of another extension, which make the browser cut off debugger

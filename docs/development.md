@@ -18,11 +18,19 @@ MCP server (hub) ◀──WebSocket 127.0.0.1:47615──▶ extension ──chr
   document as crashed and runs none of its code until it is reloaded, while it restarts a lone service
   worker on its next event. `service-worker.js` checks each request with `guard.js` (web pages only,
   no raw DevTools commands beyond the tab) and handles tab lifecycle, browser management, history and
-  downloads. `quiet-navigation.js` keeps the browser's window where it is: before each click it puts a listener
-  into the page's frames that hands links to a new tab over to the extension, and in Brave it takes the user
+  downloads. `quiet-navigation.js` keeps the browser's window where it is: before each press it puts a listener
+  into the page's frames that hands links to a new tab over to the extension, for 5 s it replaces the page's
+  `window.open` with one that does the same and gives the script a stand-in, and in Brave it takes the user
   gesture from navigations, since Brave opens a cleaned address anew. Only a browser with windows shows whether
   the window stayed (for the second a real Brave with a filter such as `$removeparam=utm_source`); try it in a
-  container with a virtual screen, not on a desktop in use. `cdp.js` relays DevTools Protocol commands through `chrome.debugger`, including the
+  container with a virtual screen, not on a desktop in use. `page-windows.js` opens those tabs
+  and remembers which one stands for which window. Known limits: a script gets nothing of a blank window it first
+  writes into more than 5 s after the press; a form sent to a new tab opens it itself; a link or script that names
+  its window (`target="report"`) gets a new tab every time, not the one it opened before; and a frame of another site
+  whose sandbox forbids new tabs can open one after an agent's press in it. The container also shows speed: headless Chrome draws every
+  tab, while in a window Chrome gives a hidden page one frame a second after a few changes, unless something
+  takes pictures of it. That is why `keepDrawing` in `cdp.js` starts a tiny screencast while an agent sends
+  commands. `cdp.js` relays DevTools Protocol commands through `chrome.debugger`, including the
   sessions of cross-origin frames (`frame-sessions.js` remembers which frame and tab each belongs to), and
   tracks dialogs, console output and requests. A tab idle for two minutes loses its debugger but keeps
   those records and the agent's emulation settings for the next attach. `sessions.js` keeps the tabs
