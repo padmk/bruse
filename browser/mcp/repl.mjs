@@ -21,6 +21,10 @@ import { useOutput } from "./cua/output.mjs";
 // costs reading time; values in the REPL stay complete.
 const MAX_OUTPUT_CHARS = 30_000;
 
+// Whether code pauses for a fixed second or more.
+/** @param {string} code */
+const sleepsLong = (code) => [...code.matchAll(/(?:setTimeout\(\s*\w+\s*,|waitForTimeout\()\s*([\d_]+)/g)].some(([, ms]) => Number(ms.replaceAll("_", "")) >= 1_000);
+
 // Keep the start and the end, where late fields, errors and browser notifications appear. Count
 // offsets across text items only, so images keep their place and a single string can be sliced in JS.
 function limitText(items) {
@@ -184,6 +188,8 @@ export class Repl {
   constructor() {
     /** @type {string[]} */
     this.strayErrors = [];
+    // Whether the agent was told that it need not sleep (once a session).
+    this.toldOfSleep = false;
     // Whether the agent was told of code that ended with the last stop.
     this.toldOfStop = false;
     // Shared by all calls since the last stop, which ends the code of each of them.
@@ -342,6 +348,10 @@ export class Repl {
     // Stopped meanwhile: what the REPL holds for its next call is not this one's.
     if (this.items !== output) return result();
     const notifications = [...(await session.takeNotifications()), ...this.strayErrors.splice(0)];
+    if (!this.toldOfSleep && sleepsLong(code)) {
+      this.toldOfSleep = true;
+      notifications.push("This call slept for a fixed time. Reads and evaluate wait for the page's answer by themselves; for anything slower tab.waitFor(text), { gone: text } or { quietMs } returns as soon as it is there.");
+    }
     if (notifications.length) this.pushText(`Notifications:\n${notifications.map((n) => `- ${n}`).join("\n")}`, output);
     if (this.items === output) {
       this.items = null;

@@ -246,6 +246,7 @@ export class Locator {
   /** @param {string} functionDeclaration @param {unknown[]} [args] @param {TimeoutOptions} [options] @param {number} [commandTimeoutMs] */
   async readOne(functionDeclaration, args = [], { timeout = DEFAULT_TIMEOUT_MS, timeoutMs = timeout } = {}, commandTimeoutMs) {
     const deadline = Date.now() + timeoutMs;
+    await this.tab.answered();
     const consume = `async (elements, { values, absent }) => {
       if (elements.length !== 1) return { count: elements.length };
       return { value: await (${functionDeclaration}).apply(elements[0], values.map((value, i) => (absent.includes(i) ? undefined : value))) };
@@ -276,6 +277,7 @@ export class Locator {
   }
 
   async count() {
+    await this.tab.answered();
     const scope = await this.scope();
     return (await this.runEngine(scope, scope.steps, "(elements) => elements.length", null, { returnByValue: true })).value;
   }
@@ -287,11 +289,12 @@ export class Locator {
   // The agent's own code may take its time; it gets the long command limit.
   /** @param {Function | string} fn @param {unknown} [arg] @param {TimeoutOptions} [options] */
   async evaluate(fn, arg, { timeout, timeoutMs = timeout } = {}) {
-    return this.readOne(`function (arg) { return (${functionSource(fn, "element, arg")})(this, arg); }`, [arg], { timeoutMs }, PAGE_CODE_MS);
+    return this.tab.ranCode(this.readOne(`function (arg) { return (${functionSource(fn, "element, arg")})(this, arg); }`, [arg], { timeoutMs }, PAGE_CODE_MS));
   }
   async evaluateAll(fn, arg) {
+    await this.tab.answered();
     const scope = await this.scope();
-    return (await this.runEngine(scope, scope.steps, functionSource(fn, "elements, arg"), arg, { returnByValue: true }, PAGE_CODE_MS)).value;
+    return (await this.tab.ranCode(this.runEngine(scope, scope.steps, functionSource(fn, "elements, arg"), arg, { returnByValue: true }, PAGE_CODE_MS))).value;
   }
 
   // The built-in reads keep the quick command limit, so a stuck page fails as fast as it does for a click.

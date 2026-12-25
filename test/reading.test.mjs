@@ -37,6 +37,20 @@ before(async () => {
     "/reloads": (_req, res) => setTimeout(() => res.writeHead(200, { "content-type": "text/html" }).end(`<title>Reloads</title><h1>Load ${++loads}</h1><img src="/picture">`), 900),
     "/filter": `<title>Filter</title><h1>Invoices</h1><button onclick="fetch('/data').then(r=>r.text()).then(t=>out.textContent=t)">Apply</button><button onclick="setTimeout(()=>fetch('/slow').then(r=>r.text()).then(t=>out.textContent=t),300)">Search</button><p id=out></p>`,
     "/slow": later(1_000, "Late result"),
+    "/article": `<title>Article</title><nav><a href="/arrived">Home</a> <a href="#part7">Part seven</a></nav><main>${Array.from({ length: 18 }, (_, i) => `<section aria-label="Part ${i}"><h2 id=part${i}>Heading ${i}</h2>${Array.from({ length: 12 }, (_, n) => `<p>Sentence ${i}.${n} tells of <a href="/wiki/%C5%81%C3%B3d%C5%BA?part=${i}&n=${n}">topic ${i}.${n}</a> at length</p>`).join("")}${i === 12 ? "<label>Comment <input></label>" : ""}</section>`).join("")}</main><footer><button onclick="out.textContent='Sent'">Send feedback</button><p id=out></p></footer>`,
+    "/cards": `<title>Cards</title><p>Read <a href="/guide">the guide</a> before you order.</p>
+      <table><tr><th>Name</th><th>Size</th></tr><tr><td><a href="/notes">notes.txt</a></td><td>2 KB</td></tr><tr><td>Amount</td><td><input aria-label="Amount"></td></tr></table>
+      <article><a href="/lamp"><img src="data:," alt="Blue lamp"></a><h3><a href="/lamp">Blue lamp</a></h3><p>£20</p><button onclick="document.body.insertAdjacentHTML('beforeend', '<p>Added <a href=/basket>Basket</a> now</p>')">Add</button></article>
+      <select aria-label="Size"><option>S<option selected>M<option disabled>L</select>
+      <dl><dt>order_all(items)</dt><dd><p>Orders everything at once.</p><p>Added in version 3.</p></dd></dl>`,
+    "/menus": `<title>Menus</title>${["header", "main", "footer"].map((tag) => `<${tag}>${tag === "main" ? "<h1>Between</h1><label><input type=radio name=size> Small</label><p>One</p>" : `<nav aria-label=Site>${Array.from({ length: 12 }, (_, i) => `<a href="/part${i}">Part number ${i}</a>`).join(" ")}<input aria-label="Search"></nav><nav aria-label="Pages of a table">${Array.from({ length: 9 }, (_, i) => `<a href="/page${i}">Page number ${i}</a>`).join(" ")}<button>Next</button></nav>`}</${tag}>`).join("")}`,
+    "/workers": `<title>Workers</title><p>Ready</p><script>new Worker("/worker.js"); new SharedWorker("/worker.js?shared");</script>`,
+    "/worker.js": (_req, res) => res.writeHead(200, { "content-type": "text/javascript" }).end("self.ready = true;"),
+    "/links": `<title>Links</title><a href="/wiki/%C5%81%C3%B3d%C5%BA?a=b%20c">City</a> <a href="#below">Below</a> <a href="/named" title="Search the site [ctrl-option-f]">Search</a><button id=go><span><span>Go</span> <span>on</span></span></button>`,
+    "/rows": `<title>Rows</title><table role=grid><tr><th>One</th><th>Two</th><th>Three</th></tr><tr tabindex=0 aria-selected=true><td>Alice</td><td></td><td>5</td></tr><tr><td></td><td>7</td><td></td></tr></table>
+      <ul><li>Home <a href="#">Edit</a> Work <a href="#">Edit</a></li><li><a href="javascript:void(0)">Reply all</a> <a href="javascript:void(0)">Reply</a></li><li><a href="/x">Remove card</a> <a href="/x">Remove</a></li><li>${Array.from({ length: 120 }, (_, i) => `<a href="/tag${i}">tag ${i}</a>`).join(" ")} needle here</li></ul>`,
+    "/steps": `<title>Steps</title><button onclick="let n=0;const t=setInterval(()=>{out.textContent=++n>3?'All done':'Step '+n;if(n>3)clearInterval(t)},45)">Run</button><p id=out>none</p>`,
+    "/search": `<title>Search</title>${Array.from({ length: 20 }, (_, i) => `<input aria-label="Field ${i}">`).join("")}<main>${Array.from({ length: 260 }, (_, i) => `<p>Old sentence number ${i} of the page</p>`).join("")}</main><button onclick="document.querySelectorAll('main p')[130].insertAdjacentHTML('afterend', '<div role=alert>Search stopped: quota used up</div>' + Array.from({ length: 150 }, (_, i) => '<p>Result ' + i + ' found with some more words</p>').join(''))">More</button>`,
     "/split": `<title>Split</title><p>You have <b>3</b> new messages</p><form><label>Name <input></label></form>`,
   });
   session = await env.session();
@@ -75,14 +89,14 @@ test("find shows a row of a large table by itself, and its numbers work", async 
   assert.match(found, /1 match for "invoice 4650":/);
   assert.match(found, /Customer 350/);
   assert.ok(found.length < 700, found);
-  const after = await session.js(`await tab.click(${number(found, "button Delete")}); await tab.waitFor("Deleted 4650");`);
+  const after = await session.js(`await tab.click(${found.match(/\[(\d+) button Delete\]/)?.[1]}); await tab.waitFor("Deleted 4650");`);
   assert.match(after, /Deleted 4650/);
   assert.ok(after.length < 700, after);
   assert.match(await session.js("await tab.find(/Invoice 43\\d\\d/, { limit: 2 });"), /100 matches for .*the first 2 are shown/);
   assert.match(await session.js('await tab.find("nowhere");'), /Nothing on the page matches "nowhere"/);
   // A large page read as a whole shows the ends of its long table, unless all of it is asked for.
   const whole = await session.js("await tab.getAXState();");
-  assert.match(whole, /Invoice 4300[\s\S]*… 390 more of 400 items: find\(text\)[\s\S]*Invoice 4699/);
+  assert.match(whole, /Invoice 4300[\s\S]*… 390 more of 400 items within \d+\n[\s\S]*Invoice 4699[\s\S]*find\(text\) shows/);
   assert.ok(whole.length < 3_000, `${whole.length} characters`);
   assert.match(await session.js("await tab.getAXState({ disableDiffing: true });"), /Invoice 4350/);
   // The compact view lists every control.
@@ -195,7 +209,8 @@ test("an element found just before a navigation is not mistaken for one of the n
 test("a page that follows the one found ready is not called ready itself", async () => {
   await session.js(`const leaving = await cua.createBrowserTab("1", "${site.origin}/leads", { emit: false });`);
   const text = await session.js(`await leaving.getAXState({ emit: false }); await leaving.getByRole("link").click(); await new Promise((resolve) => setTimeout(resolve, 2200)); await leaving.waitForChange(); nodeRepl.write(await leaving.evaluate(() => location.pathname + " " + document.readyState));`);
-  assert.match(text, /\/half loading$/);
+  assert.match(text, /\/half loading\nNotifications:\n- This call slept for a fixed time[^\n]*$/);
+  assert.doesNotMatch(await session.js("await new Promise((resolve) => setTimeout(resolve, 1_000));"), /slept/);
   assert.doesNotMatch(text, /controls are ready/);
 });
 
@@ -203,6 +218,108 @@ test("a shortened list names no list inside the items it leaves out", async () =
   const lines = (await open("/orders")).split("\n").filter((line) => line.includes("more of"));
   assert.equal(lines.filter((line) => line.includes("of 60 items")).length, 1, lines.join("\n"));
   assert.ok(lines.length <= 11, `${lines.length} notes`);
+});
+
+test("a long page is folded to its outline, and what it leaves out is one call away", async () => {
+  const text = await open("/article");
+  const tree = text.slice(text.indexOf("AXWebArea"));
+  assert.ok(tree.length < 10_000, `${tree.length} characters`);
+  // The controls around the content and the field in the middle of it stay; the addresses go.
+  for (const part of [/link Home\n/, /link Part seven\n/, /region Part 0\n/, /region Part 17\n/, /text field \(settable\) Comment/, /button Send feedback/, /find\(text\) shows/]) assert.match(tree, part);
+  assert.doesNotMatch(tree, /Sentence 12\.6|Value: \/wiki/);
+  assert.ok((tree.match(/more within/g) ?? []).length > 5, tree);
+  const [, count, region] = tree.match(/… (\d+) more within (\d+)/) ?? assert.fail(tree);
+  const whole = await session.js(`await tab.getAXState({ within: ${region} });`);
+  assert.ok(whole.split("\n").length > Number(count), whole);
+  assert.match(whole, /link topic \d+\.\d+, Value: \/wiki\/Łódź\?part=/);
+  assert.match(await session.js('await tab.find("Sentence 12.6");'), /1 match[\s\S]*topic 12\.6/);
+  // The next read compares with the whole page, not with the outline.
+  const send = await session.js(`await tab.click(${number(tree, "button Send feedback")}); await tab.getAXState();`);
+  assert.match(send, /\+\s+\d+ text Sent/);
+  assert.ok(send.length < 1_000, send);
+  assert.match(await session.js("await tab.getAXState({ disableDiffing: true });"), /Sentence 12\.6[\s\S]*Value: \/wiki/);
+});
+
+test("waitFor on a page the agent has not seen shows only the parts with the text", async () => {
+  await open("/split");
+  const found = await session.js(`await tab.goto("${site.origin}/article"); await tab.waitFor("Sentence 17.5");`);
+  assert.match(found, /1 match[\s\S]*link topic 17\.5/);
+  assert.ok(found.length < 1_500, `${found.length} characters`);
+});
+
+test("a paragraph, a row, a card and a closed list are one line each, with the numbers of their controls", async () => {
+  const text = await open("/cards");
+  assert.match(text, /\d+ text group: Read \[\d+ link the guide\] before you order\.\n/);
+  assert.match(text, /\d+ row: \[\d+ link notes\.txt\] \| 2 KB\n/);
+  // The picture and the title of a card lead to the same page: one link.
+  assert.match(text, /\d+ article: \[\d+ link Blue lamp\] £20 \[\d+ button Add\]\n/);
+  assert.equal(text.match(/Blue lamp/g)?.length, 1);
+  assert.match(text, /combo box \(settable, collapsed\) Size, Value: M, Options: S \| M \| L \(disabled\)\n/);
+  // A text field keeps its own line and number, also in a row.
+  assert.match(text, /\n\t+\d+ text field \(settable\) Amount/);
+  const [, add] = text.match(/\[(\d+) button Add\]/) ?? [];
+  assert.match(await session.js(`await tab.click(${add}); await tab.getAXState();`), /Changes since[^\n]*\n\+\s+\d+ text group: Added \[\d+ link Basket\] now/);
+  const [, row] = text.match(/(\d+) row: \[/) ?? [];
+  assert.match(await session.js(`await tab.getAXState({ within: ${row} });`), /cell notes\.txt\n\t+\d+ link notes\.txt, Value: \/notes\n[\s\S]*\d+ cell 2 KB/);
+  assert.match(await session.js('await tab.find("order_all");'), /1 match[\s\S]*term order_all\(items\)[\s\S]*Added in version 3/);
+});
+
+test("one line loses no control, state or column", async () => {
+  const text = await open("/rows");
+  assert.match(text, /\d+ row \(selected\): \[\d+ cell Alice\] \|\s+\| \[\d+ cell 5\]\n/);
+  assert.match(text, /\d+ row:\s+\| \[\d+ cell 7\]\n/);
+  assert.match(text, /Home \[\d+ link Edit\] Work \[\d+ link Edit\]/);
+  assert.match(text, /\[\d+ link Reply all\] \[\d+ link Reply\]/);
+  assert.match(text, /\[\d+ link Remove card\] \[\d+ link Remove\]/);
+  assert.match(await session.js('await tab.find("needle here");'), /1 match[^\n]*\n[^]*needle here/);
+});
+
+test("a read after the agent's own code waits for what that code started", async () => {
+  const read = await session.js(`await tab.goto("${site.origin}/steps"); await tab.evaluate(() => document.querySelector("button").click()); await tab.getAXState();`);
+  assert.match(read, /All done/);
+  assert.match(await session.js(`await tab.reload(); await tab.locator("button").evaluate((button) => button.click()); await tab.getAXState();`), /All done/);
+});
+
+test("an outline after many changes says so and keeps the alert and the text fields", async () => {
+  const before = await open("/search");
+  assert.equal(before.match(/text field \(settable\) Field/g)?.length, 20);
+  const after = await session.js(`await tab.click(${number(before, "button More")}); await tab.getAXState();`);
+  assert.match(after, /The page changed: \d+ elements are new or different, 0 are gone/);
+  assert.match(after, /Search stopped: quota used up/);
+  assert.ok(after.length < 10_000, `${after.length} characters`);
+});
+
+test("a menu given again is named by the first, and a read without news names no page again", async () => {
+  const text = await open("/menus");
+  const [, first] = text.match(/(\d+) navigation Site\n/) ?? [];
+  assert.match(text, new RegExp(`Between[\\s\\S]*\\d+ navigation Site: the same as ${first}`));
+  assert.equal(text.match(/Part number 7/g)?.length, 1);
+  // Equal buttons may act on different things.
+  assert.equal(text.match(/button Next/g)?.length, 2);
+  assert.match(await session.js("await tab.getAXState();"), /^Browser tab: \d+, same page\.\nThere has been no change/);
+  assert.match(await session.js("await tab.getAXState({ disableDiffing: true });"), /Title: "Menus"[\s\S]*Part number 7[\s\S]*Part number 7/);
+});
+
+test("evaluate and a locator's text wait for the page's answer to an action", async () => {
+  assert.match(await session.js(`await tab.goto("${site.origin}/fetch"); await tab.getByRole("button").click(); nodeRepl.write(await tab.evaluate(() => out.textContent));`), /Result ready/);
+  assert.match(await session.js(`await tab.reload(); await tab.getByRole("button").click(); nodeRepl.write(await tab.locator("#out").innerText());`), /Result ready/);
+});
+
+test("the scripts of a page's workers hold up neither a read nor the wait for an idle network", async () => {
+  const start = Date.now();
+  assert.match(await session.js(`await tab.goto("${site.origin}/workers"); await tab.getAXState();`), /Ready/);
+  assert.ok(Date.now() - start < 1_300, `${Date.now() - start} ms`);
+  await session.js("await tab.waitForLoadState('networkidle', { timeoutMs: 3000 });");
+});
+
+test("a line says a thing once and in letters", async () => {
+  const text = await open("/links");
+  assert.match(text, /link City\n[\s\S]*link Search, Help: Search the site\n/);
+  assert.equal(text.match(/AXWebArea.*/)?.[0], "AXWebArea");
+  const all = await session.js("await tab.getAXState({ disableDiffing: true });");
+  assert.match(all, /link City, Value: \/wiki\/Łódź\?a=b%20c\n/);
+  assert.match(all, /link Below, Value: #below\n/);
+  assert.match(text, /button Go on(?![\s\S]*(?:text Go|ID: go))/);
 });
 
 test("a long text in a cell is shown in full, and a change at its end is seen", async () => {

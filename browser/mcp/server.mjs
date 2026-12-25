@@ -14,16 +14,15 @@ const SERVER_INFO = { name: PRODUCT_NAME, version: VERSION };
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-const JS_DESCRIPTION = `Control the user's browser by running JavaScript in a persistent REPL with the global \`cua\`.
+const JS_DESCRIPTION = `Control the user's browser with JavaScript in a persistent REPL, through the global \`cua\`.
 The code runs as Node.js on the user's computer with the user's permissions (files, processes, network).
 
-On the first call, or after js_reset, run exactly one entry call; it also returns the documentation:
-- \`const tab = await cua.createBrowserTab("1", url)\` to open a page in a background tab (browser "1" is the connected browser),
-- \`await cua.getState()\` only to find tabs the user already has open, then \`const tab = await cua.getTab(tabId)\` to bind one.
+Start with one entry call; it also returns the documentation:
+- \`const tab = await cua.createBrowserTab("1", url)\` opens a page in a background tab and shows it,
+- \`await cua.getState()\`, only to find tabs the user already has open, then \`const tab = await cua.getTab(tabId)\`.
 
-Then act by element number from the accessibility state and check the result in the same call, e.g.
-\`await tab.click(12); await tab.getAXState();\`. Later getAXState() calls return only changes.
-Top-level declarations persist between calls. Use nodeRepl.write(value) to output other values.
+Then act by element number and check the result in the same call, e.g. \`await tab.click(12); await tab.getAXState();\`, which shows
+only changes. Declarations persist between calls. \`nodeRepl.write(value)\` outputs other values.
 If a call says the browser extension did not connect, stop and tell the user; do not do the task another way, such as fetching pages from the REPL.`;
 
 const TOOLS = [

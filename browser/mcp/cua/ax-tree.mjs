@@ -3,6 +3,7 @@
 // diff (~ changed, + added, removed ranges). Child frames that share the page's process are included.
 
 import { PASSWORD_MANAGER_ELEMENTS } from "../../extension/shared.js";
+import { rethrowGone } from "./elements.mjs";
 
 const MAX_LINES = 3000;
 // A transcript can be one large status region. Give feedback its own allowance
@@ -12,11 +13,20 @@ const MAX_MESSAGE_LINES = 40;
 const MAX_KEPT_PAST_LIMIT = 20;
 // A listing longer than SHORTEN_FROM characters shows only the ends of its long lists and tables: a chat's
 // latest messages are at the end, a table's order shows at the start.
-const SHORTEN_FROM = 10_000;
+const SHORTEN_FROM = 6_000;
 const LONG_LIST = 20;
 const SHOWN_FIRST = 6;
 const SHOWN_LAST = 4;
+// A whole view still longer than SHORTEN_FROM is folded to about this length: every region keeps a share, so
+// that the controls around an article stay in view, and what is left out is a find() or a read of its region
+// away. Text new to the agent costs many times more than another short call does.
+const VIEW_CHARS = 5_000;
+const MANY_CHANGES = 100;
+// The least an item gets of its region's share; when there are too many items for that, the middle ones go.
+const LEAST_SHARE = 160;
+const LEFT_OUT = "Not all is shown: find(text) shows what a part marked … holds, getAXState({ within: number }) all of it.";
 // Runs of these are content of their own, not items of a list.
+const MESSAGE_ROLES = new Set(["alert", "dialog", "alertdialog"]);
 const NOT_ITEMS = new Set(["StaticText", "heading", "paragraph", "link", "button"]);
 const MAX_TEXT = 300;
 // A text is shown up to this length when the whole reply stays short, as an answer in a chat should be read in
@@ -27,6 +37,22 @@ const MAX_HELP = 80;
 const SKIPPED_ROLES = new Set(["InlineTextBox", "LineBreak", "ListMarker"]);
 // Wrappers without their own meaning; unnamed ones are flattened unless they group several children.
 const TRANSPARENT_ROLES = new Set(["generic", "none", "presentation", "group", "listitem", "paragraph", "section", "Section", "LayoutTable", "LayoutTableRow", "LayoutTableCell", "Pre", "time", "Abbr", "emphasis", "strong", "code", "mark", "subscript", "superscript", "DescriptionListTerm", "DescriptionListDetail", "blockquote", "figure", "Ruby", "label", "LabelText"]);
+// What reads as one line: a paragraph, an item, a table row. Its texts and links come together in it (see oneLine).
+const CELL_ROLES = new Set(["cell", "columnheader", "rowheader", "LayoutTableCell"]);
+const LINE_ROLES = new Set(["paragraph", "listitem", "article", "heading", "row", "LayoutTableRow", "blockquote", "Pre", "term", "definition", "DescriptionListTerm", "DescriptionListDetail", "Figcaption", "caption", ...CELL_ROLES]);
+// Unnamed boxes side by side, at least this many, are items as well: a shop's products, a feed's posts.
+const MIN_BOXES = 3;
+// What a line may hold inside it besides texts and controls.
+const INNER_ROLES = new Set([...TRANSPARENT_ROLES, ...CELL_ROLES, "heading", "form", "term", "definition"]);
+// Of these only prose may make a longer line; an item or a row of more than this is a part of the page of its own.
+const PROSE_ROLES = new Set(["paragraph", "blockquote", "Pre"]);
+const MAX_ITEM_LINE = 600;
+const CONTROL_CHARS = 12;
+const MAX_OPTIONS_TEXT = 160;
+const MIN_REPEATED = 150;
+const REPEATED_ROLES = new Set(["navigation", "contentinfo", "banner"]);
+// Characters of icon fonts, which say nothing without the font.
+const ICON_GLYPHS = /[\u{E000}-\u{F8FF}]/gu;
 const ROLE_LABELS = {
   StaticText: "text",
   textbox: "text field",
@@ -100,14 +126,28 @@ function shortUrl(url) {
 }
 
 // Link targets on the page's own host are shown as a path, others as host and path.
-function linkTarget(url, pageHost) {
+/** @param {string} url @param {URL | null} pageUrl */
+function linkTarget(url, pageUrl) {
   try {
-    const parsed = new URL(url);
-    if (parsed.host === pageHost) return clip(`${parsed.pathname}${parsed.search}${parsed.hash}`, 80);
+    const { host, pathname, search, hash } = new URL(url);
+    if (host === pageUrl?.host) return clip(readable(hash && pathname === pageUrl.pathname && search === pageUrl.search ? hash : `${pathname}${search}${hash}`), 80);
   } catch {
     // Not an absolute URL: it is shown as it is.
   }
-  return clip(shortUrl(url), 100);
+  return clip(readable(shortUrl(url)), 100);
+}
+
+// Letters outside ASCII as themselves instead of percent codes, which are long and tell a reader nothing. The
+// address stays valid: codes of ASCII characters, such as a space or a slash, stay.
+/** @param {string} url */
+function readable(url) {
+  return url.replace(/(?:%[89a-f][0-9a-f])+/gi, (codes) => {
+    try {
+      return decodeURIComponent(codes);
+    } catch {
+      return codes; // not UTF-8
+    }
+  });
 }
 
 export function property(node, name) {
@@ -253,7 +293,12 @@ export function simplifyTree(page) {
     const { byId, sessionId } = frameInfo.get(frameId);
     // An editable field shows its text as its value; its inner nodes only repeat it.
     const fieldRoot = !node.ignored && property(node, "editable");
-    let children = fieldRoot ? [] : (node.childIds ?? []).flatMap((id) => simplify(byId.get(id), frameId));
+    const gaps = []; // where in a table's row an empty cell was
+    let children = fieldRoot ? [] : (node.childIds ?? []).flatMap((id, _, ids) => {
+      const inner = simplify(byId.get(id), frameId);
+      if (role === "row" && !inner.length && (CELL_ROLES.has(byId.get(id)?.role?.value) || byId.get(id)?.role?.value === "gridcell")) gaps.push(ids.indexOf(id));
+      return inner;
+    });
     for (const frame of frameRoots.get(`${sessionKey(sessionId)}:${node.backendDOMNodeId}`) ?? []) children = children.concat(simplify(frame.root, frame.frameId));
     if (node.ignored) return children;
     // Password manager buttons and live regions injected into the page are not part of it.
@@ -269,11 +314,10 @@ export function simplifyTree(page) {
     // Text leaves that repeat part of this element's name, or the value of an editable field, add nothing.
     const editable = property(node, "editable") || SETTABLE_ROLES.has(role);
     children = children.filter((child) => {
-      if (child.node.role?.value !== "StaticText" || child.children.length) return true;
-      if (editable) return false;
-      return !(name && wording(node).includes(wording(child.node)));
+      if (editable && child.node.role?.value === "StaticText" && !child.children.length) return false;
+      return !(name && repeats(child, wording(node)));
     });
-    return [entry(node, frameId, children)];
+    return [{ ...entry(node, frameId, children), gaps }];
   };
   // Element keys name a frame session by its frame, so element numbers survive a new debugger session.
   const frameKey = (sessionId) => (sessionId ? (page.sessionFrames.get(sessionId) ?? sessionId) : "main");
@@ -297,19 +341,27 @@ export function simplifyTree(page) {
   return root ?? null;
 }
 
+// Whether an element only repeats parts of a name: a text or picture of it, or a plain wrapper of such.
+function repeats({ node, children }, name) {
+  const role = node.role?.value ?? "";
+  if ((role === "StaticText" || role === "image" || role === "img") && !children.length) return name.includes(wording(node));
+  return TRANSPARENT_ROLES.has(role) && !wording(node) && !property(node, "focusable") && children.length > 0 && children.every((child) => repeats(child, name));
+}
+
 const wording = (node) => clip(node.name?.value ?? "", MAX_LONG_TEXT);
 const fieldText = (node) => clip(node.value?.value ?? "", MAX_LONG_TEXT);
 
 // The line of an element whose full wording or value says more than `describe` shows by itself, or null.
-function longText(element, pageHost) {
+function longText(element, pageUrl, brief = false) {
   const { node } = element;
-  return Math.max(wording(node).length, fieldText(node).length) > MAX_TEXT + 1 ? describe(element, pageHost, MAX_LONG_TEXT) : null;
+  return Math.max(wording(node).length, fieldText(node).length) > MAX_TEXT + 1 ? describe(element, pageUrl, MAX_LONG_TEXT, brief) : null;
 }
 
 // What even the long line leaves out: never shown, but a change there is a change.
 const unshown = ({ name, value }) => [name, value].map((text) => String(text?.value ?? "").slice(MAX_LONG_TEXT)).join("\n");
 
-function describe(element, pageHost, maxText = MAX_TEXT) {
+// `brief` leaves out the address of a link that has a name.
+function describe(element, pageUrl, maxText = MAX_TEXT, brief = false) {
   const { node, attrs } = element;
   const role = node.role?.value ?? "unknown";
   if (role === "RootWebArea" || role === "WebArea") return `AXWebArea ${clip(node.name?.value ?? "")}, URL: ${shortUrl(property(node, "url") ?? "")}`;
@@ -334,16 +386,157 @@ function describe(element, pageHost, maxText = MAX_TEXT) {
   if (name) parts.push(name);
   if (role === "heading" && level) parts.push(`Value: ${level}`);
   // An image's URL is its source file, which a reader of the tree does not act on.
-  else if (url && role !== "image" && role !== "img") parts.push(`Value: ${linkTarget(url, pageHost)}`);
+  else if (url && !(brief && name) && role !== "image" && role !== "img") parts.push(`Value: ${linkTarget(url, pageUrl)}`);
   else if (value && value !== name) parts.push(`Value: ${value}`);
   if (!value && attrs.placeholder && attrs.placeholder !== name) parts.push(`Placeholder: ${clip(attrs.placeholder)}`);
   // A description (usually a title tooltip) is cut short, and left out when it only repeats the name or
-  // the page a link leads to, as Wikipedia's link titles do.
-  const description = clip(node.description?.value ?? "", MAX_HELP);
-  if (description && description !== name && !(url && description === pageNameOf(url))) parts.push(`Help: ${description}`);
-  if (attrs.id && (SETTABLE_ROLES.has(role) || role === "button" || editable)) parts.push(`ID: ${attrs.id}`);
+  // the page a link leads to, as Wikipedia's link titles do. The shortcut some titles end with is for the user's keyboard.
+  const description = clip(String(node.description?.value ?? "").replace(/\s*\[(?:\w+-)*\S\]$/, ""), MAX_HELP + (name.endsWith("…") ? name.length : 0));
+  // Of one that goes on where a name was cut short, only the rest.
+  const cut = name.endsWith("…") && description.startsWith(name.slice(0, -1)) ? `…${description.slice(name.length - 1)}` : description;
+  if (cut.length > 1 && description !== name && !(url && description === pageNameOf(url))) parts.push(`Help: ${cut}`);
+  if (attrs.id && !name && (SETTABLE_ROLES.has(role) || role === "button" || editable)) parts.push(`ID: ${attrs.id}`);
 
   return `${label}${states.length ? ` (${states.join(", ")})` : ""}${parts.length ? ` ${parts.join(", ")}` : ""}`;
+}
+
+/** @typedef {{ line: (whole: boolean) => string, covered: string[] }} Line */
+
+// The elements that a whole view shows in one line with all they hold: `67 row: [69 link notes.txt] | 2 KB`. A
+// number in brackets is an element to act on; plain texts and cells go without theirs. Returns the line and
+// the elements it covers, by the key of the element it stands for.
+/** @param {any} root @param {Map<string, any>} current @param {URL | null} pageUrl @returns {Map<string, Line>} */
+function oneLine(root, current, pageUrl) {
+  const lines = new Map();
+  // The element within a line, or null when it needs lines of its own: a text field, a group with a state or more.
+  /** @param {any} element @param {boolean} whole @param {Map<string, string>} links the names of the links before it in the line, by address */
+  const within = (element, whole, links) => {
+    const { node, children } = element;
+    const role = node.role?.value ?? "";
+    const now = current.get(element.key);
+    if (!now || now.stays) return null;
+    if (role === "StaticText") return children.length ? null : clip(String(node.name?.value ?? "").replace(ICON_GLYPHS, ""), whole ? MAX_LONG_TEXT : MAX_TEXT);
+    const name = wording(node);
+    const wrapper = INNER_ROLES.has(role) && !property(node, "focusable") && (role === "heading" || isPlain(element, pageUrl));
+    if (!wrapper) {
+      if (children.length) return null;
+      // A card often links to its page twice, by its picture and by its title, one of them perhaps cut short. A
+      // link that only runs a script of the page, such as "#", may do another thing under the same name.
+      const url = role === "link" && leadsAway(property(node, "url"), pageUrl) ? property(node, "url") : null;
+      const start = name.replace(/\s*(?:…|\.\.\.)$/, "");
+      const earlier = url && name ? links.get(url) : undefined;
+      if (earlier !== undefined && (earlier === name || (start !== name && earlier.startsWith(start)))) return "";
+      if (url) links.set(url, name);
+      return `[${now.brief ?? now.line}]`;
+    }
+    if (!children.length) return name;
+    const parts = children.map((child) => within(child, whole, links)).filter((part) => part !== "");
+    if (parts.includes(null)) return null;
+    return name && !children.map(words).join(" ").includes(name) ? `(${name}) ${parts.join(" ")}` : parts.join(" ");
+  };
+  const lineOf = (element, whole, isBox = false) => {
+    const { node, children } = element;
+    const role = node.role?.value ?? "";
+    const { index, brief, line, stays } = current.get(element.key);
+    if (role === "combobox" || role === "PopUpButton" || role === "ComboBoxMenuButton") {
+      const options = property(node, "expanded") === true ? null : optionsOf(children);
+      return options && `${brief ?? line}, Options: ${options}`;
+    }
+    if (!(LINE_ROLES.has(role) || isBox) || stays) return null;
+    const links = new Map();
+    const parts = children.map((child) => within(child, whole, links));
+    if (parts.includes(null)) return null;
+    const isRow = role === "row" || role === "LayoutTableRow";
+    // The text beside a control that only repeats its name, as a label does.
+    children.forEach((child, i) => {
+      const beside = [children[i - 1], children[i + 1]].filter((other) => other && !other.children.length && other.node.role?.value !== "StaticText");
+      if (child.node.role?.value === "StaticText" && beside.some((other) => wording(other.node) === wording(child.node))) parts[i] = "";
+    });
+    // The empty cells keep their places, so that a value stays under its column.
+    for (const at of element.gaps ?? []) parts.splice(at, 0, "");
+    const text = isRow ? parts.join(" | ").replace(/[ |]+$/, "") : parts.filter(Boolean).join(" ");
+    if (!text) return null;
+    const own = wording(node);
+    // A heading that is a link, a cell that holds one: the name comes once.
+    const only = children.length === 1 && own && words(children[0]) === own ? children[0] : null;
+    if (role === "heading") return only && text.startsWith("[") ? `${brief ?? line} [${current.get(only.key).index} ${ROLE_LABELS[only.node.role?.value] ?? only.node.role?.value}]` : null;
+    if (!PROSE_ROLES.has(role) && text.length > MAX_ITEM_LINE) return null;
+    if (!isPlain(element, pageUrl) && !isRow) return null;
+    // The name comes once, the states stay.
+    const unnamed = { ...node, name: undefined, description: node.description?.value === node.name?.value ? undefined : node.description };
+    const label = own && children.map(words).join(" ").includes(own) ? `${index} ${describe({ ...element, node: unnamed }, pageUrl, MAX_TEXT, true)}` : (brief ?? line);
+    return `${label}: ${text}`;
+  };
+  // A menu given again, as many pages do at their end, is named by the number of the first one.
+  const menus = new Map();
+  const again = (element) => {
+    const { index, brief, line } = current.get(element.key);
+    // Equal links lead to one place, but equal buttons and links to a script may act on different things, as the
+    // pages of two tables.
+    const own = (one) => one.node.role?.value === "button" || (one.node.role?.value === "link" && !leadsAway(property(one.node, "url"), pageUrl)) || property(one.node, "focused") || one.children.some(own);
+    const content = (one) => `${describe(one, pageUrl)}(${one.children.map(content).join()})`;
+    if (!REPEATED_ROLES.has(element.node.role?.value ?? "") || !element.children.length || own(element)) return null;
+    const all = content(element);
+    const first = menus.get(all);
+    if (first === undefined) menus.set(all, index);
+    return first === undefined || all.length < MIN_REPEATED ? null : `${brief ?? line}: the same as ${first}`;
+  };
+  const isUnnamedBox = ({ node, children }) => TRANSPARENT_ROLES.has(node.role?.value ?? "") && !wording(node) && children.length > 1;
+  const visit = (element, isBox) => {
+    if (!current.has(element.key)) return;
+    const copy = again(element);
+    if (copy || (element.children.length && lineOf(element, false, isBox))) {
+      const covered = [];
+      const cover = (child) => {
+        covered.push(child.key);
+        child.children.forEach(cover);
+      };
+      element.children.forEach(cover);
+      if (covered.every((key) => current.has(key))) {
+        lines.set(element.key, { line: (whole) => copy ?? lineOf(element, whole, isBox), covered });
+        return;
+      }
+    }
+    const boxes = element.children.filter(isUnnamedBox);
+    for (const child of element.children) visit(child, boxes.length >= MIN_BOXES && boxes.includes(child));
+  };
+  visit(root, false);
+  return lines;
+}
+
+// Whether a view shows an element with all it holds in one line, by its roles and the length of its text.
+/** @param {any} element @param {number} length */
+export function isOneLine({ node, children }, length) {
+  const controls = (child) => (child.children.length ? child.children.reduce((sum, one) => sum + controls(one), 0) : child.node.role?.value === "StaticText" ? 0 : 1);
+  // Each control brings its number and role along.
+  if (!PROSE_ROLES.has(node.role?.value) && length + CONTROL_CHARS * controls({ node, children }) > MAX_ITEM_LINE) return false;
+  const inline = (child) => (child.children.length ? INNER_ROLES.has(child.node.role?.value) : !keepPastLimit(child)) && child.children.every(inline);
+  return LINE_ROLES.has(node.role?.value) && children.length > 0 && children.every(inline);
+}
+
+// Whether a link leads to another page, and not only to a part of this one or to a script.
+function leadsAway(url, pageUrl) {
+  return /^https?:/i.test(url ?? "") && url.split("#")[0] !== pageUrl?.href.split("#")[0];
+}
+
+// Whether an element's line would hold no more than its role and name.
+function isPlain(element, pageUrl) {
+  const role = element.node.role?.value ?? "";
+  const name = clip(element.node.name?.value ?? "");
+  return describe(element, pageUrl) === `${ROLE_LABELS[role] ?? role}${name ? ` ${name}` : ""}`;
+}
+
+// The names in an element, in order.
+const words = ({ node, children }) => (children.length && !(node.role?.value === "link") ? children.map(words).join(" ") : wording(node));
+
+// The options of a closed list, or null when it holds anything else.
+function optionsOf(children) {
+  const options = children.length === 1 && children[0].node.role?.value === "MenuListPopup" ? children[0].children : children;
+  if (!options.length || options.some(({ node, children: inner }) => !["option", "menuitem", "MenuListOption"].includes(node.role?.value ?? "") || inner.length)) return null;
+  const names = options.map(({ node }) => `${clip(node.name?.value ?? "", 60)}${property(node, "disabled") ? " (disabled)" : ""}`);
+  let shown = names.length;
+  while (shown > 1 && names.slice(0, shown).join(" | ").length > MAX_OPTIONS_TEXT) shown--;
+  return `${names.slice(0, shown).join(" | ")}${shown < names.length ? ` | … ${names.length - shown} more` : ""}`;
 }
 
 // Lines with their long texts in full when that stays a short reply.
@@ -353,8 +546,8 @@ function shortReply(lines) {
   return full.length <= SHORT_REPLY ? full : lines(false).join("\n");
 }
 
-// The lines of a whole view. With `shorten`, long runs of the same kind of item in a large view show their
-// first and last items; the elements left out keep their numbers.
+// The lines of a whole view. With `shorten`, a large view leaves out all but the first and last items of long runs
+// of the same kind, and one that is still long is folded (see fold); the elements left out keep their numbers.
 function listing(order, current, format, shorten) {
   const full = shortReply((long) => order.map((key) => format(current.get(key), long)));
   if (!shorten || full.length < SHORTEN_FROM) return full;
@@ -366,8 +559,18 @@ function listing(order, current, format, shorten) {
   }
   const notes = new Map(); // key of the first item left out -> the line in place of the run
   const hidden = new Set();
+  // The focused element, the first text fields, and alerts and dialogs with what they begin with stay in view.
+  const fields = order.slice(1).filter((key) => current.get(key).stays);
+  const focused = fields.filter((key) => current.get(key).focused);
+  const stays = new Set([...focused, ...fields].slice(0, MAX_KEPT_PAST_LIMIT));
+  const keepMessage = (key, room) => {
+    stays.add(key);
+    for (const child of childrenOf.get(key) ?? []) if (room.left-- > 0) keepMessage(child, room);
+  };
+  order.filter((key) => MESSAGE_ROLES.has(current.get(key).role)).slice(0, MAX_KEPT_PAST_LIMIT).forEach((key) => keepMessage(key, { left: MAX_MESSAGE_LINES }));
   const hide = (key) => {
-    hidden.add(key);
+    notes.delete(key);
+    if (!stays.has(key)) hidden.add(key);
     for (const child of childrenOf.get(key) ?? []) hide(child);
   };
   for (const [parent, keys] of childrenOf) {
@@ -379,19 +582,67 @@ function listing(order, current, format, shorten) {
       const left = keys.slice(from + SHOWN_FIRST, to - SHOWN_LAST);
       left.forEach(hide);
       const container = current.get(parent)?.index;
-      notes.set(left[0], `${"\t".repeat(depth)}… ${left.length} more of ${to - from} items: find(text) shows the one you need, getAXState({ within: ${container} }) all of them`);
+      notes.set(left[0], `${"\t".repeat(depth)}… ${left.length} more of ${to - from} items within ${container}`);
     }
   }
-  return shortReply((long) =>
-    order.flatMap((key) => [...(notes.has(key) && !hidden.has(current.get(key).parent) ? [notes.get(key)] : []), ...(hidden.has(key) ? [] : [format(current.get(key), long)])]),
-  );
+  const shown = (long) => order.flatMap((key) => [
+    ...(notes.has(key) && !hidden.has(current.get(key).parent) ? [notes.get(key)] : []),
+    ...(hidden.has(key) ? [] : [format(current.get(key), long)]),
+  ]);
+  if (shown(false).join("\n").length >= SHORTEN_FROM) fold(order, current, childrenOf, hidden, notes, hide, format);
+  return `${shortReply(shown)}${notes.size ? `\n${LEFT_OUT}` : ""}`;
 }
 
-function hostOf(page) {
+// Leaves out of a view what does not fit VIEW_CHARS: `hidden` and `notes` get the elements left out and the
+// lines in their place. A region gives its small items their whole length and shares the rest equally among
+// the large ones, down the tree.
+function fold(order, current, childrenOf, hidden, notes, hide, lineOf) {
+  const lengths = new Map(); // key -> characters of the element with all it holds, as shown so far
+  for (const key of order.toReversed()) {
+    const own = hidden.has(key) ? 0 : lineOf(current.get(key)).length + 1;
+    const note = notes.has(key) ? notes.get(key).length + 1 : 0;
+    lengths.set(key, own + note + (childrenOf.get(key) ?? []).reduce((sum, child) => sum + lengths.get(child), 0));
+  }
+  const holds = (key) => 1 + (childrenOf.get(key) ?? []).reduce((sum, child) => sum + holds(child), 0);
+  const leaveOut = (keys, container) => {
+    const count = keys.reduce((sum, key) => sum + holds(key), 0);
+    const { depth } = current.get(keys[0]);
+    keys.forEach(hide);
+    notes.set(keys[0], `${"\t".repeat(depth)}… ${count} more within ${container}`);
+  };
+  const share = (key, budget) => {
+    const items = (childrenOf.get(key) ?? []).filter((child) => lengths.get(child) > 0);
+    if (lengths.get(key) <= budget || !items.length) return;
+    let left = budget - lineOf(current.get(key)).length - 1;
+    const room = Math.max(0, Math.floor(left / Math.min(LEAST_SHARE, (lengths.get(key) - budget + left) / items.length)));
+    let kept = items;
+    if (room < items.length) {
+      const first = Math.ceil(room * 0.7);
+      const last = room - first;
+      const middle = items.slice(first, items.length - last);
+      // A few short items cost no more than the line that would stand for them.
+      if (middle.reduce((sum, child) => sum + lengths.get(child), 0) > LEAST_SHARE) {
+        kept = [...items.slice(0, first), ...items.slice(items.length - last)];
+        // With them go the items between them that are hidden already.
+        const all = childrenOf.get(key);
+        leaveOut(all.slice(all.indexOf(middle[0]), last ? all.indexOf(items[items.length - last]) : all.length), current.get(key).index);
+      }
+    }
+    // The smallest first: what they do not need goes to the larger ones.
+    kept.toSorted((a, b) => lengths.get(a) - lengths.get(b)).forEach((child, index) => {
+      const part = Math.floor(left / (kept.length - index));
+      share(child, part);
+      left -= Math.min(part, lengths.get(child));
+    });
+  };
+  share(order[0], VIEW_CHARS);
+}
+
+function urlOf(page) {
   try {
-    return new URL(page.url).host;
+    return new URL(page.url);
   } catch {
-    return ""; // a page without a URL of its own (about:blank) shortens no link
+    return null; // a page without a URL of its own (about:blank) shortens no link
   }
 }
 
@@ -443,7 +694,7 @@ export class AXTracker {
   render(page, { disableDiffing = false, interactiveOnly = false, changesOnly = false } = {}) {
     if (page.loaderId !== this.loaderId) this.reset(page.loaderId);
     const root = simplifyTree(page);
-    const pageHost = hostOf(page);
+    const pageUrl = urlOf(page);
     if (!root) return { text: "The page has no accessibility tree yet.", focusedLine: null };
     const current = new Map();
     const order = [];
@@ -493,22 +744,31 @@ export class AXTracker {
     };
     const record = (element, depth, parentKey) => {
       const index = this.indexFor(element.key, depth === 0);
-      const line = `${index} ${describe(element, pageHost)}`;
+      // The header above names the page and its address.
+      const line = depth === 0 ? `${index} AXWebArea` : `${index} ${describe(element, pageUrl)}`;
+      const brief = depth === 0 ? line : `${index} ${describe(element, pageUrl, MAX_TEXT, true)}`;
       if (element.node.backendDOMNodeId !== undefined) indexed.set(index, element);
       const previousSibling = lastChildOf.get(parentKey) ?? null;
       lastChildOf.set(parentKey, element.key);
-      const long = longText(element, pageHost);
-      current.set(element.key, { index, depth, line, long: long && `${index} ${long}`, unshown: unshown(element.node), parent: parentKey, previousSibling, role: element.node.role?.value });
+      const long = longText(element, pageUrl);
+      const focused = Boolean(property(element.node, "focused"));
+      current.set(element.key, { index, depth, line, brief: brief === line ? null : brief, long: long && `${index} ${long}`, unshown: unshown(element.node), parent: parentKey, previousSibling, role: element.node.role?.value, stays: keepPastLimit(element) || focused, focused });
       order.push(element.key);
-      if (property(element.node, "focused")) focusedLine = line;
+      if (depth > 0 && focused) focusedLine = brief;
     };
     visit(root, 0);
     for (const { element, depth, parentKey } of overflow) record(element, depth, parentKey);
 
-    const format = ({ depth, line, long }, full = false) => `${"\t".repeat(depth)}${(full && long) || line}`;
+    // Addresses of links that have a name show only when everything is asked for: a click needs the number.
+    const format = ({ depth, line, brief, long }, full = false) => `${"\t".repeat(depth)}${(full && long) || (disableDiffing ? line : (brief ?? line))}`;
+    const joined = disableDiffing || interactiveOnly ? new Map() : oneLine(root, current, pageUrl);
+    const covered = new Set([...joined.values()].flatMap((line) => line.covered));
+    const view = new Map(current);
+    for (const [key, { line }] of joined) view.set(key, { ...current.get(key), brief: line(false), long: line(true) });
+    const viewOrder = order.filter((key) => !covered.has(key));
     let text;
     if (!this.previous || disableDiffing || this.previousInteractive !== interactiveOnly) {
-      text = listing(order, current, format, !disableDiffing && !interactiveOnly);
+      text = listing(viewOrder, view, format, !disableDiffing && !interactiveOnly);
     } else {
       const changes = [];
       for (const key of order) {
@@ -520,13 +780,23 @@ export class AXTracker {
         else if (before.line !== now.line || before.long !== now.long || before.unshown !== now.unshown || before.parent !== now.parent || this.reordered(before, now, current)) changes.push({ sign: "~", now });
       }
       const removed = [...this.previous.entries()].filter(([key]) => !current.has(key)).map(([, value]) => value.index).sort((a, b) => a - b);
+      // An outline may leave out what changed, so it says that much did.
+      const afterMany = (view) => (view.endsWith(LEFT_OUT) ? `The page changed: ${changes.length} elements are new or different, ${removed.length} are gone. Its outline now:\n${view}` : view);
       if (!changes.length && !removed.length) {
         if (changesOnly) return null;
         text = interactiveOnly ? "There has been no change in the listed elements." : "There has been no change in the accessibility tree.";
-      } else if (changes.length > order.length * 0.6) text = listing(order, current, format, !interactiveOnly);
+      } else if (changes.length > order.length * 0.6) text = afterMany(listing(viewOrder, view, format, !interactiveOnly));
       else {
-        text = "The following is a diff from the previous accessibility tree with ~ and + representing changed and added elements, respectively. Removed elements are summarized by ID range.\n" + shortReply((full) => changes.map(({ sign, now }) => sign + format(now, full)));
+        // What came as a whole is shown as in a whole view.
+        const added = new Set(changes.filter(({ sign }) => sign === "+").map(({ now }) => now));
+        const isNew = (key) => added.has(current.get(key));
+        const came = [...joined].filter(([key, line]) => isNew(key) && line.covered.every(isNew));
+        const lines = new Map(came.map(([key]) => [current.get(key), view.get(key)]));
+        const inLines = new Set(came.flatMap(([, line]) => line.covered.map((key) => current.get(key))));
+        text = `Changes since the last state (~ changed, + added):\n${shortReply((full) => changes.filter(({ now }) => !inLines.has(now)).map(({ sign, now }) => sign + format(lines.get(now) ?? now, full)))}`;
         if (removed.length) text += `\nRemoved: ${summarizeRanges(removed)}`;
+        // So many changes that the page's outline says it in less.
+        if (changes.length > MANY_CHANGES && text.length >= SHORTEN_FROM && !interactiveOnly) text = afterMany(listing(viewOrder, view, format, true));
       }
     }
     // A real change should include the new focus, even when it moved beyond the cutoff.
@@ -553,8 +823,8 @@ export class AXTracker {
 
   // The parts of the page that `pick` chooses from the element tree, as numbered lines. The state later
   // reads are compared with stays, since the agent has not seen the rest of this one.
-  /** @param {object} page @param {(root: object, indexOf: (element: object) => number | undefined) => { parts: object[], note: string }} pick @param {number} maxLines per part */
-  renderParts(page, pick, maxLines) {
+  /** @param {object} page @param {(root: object, indexOf: (element: object) => number | undefined) => { parts: object[], note: string }} pick @param {number} maxLines per part @param {boolean} [inFull] every element on a line of its own, with addresses */
+  renderParts(page, pick, maxLines, inFull = false) {
     if (page.loaderId !== this.loaderId) this.reset(page.loaderId);
     const root = simplifyTree(page);
     if (!root) return "The page has no accessibility tree yet.";
@@ -566,28 +836,30 @@ export class AXTracker {
     setKeys(root, null);
     const { parts, note } = pick(root, (element) => this.indexByKey.get(element.key));
     const identities = this.recordSnapshot(root, page.domNodes);
-    const pageHost = hostOf(page);
+    const pageUrl = urlOf(page);
     const blocks = parts.map((part) => {
-      const lines = [];
-      let more = 0;
-      const visit = (element, depth) => {
-        if (lines.length >= maxLines) more++;
-        else {
-          const index = this.indexFor(element.key, element === root);
-          lines.push(`${"\t".repeat(depth)}${index} ${longText(element, pageHost) ?? describe(element, pageHost)}`);
-          if (element.node.backendDOMNodeId !== undefined) {
-            const unique = Boolean(element.node.name?.value) && identities.get(identityOf(element)) === 1;
-            this.backendByIndex.set(index, { ...nodeRefOf(element), snapshot: this.snapshot, unique });
-            this.departedByIndex.delete(index);
-          }
+      const current = new Map();
+      const record = (element, depth) => {
+        const index = this.indexFor(element.key, element === root);
+        const long = longText(element, pageUrl, !inFull);
+        current.set(element.key, { index, depth, line: `${index} ${describe(element, pageUrl, MAX_TEXT, !inFull)}`, long: long && `${index} ${long}`, stays: keepPastLimit(element) });
+        if (element.node.backendDOMNodeId !== undefined) {
+          const unique = Boolean(element.node.name?.value) && identities.get(identityOf(element)) === 1;
+          this.backendByIndex.set(index, { ...nodeRefOf(element), snapshot: this.snapshot, unique });
+          this.departedByIndex.delete(index);
         }
-        for (const child of element.children) visit(child, depth + 1);
+        for (const child of element.children) record(child, depth + 1);
       };
-      visit(part, 0);
-      if (more) lines.push(`… ${more} more elements in this part.`);
-      return lines.join("\n");
+      record(part, 0);
+      const joined = inFull ? new Map() : oneLine(part, current, pageUrl);
+      const covered = new Set([...joined.values()].flatMap((line) => line.covered));
+      return (/** @type {boolean} */ whole) => {
+        const lines = [...current].filter(([key]) => !covered.has(key)).map(([key, { depth, line, long }]) => `${"\t".repeat(depth)}${joined.get(key)?.line(whole) ?? ((whole && long) || line)}`);
+        if (lines.length > maxLines) lines.push(`… ${lines.splice(maxLines).length} more lines in this part.`);
+        return lines.join("\n");
+      };
     });
-    return [note, ...blocks].filter(Boolean).join("\n");
+    return [note, shortReply((whole) => blocks.map((block) => block(whole)))].filter(Boolean).join("\n");
   }
 
   // Numbers a new snapshot, notes the DOM elements it is the first to have, and returns how many of its
@@ -654,7 +926,7 @@ function nodeRefOf({ node, sessionId, frameId, documentFrameId, loaderId }) {
 // Compare Chromium's own computed name with the snapshot. Do not strip arbitrary
 // digits (Delete invoice 12 and Delete invoice 13 are different actions).
 export async function verifyIdentity(cdp, backendNodeId, expected) {
-  const { nodes } = await cdp("Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: false });
+  const { nodes } = await cdp("Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: false }).catch(rethrowGone);
   const node = nodes.find(n => n.backendDOMNodeId === backendNodeId);
   const role = node?.role?.value;
   const normalize = text => String(text ?? "").replace(/\s+/g, " ").trim();

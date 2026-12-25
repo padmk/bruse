@@ -131,6 +131,8 @@ export class Tab {
     /** @type {{ header: string, interactiveOnly: boolean } | null} */
     this.lastAX = null;
     this.lastActionAt = 0;
+    // The action (its lastActionAt) whose answer was last waited for, and when that wait ended.
+    this.settled = { action: 0, at: 0 };
     this.changeExpected = false;
     // The document (loader ID) a wait found ready before all its files were.
     /** @type {string | null | undefined} */
@@ -204,6 +206,22 @@ export class Tab {
   // read after the last wait so readState() need not fetch them again, and in `waited` whether it waited for
   // a page or an answer.
   async settle(info, state) {
+    const action = this.lastActionAt;
+    const result = await this.settleNow(info, state);
+    this.settled = { action, at: Date.now() };
+    return result;
+  }
+  // For what reads the page by itself (evaluate, the locators' reads): the first one after an action waits for
+  // the page's answer, as getAXState does, so that nobody has to sleep before it.
+  async answered() {
+    if (this.settled.action !== this.lastActionAt && Date.now() - this.lastActionAt < DATA_WINDOW_MS) await this.settle();
+  }
+  // After code of the agent, which may have acted on the page, the next state read looks for quiet again.
+  /** @template T @param {Promise<T>} code @returns {Promise<T>} */
+  ranCode(code) {
+    return code.finally(() => (this.settled.at = 0));
+  }
+  async settleNow(info, state) {
     // Behind an open dialog the page neither loads nor changes, so there is nothing to wait for.
     const currentState = state ?? (await this.pageState());
     if (currentState.dialog) return { changed: false, waited: false };
@@ -213,7 +231,9 @@ export class Tab {
     const waitedLoad = loading && !(await this.isSameUsableDocument());
     if (waitedLoad) await this.waitUntilUsable();
     if (sinceAction < DATA_WINDOW_MS) {
-      if (sinceAction < SETTLE_WINDOW_MS) await this.waitForQuietDom(SETTLE_WINDOW_MS - sinceAction);
+      // A read right after another finds the page as quiet as that one left it.
+      const justSettled = this.settled.action === this.lastActionAt && Date.now() - this.settled.at < FRESH_READ_MS;
+      if (sinceAction < SETTLE_WINDOW_MS && !justSettled) await this.waitForQuietDom(SETTLE_WINDOW_MS - sinceAction);
       const data = await this.waitForData();
       if (data.waited) await this.waitForQuietDom(SETTLE_WINDOW_MS / 2);
       // The action may have started a navigation meanwhile (a form submission, a link): the new
@@ -479,13 +499,15 @@ export class Tab {
 
   renderState({ header, page, loading }, { interactiveOnly = false, disableDiffing = false } = {}, waiting = false) {
     const changesOnly = waiting && header === this.lastAX?.header;
-    let text = loading ? `${header}\n${loading}` : header;
+    // The title and the address are told again only when they changed; a notice below them always is.
+    const told = !disableDiffing && header === this.lastAX?.header ? header.replace(/^.*/, `Browser tab: ${this.id}, same page.`) : header;
+    let text = loading ? `${told}\n${loading}` : told;
     if (page) {
       // A navigation during the read leaves the frame without a reliable loader.
       if (waiting && !page.trees.some((tree) => tree.main && tree.loaderId && tree.nodes.length)) return null;
       const tree = this.tracker.render(page, { disableDiffing, interactiveOnly, changesOnly });
       if (!tree) return null;
-      text += `\n${tree.text}${tree.focusedLine ? `\nThe focused UI element is ${tree.focusedLine}` : ""}`;
+      text += `\n${tree.text}${tree.focusedLine ? `\nFocus: ${tree.focusedLine}` : ""}`;
       const notice = answerNotice(page);
       if (notice) text += `\n${notice}`;
     } else if (changesOnly) return null;
@@ -498,7 +520,7 @@ export class Tab {
   async getAXState({ emit = true, disableDiffing = false, interactiveOnly = false, within } = {}) {
     let text;
     if (within !== undefined) {
-      text = await this.readParts(pickNumber(within), MAX_REGION_LINES);
+      text = await this.readParts(pickNumber(within), MAX_REGION_LINES, true);
     } else {
       const first = await this.readState();
       const waiting = !disableDiffing && this.awaitsChange(interactiveOnly);
@@ -539,9 +561,9 @@ export class Tab {
   }
 
   // Numbered lines of the parts of the page that `pick` chooses (see find.mjs).
-  async readParts(pick, maxLines) {
+  async readParts(pick, maxLines, inFull = false) {
     const { header, page } = await this.readState();
-    return page ? `${header}\n${this.tracker.renderParts(page, pick, maxLines)}` : header;
+    return page ? `${header}\n${this.tracker.renderParts(page, pick, maxLines, inFull)}` : header;
   }
 
   // The elements that contain a text, each with the item or form part around it, instead of the whole page.
@@ -567,8 +589,10 @@ export class Tab {
     // The state that met the condition is shown as it is, unless the page is loading or may still answer the
     // last action: a text that was there before would hide what the action brings (see settle).
     const reuse = !state.page || (!state.loading && isReliable(state) && Date.now() - this.lastActionAt >= DATA_WINDOW_MS);
-    // Without a state to compare with, the text found says enough; the whole page would only cost the agent.
-    if (!this.tracker.previous && wanted.text) {
+    // Without a state of this document to compare with, the text found says enough; the whole page would only
+    // cost the agent.
+    const compared = this.tracker.previous && (!state.page || state.page.loaderId === this.tracker.loaderId);
+    if (!compared && wanted.text) {
       if (!reuse) return this.find(wanted.text, { emit });
       const found = state.page ? `${state.header}\n${this.tracker.renderParts(state.page, pickText(wanted.text, MAX_FOUND_PARTS), MAX_FOUND_LINES)}` : state.header;
       if (emit) emitText(found);
@@ -922,7 +946,8 @@ export class Tab {
       getByTestId: (id) => root.getByTestId(id),
       frameLocator: (selector) => root.frameLocator(selector),
       async evaluate(fn, arg) {
-        return tab.evaluateInPage(`(${functionSource(fn, "arg")})(${JSON.stringify(arg ?? null)})`, { userGesture: true });
+        await tab.answered();
+        return tab.ranCode(tab.evaluateInPage(`(${functionSource(fn, "arg")})(${JSON.stringify(arg ?? null)})`, { userGesture: true }));
       },
       // ARIA snapshot of the page in Playwright's format; it does not change element numbers.
       async domSnapshot() {

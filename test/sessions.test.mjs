@@ -300,6 +300,22 @@ test("a user tab stays hidden until shared, and binding a shared tab does not tr
   assert.equal(await present(u), true);
 });
 
+test("a list of tabs shows a short line for each, the last viewed first, and returns their whole addresses", async () => {
+  const s = await env.session();
+  const long = url(`/page?${"x".repeat(1_000)}`);
+  await s.js(`await cua.createBrowserTab("1", ${JSON.stringify(long)}, { emit: false }); await cua.createBrowserTab("1", ${JSON.stringify(url("/page?short"))}, { emit: false });`);
+  const { shown, tabs } = await s.json("await cua.listTabs({ emit: false })").then(async (tabs) => ({ tabs, shown: await s.js("await cua.listTabs();") }));
+  const [first, second] = [long, url("/page?short")].map((u) => tabs.find((tab) => tab.url === u));
+  assert.ok(first && second, "the returned addresses are whole");
+  const lines = shown.split("\n");
+  assert.ok(lines.includes(`${second.id} ${JSON.stringify(second.title)} ${second.url}`), shown);
+  assert.ok(lines.some((line) => line.startsWith(`${first.id} `) && line.length < 300), shown);
+  const viewed = lines.map((line) => tabs.find((tab) => line.startsWith(`${tab.id} `))?.lastOpened).filter(Boolean);
+  assert.deepEqual(viewed, viewed.toSorted().toReversed());
+  assert.match(await s.js("await cua.getState();"), new RegExp(`Browser 1: .*[\\s\\S]*\\n${second.id} `));
+  await s.close();
+});
+
 test("shares stopped at the same time, also by a closing tab, all end", async () => {
   const urls = [1, 2, 3].map((n) => url(`/page?share=${n}`));
   const ids = [];

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Reading a page costs an agent about a quarter of the tokens.** On twelve views of public pages 61,600 tokens became about 16,000.
+  - A paragraph, a table row, a product card or the options of a closed list come as one line, such as `67 row: [69 link notes.txt] | 2 KB`. The numbers in brackets are the elements to act on; `getAXState({ within: 67 })` shows every element of a part on its own line.
+  - A page over 6,000 characters comes as an outline: every region keeps its first and last items, the first 20 text fields, alerts and dialogs always stay, and a line such as `… 47 more within 39` stands for the rest. `find(text)` or `getAXState({ within: 39 })` shows it, `{ disableDiffing: true }` shows everything, as before.
+  - Links that have a name come without their address, except with `within` and `disableDiffing`. The title and the address of the page are given once, not three times.
+- **`find()` shows the whole sentence** a text is in, and for a term of a glossary or an API reference also its definition.
+- **`evaluate()` and what locators read wait for the page's answer** after `goto()` or an action, as `getAXState()` does, so a fixed sleep before them is not needed. A call that sleeps for a second or more is told so, once per session.
+- **Pages with web workers no longer hold up every read for 1.5 seconds**, and `waitForLoadState("networkidle")` ends on them. GitHub is one of them. Bruse waited for the answers to the workers' scripts, which the browser does not report to it.
+- A read right after another one no longer waits again for the page to be quiet.
+- `cua.getState()` and `cua.listTabs()` print one short line for each tab, the last viewed first, instead of JSON. What they return is the same.
+- A site's menu that comes again further down is shown as `the same as 12`, and an unchanged title and address are not repeated.
+- `waitFor(text)` on a page the agent has not read yet shows only the parts with the text, not the whole page.
+- Addresses show letters such as `ł` instead of percent codes, and links within the page only their `#part`.
+
 ## 0.32.0
 
 - **Agents ask you in the conversation, not in the toolbar.** When an agent needs you to sign in or to complete a verification, it says so where you talk to it, you do the step in the tab and answer there. The number on the toolbar icon, the "Waiting for you" list in the popup and its **Done** button are gone, and with them `tab.requestHandoff()` and `tab.handoffStatus()`; `tab.markHandoff()` keeps the tab open. Agents are also told to open the address in a tab of their own before they ask you to share one.

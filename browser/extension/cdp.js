@@ -283,7 +283,10 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId: source }, name, data) =
   } else if (method === "Network.requestWillBeSent") {
     // Keyed by request ID alone: a frame's document request can start in the parent's session and
     // finish in the session of the frame's new process.
-    session.inflight.set(params.requestId, { session: source ?? null, frameId: params.frameId, loaderId: params.loaderId, url: params.request.url, type: params.type, startedAt: Date.now() });
+    // The answer to a worker's own script goes to the worker, which nobody listens to here: waiting for it would
+    // hold every read of a page with workers, and such a page would never be idle.
+    const ofWorker = !params.loaderId && params.documentURL === params.request.url;
+    if (!ofWorker) session.inflight.set(params.requestId, { session: source ?? null, frameId: params.frameId, loaderId: params.loaderId, url: params.request.url, type: params.type, startedAt: Date.now() });
     session.networkActivityAt = Date.now();
     // Each step of a redirect comes as a request of the same ID, with the answer to the one before it.
     const redirected = params.redirectResponse && session.requests.findLast((r) => r.id === params.requestId);

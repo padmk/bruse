@@ -3,6 +3,7 @@
 import { MANAGEMENT_METHODS, isPageGoneError, isTabName } from "../../extension/shared.js";
 import { callBrowser, currentCell, onBrowserEvent, onStop, refusal } from "../browser-port.mjs";
 import { PRODUCT_NAME, VERSION } from "../config.mjs";
+import { clip } from "./ax-tree.mjs";
 import { GUIDE, help } from "./docs.mjs";
 import { emitText } from "./output.mjs";
 import { Tab, withScheme } from "./tab.mjs";
@@ -84,6 +85,17 @@ function tabSummary(tab) {
     url: tabUrl(tab),
     ...(tab.lastAccessed ? { lastOpened: new Date(tab.lastAccessed).toISOString() } : {}),
   };
+}
+
+// What a list of tabs shows: a line for each, the one the user or an agent looked at last first. The address of a
+// signed-in service can be a thousand characters long; the returned value has it whole.
+/** @param {ReturnType<typeof tabSummary>[]} tabs */
+function tabLines(tabs) {
+  if (!tabs.length) return "No tabs.";
+  const lines = tabs
+    .toSorted((a, b) => (b.lastOpened ?? "").localeCompare(a.lastOpened ?? ""))
+    .map(({ id, name, title, url }) => `${id} ${name ? `(${name}) ` : ""}${JSON.stringify(clip(title ?? "", 100))} ${clip(url ?? "", 150)}`);
+  return `Tabs, last viewed first:\n${lines.join("\n")}`;
 }
 
 // Tabs that the user has not shared stay out of the lists; the agent learns how many there are and
@@ -289,7 +301,7 @@ export function createCua() {
       const state = { apps: [], browsers: [{ ...browser, tabs: await listTabs() }] };
       if (emit) {
         showDocumentation();
-        emitText(JSON.stringify(state));
+        emitText(`Browser ${browser.id}: ${browser.name}. ${tabLines(state.browsers[0].tabs)}`);
         const note = hiddenTabsNote(browser.hiddenTabs);
         if (note) emitText(note);
       }
@@ -305,7 +317,7 @@ export function createCua() {
       checkBrowser(browser);
       const result = await listTabs();
       if (emit) {
-        emitText(JSON.stringify(result));
+        emitText(tabLines(result));
         const note = hiddenTabsNote((await browserInfo()).hiddenTabs);
         if (note) emitText(note);
       }

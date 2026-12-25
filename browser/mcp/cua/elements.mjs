@@ -53,13 +53,21 @@ export async function callOn(cdp, backendNodeId, functionDeclaration, args = [])
   }
 }
 
+// Chrome's ways to say that the document of a node went away, also while it was at the command.
+const isGone = (error) => error.message.includes(STALE_ELEMENT_MESSAGE) || /No node with given id|does not belong to the document|Frame is detached/i.test(error.message);
+
+/** For the `catch` of a command about a node: says in the agent's terms that it is gone. @returns {never} */
+export function rethrowGone(error) {
+  throw isGone(error) ? new Error(STALE_ELEMENT_MESSAGE) : error;
+}
+
 // The document of a node from an earlier snapshot (see DOCUMENT_ID), null when the node is gone from it.
 /** @returns {Promise<number | null>} */
 export async function documentOf(cdp, backendNodeId) {
   try {
     return await callOn(cdp, backendNodeId, `function () { return ${DOCUMENT_ID}(this); }`);
   } catch (error) {
-    if (error.message.includes(STALE_ELEMENT_MESSAGE) || /No node with given id|does not belong to the document/i.test(error.message)) return null;
+    if (isGone(error)) return null;
     throw error;
   }
 }

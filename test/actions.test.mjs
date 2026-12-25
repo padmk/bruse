@@ -290,7 +290,7 @@ test("text excludes the document title and scoped locators enter a host's shadow
 
 test("controls past long histories have stable numbers and switching views resets the diff", async () => {
   const full = await session.js(`const chat = await cua.createBrowserTab('1', "${site.origin}/long");`);
-  assert.match(full, /Output truncated/);
+  assert.match(full, /… \d+ more within 0\n[\s\S]*Message 2998/);
   const composer = number(full, "text field (settable) Composer");
   const controls = await session.js("await chat.getAXState({interactiveOnly:true});");
   assert.doesNotMatch(controls, /Message |truncated|Removed:/);
@@ -308,7 +308,7 @@ test("controls past long histories have stable numbers and switching views reset
     document.body.lastElementChild.focus();
   });`);
   const focused = await session.js("await chat.getAXState();");
-  assert.match(focused, /focused UI element is \d+ text field .*Last field/);
+  assert.match(focused, /Focus: \d+ text field .*Last field/);
   assert.equal((focused.match(/\+\s*\d+ text field/g) ?? []).length, 19);
   const reopened = await session.js("await cua.getTab(chat.id, {interactiveOnly:true});");
   assert.match(reopened, /button Sent/);

@@ -147,7 +147,7 @@ const form = await cua.createBrowserTab("1", "https://httpbin.org/forms/post");
 
 ```text
 Browser tab: 658149390, Title: "httpbin.org/forms/post", URL: "https://httpbin.org/forms/post".
-0 AXWebArea , URL: httpbin.org/forms/post
+0 AXWebArea
 	1 form
 		2 label
 			3 text Customer name:
@@ -171,11 +171,11 @@ await form.typeText(4, "Ada Lovelace"); await form.click(15); await form.setValu
 
 ```text
 Browser tab: 658149390, Title: "httpbin.org/forms/post", URL: "https://httpbin.org/forms/post".
-The following is a diff from the previous accessibility tree with ~ and + representing changed and added elements, respectively. Removed elements are summarized by ID range.
+Changes since the last state (~ changed, + added):
 ~			4 text field (settable) Customer name:, Value: Ada Lovelace
 ~			15 radio button (settable, checked) Medium
 ~			21 checkbox (settable, checked) Extra Cheese
-The focused UI element is 15 radio button (settable, checked) Medium
+Focus: 15 radio button (settable, checked) Medium
 ```
 
 Other calls on the same tab:
@@ -240,8 +240,11 @@ If you are an agent using Bruse: the first browser call returns a short guide wi
   limit plus up to 20 extra fields, prioritizing focus. Switching views shows a fresh list and keeps
   element numbers stable. The same option works with `createBrowserTab`, `getTab` and `getAXStateAndScreenshot`.
   `await tab.find("Invoice 4711")` shows only the elements with that text, each with its
-  row or the form part around it, and `getAXState({ within: 12 })` only the part under one element. A view
-  over 10,000 characters shows the first and last items of its long lists; `{ disableDiffing: true }` shows all.
+  row or the form part around it, and `getAXState({ within: 12 })` only the part under one element, each element on a line of its own and
+  links with their addresses. Other views show a paragraph, a table row or a card as one line with the numbers
+  of the links and buttons in it. A view over 6,000 characters is an outline: the first and last items of its
+  long lists and regions, and a line for what is left out. The first 20 text fields, alerts and dialogs always stay.
+  `{ disableDiffing: true }` shows all.
 - **Verification pages.** Both views flag some short English and Polish verification or access denial
   pages. These hints use the main page's accessibility tree and never interact with the page. Human
   verification stays with you.

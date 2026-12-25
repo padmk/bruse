@@ -1,7 +1,7 @@
 // Finds text in a page's element tree (see simplifyTree in ax-tree.mjs) and chooses how much of the
 // surroundings to show with it.
 
-import { clip } from "./ax-tree.mjs";
+import { clip, isOneLine } from "./ax-tree.mjs";
 import { isRegExp } from "./locator.mjs";
 
 // Elements that stand for one item of a list or table: a match inside is shown with all of it.
@@ -9,6 +9,9 @@ const ITEM_ROLES = new Set(["row", "listitem", "article", "option", "treeitem", 
 const MAX_ITEM_LINES = 40;
 // Without such an item a match is shown with what surrounds it, up to this many lines.
 const MAX_CONTEXT_LINES = 8;
+const TERM_ROLES = new Set(["term", "DescriptionListTerm"]);
+// Characters of a long sentence that count as one line more.
+const LINE_CHARS = 300;
 
 const flat = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
 
@@ -77,6 +80,8 @@ export function pickText(pattern, limit) {
         entry.size += info.get(child).size;
       }
       const text = runningText(element, inner);
+      // A sentence shows as one line however many words of it are links.
+      if (isOneLine(element, text.length)) entry.size = 1 + Math.floor(text.length / LINE_CHARS);
       if (!matched && parent && (ownTexts(element).some(matches) || matches(text))) {
         found.push(element);
         matched = true;
@@ -93,17 +98,29 @@ export function pickText(pattern, limit) {
       for (let at = element; at && at !== root && info.get(at).size <= MAX_CONTEXT_LINES; at = info.get(at).parent) best = at;
       return best;
     };
+    // What a term is followed by explains it: its definition is shown with it.
+    const explained = (element) => {
+      let term = element;
+      while (term && !TERM_ROLES.has(term.node.role?.value)) term = info.get(term).parent;
+      const siblings = term ? info.get(term).parent?.children ?? [] : [];
+      const after = siblings.slice(siblings.indexOf(term) + 1);
+      const next = after.findIndex(({ node }) => TERM_ROLES.has(node.role?.value));
+      return next === 0 ? [] : after.slice(0, next === -1 ? after.length : next);
+    };
     const within = (element, part) => {
       for (let at = element; at; at = info.get(at).parent) if (at === part) return true;
       return false;
     };
     let parts = [];
     let shown = 0;
+    let picked = 0;
     for (const element of found) {
       if (!parts.some((part) => within(element, part))) {
-        if (parts.length >= limit) continue;
+        if (picked >= limit) continue;
         const part = surroundings(element);
-        parts = [...parts.filter((other) => !within(other, part)), part];
+        const more = [part, ...explained(element).filter((one) => !within(one, part))];
+        parts = [...parts.filter((other) => !more.some((one) => within(other, one))), ...more];
+        picked++;
       }
       shown++;
     }
