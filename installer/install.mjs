@@ -13,7 +13,7 @@ import { platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { STATE_DIR, HUB_VERSION_MISMATCH, UPDATE_SOURCE_FILE } from "../browser/mcp/config.mjs";
-import { protectBackups, runClient } from "./clients.mjs";
+import { configFile, protectBackups, runClient } from "./clients.mjs";
 import { MIN_NODE_MAJOR, FORMER_CLIENT_IDS, agentClients, clientId, showPage, extensionDir, fail, failureReason, installRoot, installed, isDevelopmentFile, manifest, note, onPath, problemMessage, product, requireNode, serverPath, source, step, moveToTrash, trashWithNote } from "./lib.mjs";
 import { HUB_PORT, ignore } from "../browser/extension/shared.js";
 
@@ -162,7 +162,7 @@ async function preflight(requested) {
     if (state === "unknown") fail(`${client.name}: failed (could not read its MCP configuration)`);
     if (!clients && state !== "installed" && !(process.stdin.isTTY && state === "missing")) continue;
     if (client.path && existsSync(client.path) && !writable(join(installRoot, "backups"), true)) fail(`Cannot write client backups in ${installRoot}.`);
-    if (client.path && (!writable(client.path) || !writable(dirname(client.path), true))) fail(`Cannot write to ${client.path}.`);
+    if (client.path && (!writable(client.path) || !writable(dirname(configFile(client.path)), true))) fail(`Cannot write to ${client.path}.`);
     // Codex already answered mcp get. Other clients are read from JSON.
     if (client.cli && client.path && runClient(client.cli, ["--version"], { timeout: 5000, killSignal: "SIGKILL" }).status !== 0) fail(`${client.name}: its CLI did not answer --version.`);
     selected.set(client, state);
@@ -184,7 +184,13 @@ function registerServer({ found, selected }) {
       note(`${client.name}: skipped (add it later with \`bruse setup --clients ${clientId(client)}\`)`);
       continue;
     }
-    if (client.registration() !== state) {
+    const current = client.registration();
+    // Two clients can share one configuration through links; the first one's registration serves both.
+    if (state !== "installed" && current === "installed") {
+      note(`${client.name}: added`);
+      continue;
+    }
+    if (current !== state) {
       failed++;
       note(`${client.name}: failed (registration changed, try again)`);
       continue;
@@ -354,7 +360,7 @@ export async function setup({ clients } = {}) {
 }
 
 // Run directly (node installer/install.mjs, Install Bruse.command); `bruse setup` imports it.
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
   const flag = process.argv.indexOf("--clients");
   await setup({ clients: flag > 0 ? (process.argv[flag + 1] ?? "") : undefined });
   process.exit(0);

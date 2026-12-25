@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -37,6 +37,19 @@ async function fakeHub({ onUpgrade }) {
   await once(server, "listening");
   return { seen, close: () => new Promise((resolve) => (server.closeAllConnections(), server.close(resolve))) };
 }
+
+test("a state directory that cannot be written fails the call, and a later call works", { timeout: 60_000 }, async () => {
+  const blocked = join(copy.dir, "blocked");
+  writeFileSync(blocked, "a file in its place");
+  const session = await startSession(copy.serverPath, { stateDir: blocked });
+  try {
+    await assert.rejects(session.js("await cua.getState();", 30_000), /EEXIST.*blocked/);
+    rmSync(blocked);
+    await assert.rejects(session.js("await cua.getState();", 30_000), /browser extension did not connect/);
+  } finally {
+    await session.close();
+  }
+});
 
 test("a client sends no token or request to a listener that cannot prove the token", { timeout: 60_000 }, async () => {
   const fake = await fakeHub({

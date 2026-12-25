@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -88,4 +88,26 @@ test("a blocked state directory stops setup before it replaces an existing copy"
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Cannot write to .*state/);
   assert.equal(readFileSync(join(browser, "previous.txt"), "utf8"), "keep");
+});
+
+test("a relative XDG_DATA_HOME is ignored", () => {
+  const script = `const { DATA_DIR } = await import(${JSON.stringify(new URL("../browser/mcp/config.mjs", import.meta.url).href)}); console.log(DATA_DIR)`;
+  const dataDir = (XDG_DATA_HOME) => spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { HOME: "/home/user", XDG_DATA_HOME } }).stdout.trim();
+  assert.equal(dataDir("data"), "/home/user/.local/share/bruse");
+  assert.equal(dataDir("/data"), "/data/bruse");
+});
+
+test("the installer also runs when its path goes through a link", () => {
+  const home = join(dataHome, "through-link");
+  mkdirSync(join(home, "bruse"), { recursive: true });
+  writeFileSync(join(home, "bruse", "state"), "blocked");
+  const link = join(home, "package");
+  symlinkSync(fileURLToPath(new URL("..", import.meta.url)), link);
+  const result = spawnSync(process.execPath, [join(link, "installer", "install.mjs")], {
+    encoding: "utf8", timeout: 10_000,
+    env: { HOME: home, XDG_DATA_HOME: home, PATH: "/usr/bin:/bin", BROWSER_CONTROL_TRASH_DIR: join(home, "trash"), BRUSE_NO_OPEN: "1" },
+  });
+  // A blocked state directory stops setup at its first checks.
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /Cannot write to .*state/);
 });

@@ -2,16 +2,20 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 const manifest = JSON.parse(readFileSync(new URL("../extension/manifest.json", import.meta.url), "utf8"));
 
 // User-visible product name, which also names the data directory below.
 export const PRODUCT_NAME = manifest.name;
 
+// Where programs keep a user's data; the XDG specification has a relative path ignored.
+const { XDG_DATA_HOME = "" } = process.env;
+export const DATA_HOME = isAbsolute(XDG_DATA_HOME) ? XDG_DATA_HOME : join(homedir(), ".local", "share");
+
 // Everything setup and the server keep for this user: the installed copy (browser/) and the pairing
 // state (state/).
-export const DATA_DIR = join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), PRODUCT_NAME.toLowerCase());
+export const DATA_DIR = join(DATA_HOME, PRODUCT_NAME.toLowerCase());
 
 export const STATE_DIR = process.env.BROWSER_CONTROL_STATE_DIR ?? join(DATA_DIR, "state");
 
@@ -31,6 +35,7 @@ export const EXTENSION_SECRET_PATH = join(STATE_DIR, "extension-secret");
 export const COMPLETE_SECRET = /^[0-9a-f]{64}$/;
 
 // Chromium derives an extension's ID from the SHA-256 of its manifest key, written with letters a-p.
+/** @param {string} manifestKey */
 export function extensionId(manifestKey) {
   const hash = createHash("sha256").update(Buffer.from(manifestKey, "base64")).digest("hex").slice(0, 32);
   return [...hash].map((digit) => String.fromCharCode(97 + parseInt(digit, 16))).join("");

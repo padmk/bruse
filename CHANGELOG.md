@@ -7,6 +7,10 @@
 - **Stricter state validation and cleaner lifecycle handling.** `waitForLoadState()` and `locator.waitFor()` reject unknown state names upfront. Fast-closing download popups still attribute their file to the opener without leaving ghost entries in `agentState.tabs`; invalid or stalled unauthenticated hub sockets close and retry; cancelled `tabs.waitForLoad` calls reject immediately; completed `fetch()` calls release their stop-signal listeners; worker crashes during stop/reset report lost state accurately; and ending a session with a non-resettable emulation override waits for active commands and dialogs on a shared tab before detaching.
 - **Version 0.17.0 is no longer supported.** The hub refuses MCP servers of that version, which sent its token in the address, and current servers and extensions no longer make up for what 0.17.0 lacks. If you still run it, run `bruse setup` and start new agent sessions.
 - Three calls the guide does not list are gone: `cua.initialize()` (use `cua.getState()`), `cua.rewriteDocumentation()` (use `cua.help()`) and `tab.capabilities`, which was always empty; `browser.capabilities` stays.
+- Setup and uninstall keep a client configuration that is a link, for example into a dotfiles folder, and change the file behind it. Before, they replaced the link with a regular file.
+- `node <path>/installer/install.mjs` also runs when the path goes through a link, such as `/tmp` on macOS. Before, it did nothing and reported success.
+- Setup no longer copies an unused 815 KB image.
+- When its state directory cannot be written, the server reports that instead of crashing. A relative `XDG_DATA_HOME` is ignored, as its specification asks.
 
 ## 0.31.0
 

@@ -8,7 +8,7 @@ import { homedir, platform } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { moreClients, registrationOf, runClient } from "./clients.mjs";
-import { DATA_DIR } from "../browser/mcp/config.mjs";
+import { DATA_DIR, DATA_HOME } from "../browser/mcp/config.mjs";
 
 export const MIN_NODE_MAJOR = 26;
 const MCP_NAME = "bruse";
@@ -141,8 +141,7 @@ export function moveToTrash(path) {
   } else if (platform() === "darwin") {
     execFileSync("osascript", ["-e", `tell application "Finder" to delete (POSIX file ${JSON.stringify(path)} as alias)`], { stdio: "ignore" });
   } else {
-    const data = process.env.XDG_DATA_HOME;
-    const trash = join(data && isAbsolute(data) ? data : join(homedir(), ".local", "share"), "Trash");
+    const trash = join(DATA_HOME, "Trash");
     for (const dir of ["files", "info"]) mkdirSync(join(trash, dir), { recursive: true, mode: 0o700 });
     const name = `${product.toLowerCase()}-${randomUUID()}`;
     const info = join(trash, "info", name + ".trashinfo");

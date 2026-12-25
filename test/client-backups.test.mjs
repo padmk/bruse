@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -70,4 +70,38 @@ test("setup writes no copy through a link in place of the backups folder", () =>
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, HOME: home, XDG_DATA_HOME: data } });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(readdirSync(elsewhere), []);
+});
+
+test("a client configuration that is a link stays one, and the file it points to gets the change", () => {
+  const linkedHome = join(home, "dotfiles-user");
+  const target = join(linkedHome, "dotfiles", "mcp.json");
+  const config = join(linkedHome, ".cursor", "mcp.json");
+  mkdirSync(join(linkedHome, "dotfiles"), { recursive: true });
+  mkdirSync(join(linkedHome, ".cursor"));
+  writeFileSync(target, JSON.stringify({ mcpServers: { other: { command: "other" } } }));
+  symlinkSync(target, config);
+  const script = `
+    const { moreClients } = await import(${JSON.stringify(clients)});
+    const cursor = moreClients(() => null, "bruse").find((client) => client.name === "Cursor");
+    process.exit(cursor.add(["node", "server.mjs"]).status);`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, HOME: linkedHome, XDG_DATA_HOME: join(linkedHome, "data") } });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(lstatSync(config).isSymbolicLink(), "the link was replaced");
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(target, "utf8")).mcpServers), ["other", "bruse"]);
+  assert.deepEqual(readdirSync(join(linkedHome, "dotfiles")), ["mcp.json"], "no temporary file stays behind");
+});
+
+test("a client configuration that links to a missing file is refused, not replaced", () => {
+  const linkedHome = join(home, "dangling-user");
+  const config = join(linkedHome, ".cursor", "mcp.json");
+  mkdirSync(join(linkedHome, ".cursor"), { recursive: true });
+  symlinkSync(join(linkedHome, "missing.json"), config);
+  const script = `
+    const { moreClients } = await import(${JSON.stringify(clients)});
+    const cursor = moreClients(() => null, "bruse").find((client) => client.name === "Cursor");
+    if (cursor.registration() !== "unknown") process.exit(3);
+    process.exit(cursor.add(["node", "server.mjs"], "missing").status === 0 ? 4 : 0);`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, HOME: linkedHome, XDG_DATA_HOME: join(linkedHome, "data") } });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(lstatSync(config).isSymbolicLink(), "the link was replaced");
 });

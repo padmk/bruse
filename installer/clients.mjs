@@ -18,7 +18,7 @@
 
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { DATA_DIR } from "../browser/mcp/config.mjs";
@@ -132,6 +132,9 @@ function backUp(path, label) {
   writeFileSync(join(BACKUPS, name), readFileSync(path), { mode: 0o600, flag: "wx" });
 }
 
+// The file behind a client's configuration path: a link into a dotfiles folder stays a link.
+export const configFile = (/** @type {string} */ path) => (existsSync(path) ? realpathSync(path) : path);
+
 /**
  * @param {{ label: string, choice?: string, path: string, key: string, entry: (command: string[]) => object, cli?: { path: string, add: string[], remove: string[] } | "" | false | null }} file
  * @param {string} name
@@ -139,15 +142,16 @@ function backUp(path, label) {
  */
 function configClient({ label, choice, path, key, entry, cli }, name, serverPath) {
   // The configuration, or null when it cannot be read as a JSON object with an object at `key`.
-  const read = () => {
+  const read = (file = path) => {
     try {
       // An empty file holds no servers yet.
-      const text = readFileSync(path, "utf8");
+      const text = readFileSync(file, "utf8");
       const config = text.trim() ? JSON.parse(text) : {};
       const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
       return isObject(config) && (config[key] === undefined || isObject(config[key])) ? config : null;
     } catch (error) {
-      return error.code === "ENOENT" ? {} : null;
+      // A link to a missing file is not a missing configuration: writing would replace the link.
+      return error.code === "ENOENT" && !lstatSync(file, { throwIfNoEntry: false }) ? {} : null;
     }
   };
 
@@ -159,16 +163,18 @@ function configClient({ label, choice, path, key, entry, cli }, name, serverPath
   };
 
   const write = (expected, change) => {
-    const config = read();
+    // Resolved once, so that a link changed meanwhile cannot send one file's content into another.
+    const file = configFile(path);
+    const config = read(file);
     if (!config) return UNREADABLE;
     if (registration(config) !== expected) return { status: 1, stdout: "", stderr: "the registration changed, try again" };
     try {
-      if (existsSync(path)) backUp(path, label);
+      if (existsSync(file)) backUp(file, label);
       change(config);
-      const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
-      const temp = join(dirname(path), `.${name}-${process.pid}-${Date.now()}.tmp`);
+      const mode = existsSync(file) ? statSync(file).mode & 0o777 : 0o600;
+      const temp = join(dirname(file), `.${name}-${process.pid}-${Date.now()}.tmp`);
       writeFileSync(temp, `${JSON.stringify(config, null, 2)}\n`, { mode, flag: "wx" });
-      renameSync(temp, path);
+      renameSync(temp, file);
       return { status: 0, stdout: "", stderr: "" };
     } catch (error) {
       return { status: 1, stdout: "", stderr: error.message };

@@ -6,5 +6,5 @@
     "strictNullChecks": true
   },
   "include": ["**/*.js", "**/*.mjs"],
-  "exclude": ["node_modules", "dist", "browser/extension"]
+  "exclude": ["node_modules", "dist", "browser/extension", "browser/native-host"]
 }

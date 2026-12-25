@@ -6,10 +6,12 @@
 // It answers one request, { type: "secret" }, with { secret }, creating the secret on first use. The
 // hub reads the same file to check the extension and to prove itself to it.
 
+import { errorMessage } from "../extension/shared.js";
 import { ensureExtensionSecret } from "./secret.mjs";
 
 // A native message is JSON preceded by its length as a 32-bit integer in native byte order, which is
 // little-endian on every platform the browsers support.
+/** @param {{ secret: string } | { error: string }} message */
 function reply(message) {
   const body = Buffer.from(JSON.stringify(message));
   const header = Buffer.alloc(4);
@@ -26,6 +28,6 @@ process.stdin.on("data", (/** @type {Buffer} */ chunk) => {
     const request = JSON.parse(input.subarray(4, 4 + input.readUInt32LE(0)).toString());
     reply(request?.type === "secret" ? { secret: ensureExtensionSecret() } : { error: "Unknown request" });
   } catch (error) {
-    reply({ error: error.message });
+    reply({ error: errorMessage(error) });
   }
 });

@@ -346,8 +346,15 @@ function becomeHub() {
     });
     server.once("error", reject);
     server.listen(HUB_PORT, "127.0.0.1", () => {
+      try {
+        writePrivate(TOKEN_PATH, token);
+      } catch (error) {
+        // Without its token no client gets in, so the port is given up and the call fails with the reason.
+        server.close();
+        reject(error);
+        return;
+      }
       hubPending = pending;
-      writePrivate(TOKEN_PATH, token);
       // Messages keep the extension's service worker alive while the hub exists.
       setInterval(() => extension?.send(JSON.stringify({ type: "keepalive" })), KEEPALIVE_MS).unref();
       resolve({

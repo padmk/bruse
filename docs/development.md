@@ -87,8 +87,9 @@ MCP server (hub) ◀──WebSocket 127.0.0.1:47615──▶ extension ──chr
     change or a condition: DOM events trigger earlier reads, periodic reads catch silent changes,
     and only a changed view advances the snapshot), `screenshot-diff.mjs`
     and `screenshot-png.mjs` (viewport captures and bounded pixel comparison), `pdf.mjs` (browser printing),
-    `aria-snapshot.mjs` (Playwright-style ARIA snapshot for `domSnapshot()`), `locator.mjs` and `page-scripts.mjs` (locators and in-page helpers), `elements.mjs` (pointer
-    input), `keys.mjs` (xdotool-style key chords), `content.mjs` (YouTube transcript and Google
+    `aria-snapshot.mjs` (Playwright-style ARIA snapshot for `domSnapshot()`), `locator.mjs` and `page-scripts.mjs` (locators and in-page helpers), `elements.mjs` (finding an
+    element's node, the point to click and filling a field), `pointer.mjs` (mouse input), `geometry.mjs` (points of a frame in the page around
+    it), `page-notice.mjs` (hints about the browser's warning pages), `keys.mjs` (xdotool-style key chords), `content.mjs` (YouTube transcript and Google
     Workspace exports), `docs.mjs` (the guide of the first call, kept under 4,000 characters, and the topics of `cua.help()`), `output.mjs`.
 - `bin/bruse.mjs`: the `bruse` command; `installer/doctor.mjs` and `installer/uninstall.mjs` hold its
   `doctor` and `uninstall` commands, and `installer/lib.mjs` the paths and agent CLI handling they
@@ -121,7 +122,7 @@ least a day earlier. TypeScript stays on 6.0, the newest release typescript-esli
 
 Each `tsconfig.json` is one project, and `scripts/check.mjs` runs `tsc -p` for every one it finds;
 `tsconfig.base.json` holds what they share. `browser/extension/tsconfig.json` checks the extension
-with `strict`. The root `tsconfig.json` covers the rest of the tree with `strictNullChecks` but
+with `strict`, and `browser/native-host/tsconfig.json` the native host. The root `tsconfig.json` covers the rest of the tree with `strictNullChecks` but
 without the other `strict` checks (`noImplicitAny` above all); `strict` moves there directory by
 directory. A directory switches by getting a `tsconfig.json` of its own that extends the base, which
 the root one then excludes.

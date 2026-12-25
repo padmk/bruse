@@ -7,12 +7,15 @@ import { chmodSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, write
 import { basename, join } from "node:path";
 import { COMPLETE_SECRET as SECRET, EXTENSION_SECRET_PATH, STATE_DIR } from "../mcp/config.mjs";
 
+/** @param {unknown} error @param {string} code */
+const hasCode = (error, code) => error instanceof Error && "code" in error && error.code === code;
+
 /** @param {string} path @returns {string | null} the file's content, or null when there is no file */
 function readSecret(path) {
   try {
     return readFileSync(path, "utf8").trim();
   } catch (error) {
-    if (error.code === "ENOENT") return null;
+    if (hasCode(error, "ENOENT")) return null;
     throw error;
   }
 }
@@ -34,7 +37,7 @@ export function ensureExtensionSecret(stateDir = STATE_DIR) {
         try {
           linkSync(temp, path);
         } catch (error) {
-          if (error.code !== "EEXIST") throw error;
+          if (!hasCode(error, "EEXIST")) throw error;
         }
         stored = readSecret(path);
       }
