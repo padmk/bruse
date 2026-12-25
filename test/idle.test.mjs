@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { lastJson, startEnvironment, startSite, until } from "./harness.mjs";
+import { lastJson, startEnvironment, until } from "./harness.mjs";
 
 // What a tab's debugger session tracks lasts as long as the page it is about: requests of a page that was
 // left do not count as loading, and a detach for idleness loses no messages, requests or viewport.
@@ -8,7 +8,7 @@ import { lastJson, startEnvironment, startSite, until } from "./harness.mjs";
 let env, site, session;
 before(async () => {
   env = await startEnvironment();
-  site = await startSite({
+  site = await env.site({
     "/hanging": `<title>Hanging</title><button onclick='fetch("/never").catch(() => {})'>Load</button>`,
     "/never": () => {},
     "/other": "<title>Other</title>",
@@ -18,7 +18,6 @@ before(async () => {
 });
 after(async () => {
   await env?.close();
-  await site?.close();
 });
 const url = (path) => site.origin + path;
 
@@ -67,8 +66,7 @@ test("messages, requests and the viewport outlast a detach for idleness", async 
 });
 
 test("a session that ends leaves no settings in a shared tab, and holds up no one while a dialog is open there", async () => {
-  await env.browser.cdp.send("Target.createTarget", { url: url("/other?dialog") });
-  const tabId = await until(() => env.inPopup(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === ${JSON.stringify(url("/other?dialog"))})?.id ?? null)`), { message: "the user's tab" });
+  const { id: tabId } = await env.userTab(url("/other?dialog"));
   await env.share(tabId);
   const bind = `const tab = await cua.getTab("${tabId}", { emit: false });`;
   const look = "nodeRepl.write(JSON.stringify(await tab.evaluate(() => [innerWidth, matchMedia('print').matches])));";
@@ -95,8 +93,7 @@ test("a session that ends leaves no settings in a shared tab, and holds up no on
 });
 
 test("the viewport of a session that ended does not come back in a shared tab", async () => {
-  await env.browser.cdp.send("Target.createTarget", { url: url("/other?shared") });
-  const tabId = await until(() => env.inPopup(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === ${JSON.stringify(url("/other?shared"))})?.id ?? null)`), { message: "the user's tab" });
+  const { id: tabId } = await env.userTab(url("/other?shared"));
   await env.share(tabId);
   const width = "nodeRepl.write(JSON.stringify(await tab.playwright.evaluate(() => innerWidth)));";
   const first = await env.session();
@@ -122,8 +119,7 @@ test("resetPageScaleFactor clears the remembered override across idle detach", a
 });
 
 test("a page scale the agent set and reset does not stay in a shared tab", async () => {
-  await env.browser.cdp.send("Target.createTarget", { url: url("/other?zoomed") });
-  const tabId = await until(() => env.inPopup(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === ${JSON.stringify(url("/other?zoomed"))})?.id ?? null)`), { message: "the shared tab" });
+  const { id: tabId } = await env.userTab(url("/other?zoomed"));
   await env.share(tabId);
   const bind = `const tab = await cua.getTab("${tabId}", { emit: false });`;
   const scale = "nodeRepl.write(JSON.stringify(await tab.evaluate(() => visualViewport.scale)));";
@@ -135,8 +131,7 @@ test("a page scale the agent set and reset does not stay in a shared tab", async
 });
 
 test("an override without an explicit reset waits for running commands and dialogs before leaving", async () => {
-  await env.browser.cdp.send("Target.createTarget", { url: url("/other?ua") });
-  const tabId = await until(() => env.inPopup(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === ${JSON.stringify(url("/other?ua"))})?.id ?? null)`), { message: "the shared tab" });
+  const { id: tabId } = await env.userTab(url("/other?ua"));
   await env.share(tabId);
   const bind = `const tab = await cua.getTab("${tabId}", { emit: false });`;
   const readUa = "nodeRepl.write(JSON.stringify(await tab.evaluate(() => navigator.userAgent)));";

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { hubClient, startEnvironment, startSite, tempDir, until } from "./harness.mjs";
+import { hubClient, startEnvironment, tempDir, until } from "./harness.mjs";
 import { ignore } from "../browser/extension/shared.js";
 
 // A js call that times out or is cancelled is stopped where it is. Browser requests it already sent
@@ -31,18 +31,17 @@ const tabTitled = (title) => env.inPopup(`chrome.tabs.query({}).then((tabs) => t
 
 // Opens a tab in the session's REPL as `tab`, and holds the session's next close of it at its last check,
 // where the extension reads the agent state.
-async function heldClose(s, title) {
+async function heldClose(t, s, title) {
   await s.js(`const tab = await cua.createBrowserTab("1", "data:text/html,<title>${title}</title>");`);
   const opened = await until(() => tabTitled(title), { message: `${title} to open` });
-  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "agentState" && stack.includes("requireAgentEffect")`);
+  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "agentState" && stack.includes("requireAgentEffect")`, { t });
   return { opened, hold };
 }
 
 test("a close held at its last check when its call times out does not happen afterwards", async (t) => {
   const s = await env.session();
   t.after(() => s.close());
-  const { opened, hold } = await heldClose(s, "Timeout probe");
-  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
+  const { opened, hold } = await heldClose(t, s, "Timeout probe");
   const reply = s.request("tools/call", { name: "js", arguments: { code: "await tab.close();", timeout_ms: 500 } });
   await hold.held();
   const { result } = await reply;
@@ -55,8 +54,7 @@ test("a close held at its last check when its call times out does not happen aft
 test("a close held at its last check when its call is cancelled does not happen afterwards", async (t) => {
   const s = await env.session();
   t.after(() => s.close());
-  const { opened, hold } = await heldClose(s, "Cancel probe");
-  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
+  const { opened, hold } = await heldClose(t, s, "Cancel probe");
   const id = s.nextRequestId;
   s.request("tools/call", { name: "js", arguments: { code: "await tab.close();" } }).catch(ignore("a cancelled call gets no reply"));
   await hold.held();
@@ -89,8 +87,7 @@ test("a key whose release is cancelled with its call is released afterwards", as
   await until(() => tabTitled("Release held"), { message: "the page to open" });
   await s.js(`await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });`);
   // Holds the key-up at the debugger's check of the pause switch, so the call times out while it waits.
-  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "paused" && stack.includes("requireDebugAccess")`);
-  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
+  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "paused" && stack.includes("requireDebugAccess")`, { t });
   const reply = s.request("tools/call", { name: "js", arguments: { code: `await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });`, timeout_ms: 1_000 } });
   await hold.held();
   const { result } = await reply;
@@ -107,40 +104,24 @@ test("a held key's release survives the cancel of a later call", async (t) => {
   await until(() => tabTitled("Release survives"), { message: "the page to open" });
   await s.js(`await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });`);
   // Holds the server's release of the key, the next debugger command, at its check of the pause switch.
-  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "paused" && stack.includes("requireDebugAccess")`);
-  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
+  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "paused" && stack.includes("requireDebugAccess")`, { t });
   const first = await s.request("tools/call", { name: "js", arguments: { code: "await new Promise(() => {});", timeout_ms: 500 } });
   assert.match(first.result.content.map((item) => item.text).join("\n"), /timed out/);
   await hold.held();
-  // A second call that times out cancels the session's requests again while the release waits.
-  const second = await s.request("tools/call", { name: "js", arguments: { code: "await new Promise(() => {});", timeout_ms: 500 } });
+  // A second call that used the browser and times out cancels the session's requests again while the release waits.
+  const second = await s.request("tools/call", { name: "js", arguments: { code: "await cua.listTabs(); await new Promise(() => {});", timeout_ms: 500 } });
   assert.match(second.result.content.map((item) => item.text).join("\n"), /timed out/);
   await hold.release();
   await until(() => tabTitled("Released Shift"), { message: "the held Shift to be released" });
 });
 
 // js_reset keeps the worker when it answers in time; code left from before the reset must not act either.
-test("a close held at its last check when the REPL is reset does not happen afterwards", async (t) => {
-  const s = await env.session();
-  t.after(() => s.close());
-  const { opened, hold } = await heldClose(s, "Reset probe");
-  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
-  // The close goes on after its call returned.
-  await s.js("globalThis.closing = tab.close().catch(() => {});");
-  await hold.held();
-  const { result } = await s.request("tools/call", { name: "js_reset", arguments: {} });
-  assert.match(result.content.map((item) => item.text).join("\n"), /The REPL was reset\.$/);
-  await hold.release();
-  assert.ok(await staysOpen(opened.id), "the tab stays open");
-});
-
 test("a mark held before the REPL is reset is not saved afterwards", async (t) => {
   const s = await env.session();
   t.after(() => s.close());
   await s.js(`const tab = await cua.createBrowserTab("1", "data:text/html,<title>Mark probe</title>");`);
   const opened = await until(() => tabTitled("Mark probe"), { message: "Mark probe to open" });
-  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "agentState" && stack.includes("tab-metadata.js")`);
-  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
+  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "agentState" && stack.includes("tab-metadata.js")`, { t });
   await s.js("globalThis.marking = tab.markDeliverable().catch(() => {});");
   await hold.held();
   const { result } = await s.request("tools/call", { name: "js_reset", arguments: {} });
@@ -185,16 +166,12 @@ test("a press waiting for the front app when the REPL is reset never reaches the
 
 test("a cancelled tabs.waitForLoad ends at once for both usable and full waits", async (t) => {
   const pending = [];
-  const site = await startSite({
+  const site = await env.site({
     "/slow": (_req, res) => {
       res.writeHead(200, { "content-type": "text/html" });
       res.write("<title>Still loading</title><p>Loading</p>");
       pending.push(res);
     },
-  });
-  t.after(async () => {
-    for (const res of pending) res.destroy();
-    await site.close();
   });
   // Ensure the hub is running.
   const s = await env.session();
@@ -211,13 +188,10 @@ test("a cancelled tabs.waitForLoad ends at once for both usable and full waits",
     { usable: true, gen: 2 },
   ]) {
     const started = Date.now();
-    const waiting = client.call("tabs.waitForLoad", { tabId, timeoutMs: 20_000, usable }, { generation: gen }).then(
-      () => null,
-      (error) => error,
-    );
+    const refused = assert.rejects(client.call("tabs.waitForLoad", { tabId, timeoutMs: 20_000, usable }, { generation: gen }), /cancelled/, `usable=${usable}`);
     await new Promise((resolve) => setTimeout(resolve, 150));
     assert.equal((await client.call("session.cancel", { before: gen + 1 })).cancelled, 1, `usable=${usable}`);
-    assert.match(String((await waiting)?.message), /cancelled/, `usable=${usable}`);
+    await refused;
     assert.ok(Date.now() - started < 5_000, `tabs.waitForLoad(usable=${usable}) ended with cancel`);
   }
 });

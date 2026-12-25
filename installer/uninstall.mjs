@@ -2,11 +2,12 @@
 // removes the extension on the extensions page, which this opens: the browser lets an extension remove
 // itself without asking, or with a dialog only after a click, and agents must not be able to do the former.
 
+import { installedBrowser } from "./browsers.mjs";
 import { installedPairingHosts } from "./native-host.mjs";
 import { existsSync } from "node:fs";
 import { STATE_DIR } from "../browser/mcp/config.mjs";
 import { resolve, sep } from "node:path";
-import { agentClients, fail, failureReason, installRoot, installed, installedBrowser, moveToTrash, note, product, showPage, source, step } from "./lib.mjs";
+import { agentClients, fail, failureReason, installRoot, installed, note, product, showPage, source, step, trashWithNote } from "./lib.mjs";
 
 export async function uninstall() {
   step(`Uninstalling ${product}`);
@@ -40,27 +41,13 @@ export async function uninstall() {
       note(`Kept ${path} with the installation it is in`);
       continue;
     }
-    try {
-      moveToTrash(path);
-      note(`Moved ${path} to the Trash`);
-    } catch (error) {
-      left.push(path);
-      note(`Could not move ${path} to the Trash: ${error.message}`);
-    }
+    if (!trashWithNote(path)) left.push(path);
   }
   // A kept installation still needs its hosts to pair. They only name the launcher's path, so they are
   // found after the installation has gone.
   if (left.includes(installRoot)) note("Kept the native pairing hosts with the installation; run `bruse uninstall` again once it is gone.");
   else {
-    for (const host of installedPairingHosts(installed)) {
-      try {
-        moveToTrash(host.path);
-        note(`Moved ${host.path} to the Trash`);
-      } catch (error) {
-        left.push(host.path);
-        note(`Could not move ${host.path} to the Trash: ${error.message}`);
-      }
-    }
+    for (const { path } of installedPairingHosts(installed)) if (!trashWithNote(path)) left.push(path);
   }
   step("To finish");
   const browser = installedBrowser();

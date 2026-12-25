@@ -16,9 +16,6 @@ const tasks = [...localTasks, ...realTasks];
 const dirs = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 // Each run remembers its directory: repetition numbers start again in every run of the benchmark.
 const runs = dirs.flatMap((dir) => fs.readFileSync(path.join(dir, "runs.jsonl"), "utf8").trim().split("\n").map((l) => ({ ...JSON.parse(l), dir })));
-// The runner records whether a page of the task's sites came to the front (activeTabChanged); records
-// from before it knew the public sites are checked against the local pages' ports.
-const tookTab = (r) => (typeof r.activeTabChanged === "boolean" ? r.activeTabChanged : (r.activeTabs ?? []).some((url) => /:4790[12]\//.test(url)));
 const median = (xs) => {
   const s = xs.filter((x) => typeof x === "number").sort((a, b) => a - b);
   if (!s.length) return null;
@@ -30,14 +27,11 @@ let seed = 0x9e3779b9;
 const random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
 const resample = (xs) => xs.map(() => xs[Math.floor(random() * xs.length)]);
 const BOOTSTRAP_ROUNDS = 5000;
-// 95% percentile interval of a statistic over resamples of one or two samples.
-function interval(statistic, ...samples) {
-  if (samples.some((xs) => xs.length < 2)) return null;
+// 95% percentile interval of a statistic over resamples of the sample.
+function interval(statistic, sample) {
+  if (sample.length < 2) return null;
   const values = [];
-  for (let i = 0; i < BOOTSTRAP_ROUNDS; i++) {
-    const value = statistic(...samples.map(resample));
-    if (Number.isFinite(value)) values.push(value);
-  }
+  for (let i = 0; i < BOOTSTRAP_ROUNDS; i++) values.push(statistic(resample(sample)));
   values.sort((a, b) => a - b);
   return [values[Math.floor(values.length * 0.025)], values[Math.ceil(values.length * 0.975) - 1]];
 }
@@ -71,7 +65,9 @@ const summary = tasks.filter((t) => runs.some((r) => r.task === t.id)).map((t) =
       medianSecondsInTools: median(ok.filter((r) => typeof r.toolMs === "number").map((r) => r.toolMs / 1000)),
       // Runs with a right answer that did not count, by the reason (left-browser, extension-missing, no-browser-call).
       notByBrowser: Object.fromEntries([...new Set(rs.map((r) => r.failure).filter((f) => f && f !== "answer"))].map((f) => [f, rs.filter((r) => r.failure === f).length])),
-      tabTaken: rs.filter(tookTab).length,
+      tabTaken: rs.filter((r) => r.activeTabChanged).length,
+      // Without the runs whose active tab could not be read.
+      tabWatched: rs.filter((r) => typeof r.activeTabChanged === "boolean").length,
       browserCameForward: rs.filter((r) => r.browserCameForward).length,
     }];
   }));
@@ -97,10 +93,10 @@ if (process.argv.includes("--json")) {
     for (const tool of tools) {
       const v = s[tool];
       const range = (r, digits) => (r ? ` [${r[0].toFixed(digits)}–${r[1].toFixed(digits)}]` : "");
-      console.log(`  ${tool.padEnd(7)} ${v.passed}/${v.runs} ok${v.interrupted ? ` (${v.interrupted} interrupted)` : ""}  median ${v.medianSeconds?.toFixed(1) ?? "–"} s${range(v.secondsInterval, 1)} (all runs ${v.medianSecondsAllRuns?.toFixed(1) ?? "–"} s)  outside API ${v.medianSecondsOutsideApi?.toFixed(1) ?? "–"} s  in tools ${v.medianSecondsInTools?.toFixed(1) ?? "–"} s${Object.keys(v.notByBrowser).length ? `  not by the browser: ${Object.entries(v.notByBrowser).map(([f, n]) => `${n} ${f}`).join(", ")}` : ""}  cost${range(v.costInterval, 3)}  turns ${v.medianTurns ?? "–"}  in ${v.medianInputTokens ?? "–"}  out ${v.medianOutputTokens ?? "–"}  $${v.medianCostUsd?.toFixed(3) ?? "–"}  tab taken ${v.tabTaken}/${v.runs}`);
+      console.log(`  ${tool.padEnd(7)} ${v.passed}/${v.runs} ok${v.interrupted ? ` (${v.interrupted} interrupted)` : ""}  median ${v.medianSeconds?.toFixed(1) ?? "–"} s${range(v.secondsInterval, 1)} (all runs ${v.medianSecondsAllRuns?.toFixed(1) ?? "–"} s)  outside API ${v.medianSecondsOutsideApi?.toFixed(1) ?? "–"} s  in tools ${v.medianSecondsInTools?.toFixed(1) ?? "–"} s${Object.keys(v.notByBrowser).length ? `  not by the browser: ${Object.entries(v.notByBrowser).map(([f, n]) => `${n} ${f}`).join(", ")}` : ""}  cost${range(v.costInterval, 3)}  turns ${v.medianTurns ?? "–"}  in ${v.medianInputTokens ?? "–"}  out ${v.medianOutputTokens ?? "–"}  $${v.medianCostUsd?.toFixed(3) ?? "–"}  tab taken ${v.tabTaken}/${v.tabWatched}`);
     }
     for (const other of tools.filter((tool) => tool !== "bruse")) {
-      if (!s.bruse || !s[other]) continue;
+      if (!s.bruse) continue;
       const ratio = s.timeRatioInterval[other];
       const ratioText = ratio ? ` (95% interval of the time ratio ${ratio[0].toFixed(2)}–${ratio[1].toFixed(2)}${ratio[1] < 1 ? ", Bruse faster" : ratio[0] > 1 ? ", Bruse slower" : ", no clear difference"})` : "";
       console.log(`  bruse vs ${other}: faster by ${pct(s.bruse.medianSeconds, s[other].medianSeconds)}${ratioText}, cheaper by ${pct(s.bruse.medianCostUsd, s[other].medianCostUsd)}, input tokens lower by ${pct(s.bruse.medianInputTokens, s[other].medianInputTokens)}`);

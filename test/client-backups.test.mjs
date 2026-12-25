@@ -13,7 +13,7 @@ const clients = fileURLToPath(new URL("../installer/clients.mjs", import.meta.ur
 const home = mkdtempSync(join(tmpdir(), "client-backups-test-"));
 after(() => rmSync(home, { recursive: true, force: true }));
 
-test("backups of client configuration files are private", { skip: process.platform === "win32" }, () => {
+test("backups of client configuration files are private", () => {
   const config = join(home, ".cursor", "mcp.json");
   mkdirSync(join(home, ".cursor"));
   writeFileSync(config, JSON.stringify({ mcpServers: {} }));
@@ -35,7 +35,7 @@ test("backups of client configuration files are private", { skip: process.platfo
   assert.equal(statSync(config).mode & 0o777, 0o644);
 });
 
-test("setup makes backups an earlier version left readable private, also when it changes no file", { skip: process.platform === "win32" }, () => {
+test("setup makes backups an earlier version left readable private, also when it changes no file", () => {
   const backups = join(home, "older", "bruse", "backups");
   mkdirSync(backups, { recursive: true, mode: 0o755 });
   chmodSync(backups, 0o755);
@@ -54,7 +54,7 @@ test("setup makes backups an earlier version left readable private, also when it
   assert.equal(statSync(outside).mode & 0o777, 0o644);
 });
 
-test("setup writes no copy through a link in place of the backups folder", { skip: process.platform === "win32" }, () => {
+test("setup writes no copy through a link in place of the backups folder", () => {
   const data = join(home, "linked");
   const elsewhere = join(home, "elsewhere");
   mkdirSync(join(data, "bruse"), { recursive: true });
@@ -66,7 +66,8 @@ test("setup writes no copy through a link in place of the backups folder", { ski
   const script = `
     const { moreClients } = await import(${JSON.stringify(clients)});
     const cursor = moreClients(() => null, "bruse").find((client) => client.name === "Cursor");
-    try { cursor.add(["node", "server.mjs"]); } catch { process.exit(3); }`;
-  spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, HOME: home, XDG_DATA_HOME: data } });
+    process.exit(cursor.add(["node", "server.mjs"]).status === 1 ? 0 : 2);`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, HOME: home, XDG_DATA_HOME: data } });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(readdirSync(elsewhere), []);
 });

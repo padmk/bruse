@@ -229,7 +229,6 @@ async function renderRequests() {
     const action = document.createElement("button");
     const here = tab.active && tab.windowId === current?.windowId;
     action.type = "button";
-    action.className = "secondary";
     action.textContent = here ? "Done" : "Show tab";
     action.setAttribute("aria-label", `${action.textContent}, ${label.firstChild?.textContent}, ${origin.textContent}`);
     action.addEventListener("click", () => {

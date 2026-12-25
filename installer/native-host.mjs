@@ -5,24 +5,25 @@
 
 import { accessSync, constants, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { browserDataDirs, installedBrowserDataDirs } from "./browsers.mjs";
+import { browserDataDirs } from "./browsers.mjs";
 import { extensionId } from "../browser/mcp/config.mjs";
 import { PAIRING_HOST } from "../browser/extension/shared.js";
 
 export const hostManifestPath = (dataDir) => join(dataDir, "NativeMessagingHosts", `${PAIRING_HOST}.json`);
 
-const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
+// Single quotes keep the shell from expanding `$` and backquotes in a path.
+export const shellQuote = (path) => `'${path.replace(/'/g, `'\\''`)}'`;
 
 // Creates the pairing secret if there is none, so that a hub of an older version still running finds a
 // pairing and refuses secrets offered on its port. Then writes the launcher (by default next to the host)
-// and a manifest into every given browser data directory (by default, of the installed browsers). The
-// launcher pins the state directory that this setup resolved (or `stateDir`), because the browser starts
-// the host without the user's shell environment (XDG_DATA_HOME), and the hub must read the same secret.
+// and a manifest into every given browser data directory. The launcher pins the state directory that this
+// setup resolved (or `stateDir`), because the browser starts the host without the user's shell environment
+// (XDG_DATA_HOME), and the hub must read the same secret.
 // A directory that cannot be written does not stop the others. Returns the directories `written` and
 // those `failed`, each with its `dataDir`, `path` and `reason`; throws when the secret or the launcher
 // cannot be written.
-/** @param {{ browserDir: string, node: string, dataDirs?: string[], stateDir?: string, launcher?: string }} options */
-export async function installPairingHost({ browserDir, node, dataDirs = installedBrowserDataDirs(), stateDir, launcher = join(browserDir, "native-host", "pairing-host") }) {
+/** @param {{ browserDir: string, node: string, dataDirs: string[], stateDir?: string, launcher?: string }} options */
+export async function installPairingHost({ browserDir, node, dataDirs, stateDir, launcher = join(browserDir, "native-host", "pairing-host") }) {
   const { EXTENSION_ORIGINS, STATE_DIR } = await import(join(browserDir, "mcp", "config.mjs"));
   const { ensureExtensionSecret } = await import(join(browserDir, "native-host", "secret.mjs"));
   ensureExtensionSecret(stateDir ?? STATE_DIR);
@@ -63,12 +64,11 @@ export function installedPairingHosts(launcherDir) {
         return [];
       }
     })
-    .filter((host) => !launcherDir || host.launcher === join(launcherDir, "native-host", "pairing-host"));
+    .filter((host) => host.launcher === join(launcherDir, "native-host", "pairing-host"));
 }
 
-// Validate the host in every given location (by default, of the installed browsers), including malformed
-// JSON and a missing executable.
-export function pairingHostProblems(browserDir, dataDirs = installedBrowserDataDirs()) {
+// Validate the host in every given location, including malformed JSON and a missing executable.
+export function pairingHostProblems(browserDir, dataDirs) {
   const launcher = join(browserDir, "native-host", "pairing-host");
   return dataDirs.flatMap((dir) => {
     const path = hostManifestPath(dir);

@@ -17,21 +17,13 @@ function reply(message) {
   process.stdout.write(Buffer.concat([header, body]), () => process.exit(0));
 }
 
-let answered = false;
 let input = Buffer.alloc(0);
 process.stdin.on("data", (/** @type {Buffer} */ chunk) => {
-  if (answered) return;
   input = Buffer.concat([input, chunk]);
   if (input.length >= 4 && input.readUInt32LE(0) > 4096) { process.exit(1); return; }
   if (input.length < 4 || input.length < 4 + input.readUInt32LE(0)) return;
-  answered = true;
-  let request = null;
   try {
-    request = JSON.parse(input.subarray(4, 4 + input.readUInt32LE(0)).toString());
-  } catch {
-    // Not JSON: the request stays null and gets the answer for an unknown request.
-  }
-  try {
+    const request = JSON.parse(input.subarray(4, 4 + input.readUInt32LE(0)).toString());
     reply(request?.type === "secret" ? { secret: ensureExtensionSecret() } : { error: "Unknown request" });
   } catch (error) {
     reply({ error: error.message });

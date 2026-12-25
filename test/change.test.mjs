@@ -1,21 +1,20 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { startEnvironment, startSite } from "./harness.mjs";
+import { startEnvironment } from "./harness.mjs";
 
 let site, env, session;
 before(async () => {
-  site = await startSite({
+  env = await startEnvironment();
+  site = await env.site({
     "/": `<title>Orders</title><p>Background text</p><input aria-label="Address">
       <button onclick="setTimeout(() => document.querySelector('[role=status]').textContent='Saved', 250)">Save</button>
       <div role="status">Ready</div><button onclick="confirm('Remove order?')">Remove</button>`,
   });
-  env = await startEnvironment();
   session = await env.session();
   await session.js("await cua.getState()");
 });
 after(async () => {
   await env?.close();
-  await site?.close();
 });
 
 test("a change wait needs a numbered observation and a finite positive deadline", async () => {

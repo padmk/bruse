@@ -171,10 +171,8 @@ export function createCua() {
     }
   });
 
-  // `deadline` (a Date.now() time) is when the call's reply must be ready, which may end the wait sooner.
-  /** @param {number} [deadline] */
-  async function takeNotifications(deadline = Infinity) {
-    // The new tab of an opening is usually known within moments.
+  async function takeNotifications() {
+    // The new tab of an opening is usually known within moments. The call's deadline may end the wait sooner.
     const waitUntil = Math.min(Date.now() + OPENED_TAB_WAIT_MS, deadline);
     while (Date.now() < waitUntil && notifications.some((n) => typeof n === "object" && n.tabId === null)) {
       await new Promise((resolve) => setTimeout(resolve, Math.min(50, waitUntil - Date.now())));
@@ -196,12 +194,12 @@ export function createCua() {
   }
 
   async function browserInfo() {
-    const { name, version, id: extensionId, access } = await call("browser.info");
+    const { name, version, access } = await call("browser.info");
     // After an update, a browser that still runs the previous extension, or an agent session started
     // before it, pairs two versions; the agent can tell the user how to bring them together.
     if (version !== VERSION && !versionWarned) {
       versionWarned = true;
-      emitText(`Note: the ${PRODUCT_NAME} extension in the browser is ${version ? `version ${version}` : "an older version"}, but this MCP server is ${VERSION}. Ask the user to run \`bruse setup\` (or the installer again) and start a new agent session; until then some calls may fail.`);
+      emitText(`Note: the ${PRODUCT_NAME} extension in the browser is version ${version}, but this MCP server is ${VERSION}. Ask the user to run \`bruse setup\` (or the installer again) and start a new agent session; until then some calls may fail.`);
     }
     return { id: BROWSER_ID, name, family: name.toLowerCase(), type: "extension", hiddenTabs: access?.hiddenTabs ?? 0 };
   }

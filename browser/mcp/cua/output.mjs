@@ -11,6 +11,6 @@ export function emitText(text) {
   sink?.text(String(text));
 }
 
-export function emitImage(bytes, mimeType = "image/png") {
+export function emitImage(bytes, mimeType) {
   sink?.image(Buffer.from(bytes).toString("base64"), mimeType);
 }

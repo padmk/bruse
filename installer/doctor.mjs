@@ -101,7 +101,7 @@ export async function doctor() {
     const info = await callBrowser("browser.info");
     if (info.version === manifest.version && info.build !== build) bad(`Connected to ${info.name}, but its extension ${info.version} runs other code than ${join(browserDir, "extension")}, most likely from before an update; reload the extension (\`bruse setup\` does that).`);
     else if (info.version === manifest.version) ok(`Connected to ${info.name}, extension ${info.version}`);
-    else bad(`Connected to ${info.name}, but its extension is ${info.version ? `version ${info.version}` : "an older version"}; run \`bruse setup\`.`);
+    else bad(`Connected to ${info.name}, but its extension is version ${info.version}; run \`bruse setup\`.`);
     if (info.problem) bad(problemMessage(info));
     if (info.paused) bad(`Agents are paused in ${info.name}; resume them from the ${product} icon in the toolbar.`);
   } catch (error) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { startEnvironment, startSite } from "./harness.mjs";
+import { startEnvironment } from "./harness.mjs";
 import { GUIDE, help } from "../browser/mcp/cua/docs.mjs";
 
 // What a read after an action waits for, and reading only part of a page.
@@ -11,7 +11,7 @@ const later = (ms, body) => (_req, res) => setTimeout(() => res.end(body), ms);
 const rows = Array.from({ length: 400 }, (_, i) => `<tr><td>Invoice ${4300 + i}</td><td>Customer ${i}</td><td><button onclick="out.textContent='Deleted ${4300 + i}'">Delete</button></td></tr>`).join("");
 before(async () => {
   env = await startEnvironment();
-  site = await startSite({
+  site = await env.site({
     "/late": `<title>Late</title><button onclick="setTimeout(()=>out.textContent='Saved order',300)">Save</button><p id=out></p>`,
     "/fetch": `<title>Fetch</title><button onclick="out.textContent='Working';fetch('/data').then(r=>r.text()).then(t=>out.textContent=t)">Load</button><p id=out></p>`,
     "/data": later(700, "Result ready"),
@@ -42,7 +42,6 @@ before(async () => {
 });
 after(async () => {
   await env?.close();
-  await site?.close();
 });
 const open = (path) => session.js(`await tab.goto("${site.origin}${path}"); await tab.getAXState();`);
 const number = (text, name) => Number(text.split("\n").find((line) => line.includes(name))?.match(/\d+/)?.[0]);
@@ -245,7 +244,7 @@ test("waitFor right after an action waits for the answers to the page's requests
 });
 
 test("an address without a scheme opens", async () => {
-  await session.js(`await tab.goto("${site.origin.replace("http://", "").replace("127.0.0.1", "localhost")}/late").catch(() => {});`);
+  await session.js(`await tab.goto("${site.origin.replace("http://", "").replace("127.0.0.1", "localhost")}/late");`);
   assert.match(await session.js("nodeRepl.write(await tab.url());"), /^http:\/\/localhost:/);
 });
 
@@ -291,14 +290,14 @@ test("a read after a click without effect reuses its first and its last look at 
       read.end = Date.now() - countTab.lastActionAt;
       return state;
     };`);
-  const reads = JSON.parse(await session.js(`nodeRepl.write(JSON.stringify(await (async () => { await countTab.locator("#noop").click({ fast: true }); await countTab.getAXState({ emit: false }); return reads; })()));`));
+  const reads = await session.json(`(async () => { await countTab.locator("#noop").click({ fast: true }); await countTab.getAXState({ emit: false }); return reads; })()`);
   const [first, ...later] = reads;
   const seen = JSON.stringify(reads);
   // How many looks fit in the window depends on their speed; the first comes after a pause of 100 ms.
   if (later.length) assert.ok(later[0].start - first.end >= 90, `the page was read again at once: ${seen}`);
   // A look that is 200 ms old by then says too little about the page.
   assert.ok(later.every(({ start }, i) => start < 1_000 || start - (i ? later[i - 1].start : first.end) >= 200), `the page was read again after the window: ${seen}`);
-  assert.equal(JSON.parse(await session.js(`nodeRepl.write(JSON.stringify(await (async () => { reads = []; anew = false; countTab.lastActionAt = 0; await countTab.waitFor("new messages", { emit: false }); return reads.length; })()));`)), 1);
+  assert.equal(await session.json(`(async () => { reads = []; anew = false; countTab.lastActionAt = 0; await countTab.waitFor("new messages", { emit: false }); return reads.length; })()`), 1);
   await session.js("await countTab.close();");
 });
 

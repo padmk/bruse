@@ -4,11 +4,11 @@
 // Browser events are broadcast to every session; each session filters them by tab.
 
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { COMPLETE_SECRET, EXTENSION_ORIGINS, EXTENSION_SECRET_PATH, HUB_VERSION_MISMATCH, PORT, PRODUCT_NAME, STATE_DIR, TOKEN_PATH, VERSION } from "./config.mjs";
+import { COMPLETE_SECRET, EXTENSION_ORIGINS, EXTENSION_SECRET_PATH, HUB_VERSION_MISMATCH, PRODUCT_NAME, STATE_DIR, TOKEN_PATH, VERSION } from "./config.mjs";
 import { acceptUpgrade, rejectUpgrade } from "./websocket.mjs";
-import { PAIRING_FAILURES, ignore, isReadOnly, isSessionId, logFailure } from "../extension/shared.js";
+import { HUB_PORT, PAIRING_FAILURES, ignore, isReadOnly, isSessionId, logFailure } from "../extension/shared.js";
 
 const REQUEST_TIMEOUT_MS = 90_000;
 // The extension retries every 0.5 s; this also covers pairing and a slow worker start.
@@ -34,17 +34,15 @@ const PROTOCOL_HEADER = "x-hub-protocol";
 // Whether a call failed only because no extension is connected to a hub that proved the hub token.
 // Hubs of other versions word the rest of the message differently.
 export const isNotConnected = (error) => Boolean(error?.message?.startsWith(NOT_CONNECTED_START));
-const OTHER_HUB = `The process listening on 127.0.0.1:${PORT} is not a browser hub of ${PRODUCT_NAME} ${VERSION}. Most likely an agent session started before an update still runs an older ${PRODUCT_NAME} MCP server, which this version cannot talk to. Restart (or end) the agent sessions that use ${PRODUCT_NAME}, then retry.`;
-const IMPOSTOR_HUB = `The process listening on 127.0.0.1:${PORT} did not prove that it is the browser hub (it does not know the hub token), so no request was sent to it.`;
-const HEX_NONCE = /^[0-9a-f]{64}$/;
+const OTHER_HUB = `The process listening on 127.0.0.1:${HUB_PORT} is not a browser hub of ${PRODUCT_NAME} ${VERSION}. Most likely an agent session started before an update still runs an older ${PRODUCT_NAME} MCP server, which this version cannot talk to. Restart (or end) the agent sessions that use ${PRODUCT_NAME}, then retry.`;
+const IMPOSTOR_HUB = `The process listening on 127.0.0.1:${HUB_PORT} did not prove that it is the browser hub (it does not know the hub token), so no request was sent to it.`;
+// 32 bytes in hex: a nonce or an HMAC-SHA-256.
+const HEX_32_BYTES = /^[0-9a-f]{64}$/;
 
 // Requests may carry their own deadline (timeoutMs, e.g. waiting for a download); the transport allows a margin beyond it.
 function deadlineFor(params) {
   return Math.max(REQUEST_TIMEOUT_MS, (Number(params?.timeoutMs) || 0) + 10_000);
 }
-
-// An error reply from the hub, with its code when it has one.
-const replyError = ({ error, code }) => Object.assign(new Error(error), { code });
 
 function parse(text) {
   try {
@@ -55,15 +53,13 @@ function parse(text) {
   }
 }
 
-const LOCAL_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+const LOCAL_HOSTS = new Set([`127.0.0.1:${HUB_PORT}`, `localhost:${HUB_PORT}`]);
 
 const hmac = (secret, message) => createHmac("sha256", secret).update(message).digest("hex");
 
-const HEX_MAC = /^[0-9a-f]{64}$/;
-
 // Constant-time comparison of two SHA-256 hex digests; anything else never matches.
 function sameHex(a, b) {
-  return typeof a === "string" && typeof b === "string" && HEX_MAC.test(a) && HEX_MAC.test(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  return typeof a === "string" && typeof b === "string" && HEX_32_BYTES.test(a) && HEX_32_BYTES.test(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 }
 
 // Identifies this agent session to the extension, which groups and cleans up its tabs. It lives in the
@@ -81,7 +77,6 @@ let sessionEnding = false;
 
 export function onBrowserEvent(listener) {
   eventListeners.add(listener);
-  return () => eventListeners.delete(listener);
 }
 
 function emitEvent(event) {
@@ -95,27 +90,18 @@ let draining = false;
 const HUB_GONE = "The browser hub went away while the request was in flight, so it may or may not have taken effect; check the page before repeating an action";
 // The extension reconnects within half a second after a restart of its service worker or a reload.
 const EXTENSION_GONE = "The browser extension disconnected while the request was in flight (it restarted or was reloaded), so the request may or may not have taken effect. It reconnects within moments: check the page, then repeat the call if needed";
-// The state directory and the secrets in it are the user's only, also when they existed with wider
-// permissions before.
-function ensureStateDir() {
-  mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-  chmodSync(STATE_DIR, 0o700);
-}
-
 // Replaces `path` with a new file that only the user can read, so that no reader sees it half written.
 function writePrivate(path, value) {
-  ensureStateDir();
+  // The state directory and the secrets in it are the user's only, also when they existed with wider
+  // permissions before.
+  mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+  chmodSync(STATE_DIR, 0o700);
   const temp = `${path}.${randomBytes(8).toString("hex")}`;
   try {
     writeFileSync(temp, value, { mode: 0o600, flag: "wx" });
     renameSync(temp, path);
-  } catch (error) {
-    try {
-      unlinkSync(temp);
-    } catch {
-      // The write failed before it created the file; the write's error is the one to report.
-    }
-    throw error;
+  } finally {
+    rmSync(temp, { force: true });
   }
 }
 
@@ -232,7 +218,7 @@ function becomeHub() {
       if (draining) return settle({ error: HUB_CLOSING });
       whenExtensionConnected()
         .then(() => forward(method, params, settle, session, generation))
-        .catch((error) => settle({ error: error.message, code: error.code }))
+        .catch((error) => settle({ error: error.message }))
         .catch(logFailure("Answering a browser request"));
     }
 
@@ -310,7 +296,7 @@ function becomeHub() {
           } catch {
             // No pairing secret yet: the proof below cannot match, and the cause is reported.
           }
-          if (message.type === "auth" && secret && typeof message.nonce === "string" && HEX_NONCE.test(message.nonce) && sameHex(message.mac, hmac(secret, `extension:${nonce}`))) activate(secret, message.nonce, message.acceptsBusy === true);
+          if (message.type === "auth" && secret && typeof message.nonce === "string" && HEX_32_BYTES.test(message.nonce) && sameHex(message.mac, hmac(secret, `extension:${nonce}`))) activate(secret, message.nonce, message.acceptsBusy === true);
           else {
             if (message.type === "auth") pairingFailure = { cause: secret ? OTHER_SECRET : NO_HUB_SECRET, at: Date.now() };
             peer.close();
@@ -363,7 +349,7 @@ function becomeHub() {
       } else rejectUpgrade(socket);
     });
     server.once("error", reject);
-    server.listen(PORT, "127.0.0.1", () => {
+    server.listen(HUB_PORT, "127.0.0.1", () => {
       hubPending = pending;
       writePrivate(TOKEN_PATH, token);
       // Messages keep the extension's service worker alive while the hub exists.
@@ -371,7 +357,7 @@ function becomeHub() {
       resolve({
         send: (method, params, generation) =>
           new Promise((resolveCall, rejectCall) =>
-            request(method, params, (reply) => (reply.error ? rejectCall(replyError(reply)) : resolveCall(reply.result)), sessionId, generation),
+            request(method, params, (reply) => (reply.error ? rejectCall(new Error(reply.error)) : resolveCall(reply.result)), sessionId, generation),
           ),
       });
     });
@@ -404,7 +390,7 @@ function acceptClient(req, socket, { legacy, admit, token, clients, request, rep
     if (!message) return authenticated || peer.close();
     if (!authenticated) {
       const clientNonce = message.nonce;
-      if (message.type === "auth" && typeof clientNonce === "string" && HEX_NONCE.test(clientNonce) && sameHex(message.mac, hmac(token, `client:${nonce}:${clientNonce}`))) {
+      if (message.type === "auth" && typeof clientNonce === "string" && HEX_32_BYTES.test(clientNonce) && sameHex(message.mac, hmac(token, `client:${nonce}:${clientNonce}`))) {
         authenticate();
         peer.send(JSON.stringify({ type: "auth-ok", mac: hmac(token, `hub:${clientNonce}:${nonce}`) }));
       } else {
@@ -465,7 +451,7 @@ const versionMismatch = () => Object.assign(new Error(OTHER_HUB), { code: HUB_VE
 function refusalReason() {
   return new Promise((resolve) => {
     const unreachable = () => resolve(new Error("Could not reach the browser hub"));
-    const probe = http.get({ host: "127.0.0.1", port: PORT, path: "/client", timeout: 1_000 }, (response) => {
+    const probe = http.get({ host: "127.0.0.1", port: HUB_PORT, path: "/client", timeout: 1_000 }, (response) => {
       response.resume();
       resolve(response.headers[PROTOCOL_HEADER] === String(CLIENT_PROTOCOL) ? new Error("Could not reach the browser hub") : versionMismatch());
     });
@@ -486,7 +472,7 @@ function connectClient() {
     } catch {
       return reject(new Error("The browser hub token is not available yet"));
     }
-    const socket = new WebSocket(`ws://127.0.0.1:${PORT}/client`);
+    const socket = new WebSocket(`ws://127.0.0.1:${HUB_PORT}/client`);
     const nonce = randomBytes(32).toString("hex");
     let hubNonce = null;
     let opened = false;
@@ -498,21 +484,20 @@ function connectClient() {
     const authTimer = setTimeout(() => fail(new Error("The browser hub did not authenticate in time")), AUTH_TIMEOUT_MS);
     const pending = new Map();
     let nextId = 1;
-    const exchange = (name, fields, timeoutMs) =>
+    const send = (method, params, generation) =>
       new Promise((resolveCall, rejectCall) => {
         const id = nextId++;
         const timer = setTimeout(() => {
           pending.delete(id);
-          rejectCall(new Error(`${name} timed out`));
-        }, timeoutMs);
+          rejectCall(new Error(`${method} timed out`));
+        }, deadlineFor(params) + 5_000);
         pending.set(id, (reply) => {
           clearTimeout(timer);
-          if (reply.error) rejectCall(replyError(reply));
+          if (reply.error) rejectCall(new Error(reply.error));
           else resolveCall(reply.result);
         });
-        socket.send(JSON.stringify({ id, ...fields }));
+        socket.send(JSON.stringify({ id, method, params, generation }));
       });
-    const send = (method, params, generation) => exchange(method, { method, params, ...(generation === undefined ? {} : { generation }) }, deadlineFor(params) + 5_000);
     socket.addEventListener("open", () => {
       opened = true;
     });
@@ -522,7 +507,7 @@ function connectClient() {
       if (!verified) {
         if (message.type === "challenge" && hubNonce === null) {
           if (message.protocol !== CLIENT_PROTOCOL) return fail(versionMismatch());
-          if (typeof message.nonce !== "string" || !HEX_NONCE.test(message.nonce)) return fail(new Error(IMPOSTOR_HUB));
+          if (typeof message.nonce !== "string" || !HEX_32_BYTES.test(message.nonce)) return fail(new Error(IMPOSTOR_HUB));
           hubNonce = message.nonce;
           socket.send(JSON.stringify({ type: "auth", nonce, mac: hmac(token, `client:${hubNonce}:${nonce}`) }));
         } else if (message.type === "auth-ok" && hubNonce !== null && sameHex(message.mac, hmac(token, `hub:${nonce}:${hubNonce}`))) {

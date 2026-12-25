@@ -28,8 +28,6 @@ const SKIPPED_ROLES = new Set(["InlineTextBox", "LineBreak", "ListMarker"]);
 // Wrappers without their own meaning; unnamed ones are flattened unless they group several children.
 const TRANSPARENT_ROLES = new Set(["generic", "none", "presentation", "group", "listitem", "paragraph", "section", "Section", "LayoutTable", "LayoutTableRow", "LayoutTableCell", "Pre", "time", "Abbr", "emphasis", "strong", "code", "mark", "subscript", "superscript", "DescriptionListTerm", "DescriptionListDetail", "blockquote", "figure", "Ruby", "label", "LabelText"]);
 const ROLE_LABELS = {
-  RootWebArea: "AXWebArea",
-  WebArea: "AXWebArea",
   StaticText: "text",
   textbox: "text field",
   searchbox: "search text field",
@@ -68,8 +66,6 @@ const ROLE_LABELS = {
   DisclosureTriangle: "disclosure triangle",
   progressbar: "progress indicator",
   scrollbar: "scroll bar",
-  separator: "separator",
-  toolbar: "toolbar",
   tree: "outline",
   treeitem: "row",
 };
@@ -137,6 +133,10 @@ function collectAttributes(domRoot, sessionId, attributes, domNodes, frameKey) {
   walk(domRoot);
 }
 
+// The frames of a Page.getFrameTree result, parents before children; none without a tree.
+/** @returns {{ id: string, url: string, loaderId?: string }[]} */
+const framesOf = (tree) => (tree ? [tree.frame, ...(tree.childFrames ?? []).flatMap(framesOf)] : []);
+
 // Collects the AX trees of the main frame, of same-process child frames, and of cross-origin frames
 // that run in their own process (`outOfProcessFrames`: [{ frameId, sessionId, parentSessionId, url }]),
 // plus DOM attributes. `cdpFor(sessionId)` returns a sender for that frame session (null: main).
@@ -153,18 +153,22 @@ export async function fetchPageTree(cdpFor, outOfProcessFrames = []) {
   const domNodes = new Set();
   collectAttributes(domRoot, null, attributes, domNodes, "main");
 
-  /** @type {{ id: string, url: string, loaderId?: string }[]} */
-  const frames = [];
-  const collect = (tree) => {
-    frames.push(tree.frame);
-    for (const child of tree.childFrames ?? []) collect(child);
-  };
-  collect(frameTree);
+  const frames = framesOf(frameTree);
   const remote = new Map(outOfProcessFrames.map((frame) => [frame.frameId, frame]));
   for (const frame of outOfProcessFrames) if (!frames.some((f) => f.id === frame.frameId)) frames.push({ id: frame.frameId, url: frame.url });
 
   const trees = []; // { frameId, loaderId, sessionId, nodes, ownerKey, main }
   const unavailableFrames = [];
+  // Reads a frame that shares its process with the main frame (`sessionId` null) or a cross-origin one.
+  const readLocal = async (frame, sessionId) => {
+    const cdp = cdpFor(sessionId);
+    try {
+      const [{ nodes }, { backendNodeId }] = await Promise.all([cdp("Accessibility.getFullAXTree", { frameId: frame.id }), cdp("DOM.getFrameOwner", { frameId: frame.id })]);
+      trees.push({ frameId: frame.id, loaderId: frame.loaderId, sessionId, nodes, ownerKey: `${sessionKey(sessionId)}:${backendNodeId}` });
+    } catch {
+      unavailableFrames.push(frame);
+    }
+  };
   await Promise.all(
     frames.map(async (frame, index) => {
       if (index === 0) {
@@ -172,22 +176,18 @@ export async function fetchPageTree(cdpFor, outOfProcessFrames = []) {
         return;
       }
       const remoteFrame = remote.get(frame.id);
+      if (!remoteFrame) return readLocal(frame, null);
       try {
-        if (remoteFrame) {
-          const child = cdpFor(remoteFrame.sessionId);
-          const parent = cdpFor(remoteFrame.parentSessionId);
-          const { frameTree: own } = await child("Page.getFrameTree");
-          const [{ nodes }, { root }, { backendNodeId }] = await Promise.all([
-            child("Accessibility.getFullAXTree"),
-            child("DOM.getDocument", { depth: -1, pierce: true }),
-            parent("DOM.getFrameOwner", { frameId: frame.id }),
-          ]);
-          collectAttributes(root, remoteFrame.sessionId, attributes, domNodes, frame.id);
-          trees.push({ frameId: frame.id, loaderId: own.frame.loaderId, sessionId: remoteFrame.sessionId, nodes, ownerKey: `${sessionKey(remoteFrame.parentSessionId)}:${backendNodeId}` });
-        } else {
-          const [{ nodes }, { backendNodeId }] = await Promise.all([main("Accessibility.getFullAXTree", { frameId: frame.id }), main("DOM.getFrameOwner", { frameId: frame.id })]);
-          trees.push({ frameId: frame.id, loaderId: frame.loaderId, sessionId: null, nodes, ownerKey: `main:${backendNodeId}` });
-        }
+        const child = cdpFor(remoteFrame.sessionId);
+        const parent = cdpFor(remoteFrame.parentSessionId);
+        const { frameTree: own } = await child("Page.getFrameTree");
+        const [{ nodes }, { root }, { backendNodeId }] = await Promise.all([
+          child("Accessibility.getFullAXTree"),
+          child("DOM.getDocument", { depth: -1, pierce: true }),
+          parent("DOM.getFrameOwner", { frameId: frame.id }),
+        ]);
+        collectAttributes(root, remoteFrame.sessionId, attributes, domNodes, frame.id);
+        trees.push({ frameId: frame.id, loaderId: own.frame.loaderId, sessionId: remoteFrame.sessionId, nodes, ownerKey: `${sessionKey(remoteFrame.parentSessionId)}:${backendNodeId}` });
       } catch {
         unavailableFrames.push(frame);
       }
@@ -196,30 +196,10 @@ export async function fetchPageTree(cdpFor, outOfProcessFrames = []) {
 
   // Frames inside a cross-origin frame that share its process are reached through that frame's session.
   await Promise.all(
-    outOfProcessFrames.map(async (remoteFrame) => {
-      const child = cdpFor(remoteFrame.sessionId);
-      const { frameTree: remoteTree } = await child("Page.getFrameTree").catch(() => ({ frameTree: null }));
-      const nested = [];
-      const walkTree = (tree) => {
-        for (const sub of tree?.childFrames ?? []) {
-          if (!remote.has(sub.frame.id)) nested.push(sub.frame);
-          walkTree(sub);
-        }
-      };
-      walkTree(remoteTree);
-      await Promise.all(
-        nested.map(async (frame) => {
-          try {
-            const [{ nodes }, { backendNodeId }] = await Promise.all([
-              child("Accessibility.getFullAXTree", { frameId: frame.id }),
-              child("DOM.getFrameOwner", { frameId: frame.id }),
-            ]);
-            trees.push({ frameId: frame.id, loaderId: frame.loaderId, sessionId: remoteFrame.sessionId, nodes, ownerKey: `${sessionKey(remoteFrame.sessionId)}:${backendNodeId}` });
-          } catch {
-            unavailableFrames.push(frame);
-          }
-        }),
-      );
+    outOfProcessFrames.map(async ({ sessionId }) => {
+      const { frameTree: remoteTree } = await cdpFor(sessionId)("Page.getFrameTree").catch(() => ({ frameTree: null }));
+      const nested = framesOf(remoteTree).slice(1).filter((frame) => !remote.has(frame.id));
+      await Promise.all(nested.map((frame) => readLocal(frame, sessionId)));
     }),
   );
   await dropLoadersThatChanged(cdpFor, outOfProcessFrames, trees);
@@ -243,14 +223,8 @@ export async function fetchPageTree(cdpFor, outOfProcessFrames = []) {
 async function dropLoadersThatChanged(cdpFor, outOfProcessFrames, trees) {
   const loaders = new Map(); // session key -> Map frameId -> loaderId
   const read = async (sessionId) => {
-    const map = new Map();
-    const walk = (tree) => {
-      if (!tree) return;
-      map.set(tree.frame.id, tree.frame.loaderId);
-      for (const child of tree.childFrames ?? []) walk(child);
-    };
-    walk((await cdpFor(sessionId)("Page.getFrameTree").catch(() => ({ frameTree: null }))).frameTree);
-    loaders.set(sessionKey(sessionId), map);
+    const { frameTree } = await cdpFor(sessionId)("Page.getFrameTree").catch(() => ({ frameTree: null }));
+    loaders.set(sessionKey(sessionId), new Map(framesOf(frameTree).map((frame) => [frame.id, frame.loaderId])));
   };
   await Promise.all([read(null), ...outOfProcessFrames.map((frame) => read(frame.sessionId))]);
   for (const tree of trees) {
@@ -431,19 +405,7 @@ function keySetter() {
 
 // Per-tab snapshot state: stable element numbers and the previous snapshot for diffs.
 export class AXTracker {
-  constructor() {
-    // The fields, as reset() sets them for a new document.
-    this.loaderId = null;
-    this.indexByKey = new Map();
-    this.nextIndex = 1;
-    this.previous = null;
-    this.backendByIndex = new Map();
-    this.departedByIndex = new Map();
-    this.snapshot = 0;
-    this.firstSnapshotOf = new Map();
-  }
-
-  reset(loaderId) {
+  constructor(loaderId = null) {
     this.loaderId = loaderId;
     this.indexByKey = new Map();
     this.nextIndex = 1;
@@ -455,6 +417,11 @@ export class AXTracker {
     this.snapshot = 0;
     // DOM element key (see domNodeKey) -> number of the first snapshot of this document whose DOM had it.
     this.firstSnapshotOf = new Map();
+  }
+
+  // Starts over for a new document.
+  reset(loaderId) {
+    Object.assign(this, new AXTracker(loaderId));
   }
 
   indexFor(key, isRoot) {

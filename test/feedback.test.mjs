@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { startEnvironment, startSite } from "./harness.mjs";
+import { startEnvironment } from "./harness.mjs";
 
 let env, site, session;
 before(async () => {
-  site = await startSite({
+  env = await startEnvironment();
+  site = await env.site({
     "/form": `<title>Account</title><p>Background text</p>
       <button onclick="document.querySelector('[role=alert]').remove(); document.querySelector('[role=status]').textContent='Saved'">Save</button>
       <div role="alert"><p>Enter a <b>valid email</b></p></div><div role="status">Pending</div>`,
@@ -19,12 +20,10 @@ before(async () => {
     "/article": `<title>Documentation</title><h1>Verify you are human</h1><p>Access denied</p>
       <div hidden><label><input type="checkbox">I'm not a robot</label></div><iframe src="/check"></iframe>`,
   });
-  env = await startEnvironment();
   session = await env.session();
 });
 after(async () => {
   await env?.close();
-  await site?.close();
 });
 
 test("the compact view keeps form feedback and counts filtered elements separately from changes", async () => {

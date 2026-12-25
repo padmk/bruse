@@ -48,29 +48,31 @@ function nodeCode(code) {
 
 // `lines` holds { at, text } for every stdout line of `claude -p --output-format stream-json`.
 export function readClaudeTranscript(lines, { browserTools }) {
-  const calls = new Map(); // tool_use id -> { name, at }
+  const started = new Map(); // tool_use id of a browser call -> when it was made
+  let measuredTo = 0; // the end of the calls counted so far: calls made at once share their time
   /** @type {string[]} */
   const nodeAccess = [];
-  const summary = { browserCalls: 0, otherToolCalls: 0, toolMs: 0, slowestToolMs: 0, nodeAccess, extensionMissing: false };
+  const summary = { browserCalls: 0, toolMs: 0, slowestToolMs: 0, nodeAccess, extensionMissing: false };
   for (const { at, text } of lines) {
     let event;
     try { event = JSON.parse(text); } catch { continue; }
     const content = Array.isArray(event.message?.content) ? event.message.content : [];
     for (const item of content) {
       if (event.type === "assistant" && item.type === "tool_use") {
-        calls.set(item.id, { name: item.name, at });
-        if (browserTools.some((prefix) => item.name.startsWith(prefix))) summary.browserCalls++;
-        else summary.otherToolCalls++;
+        if (browserTools.some((prefix) => item.name.startsWith(prefix))) {
+          started.set(item.id, at);
+          summary.browserCalls++;
+        }
         const code = nodeCode(String(item.input?.code ?? ""));
         const match = item.name === "mcp__bruse__js" && code.match(NODE_ACCESS);
         if (match) summary.nodeAccess.push(match[0]);
       }
       if (event.type === "user" && item.type === "tool_result") {
-        const call = calls.get(item.tool_use_id);
-        if (call) {
-          const ms = at - call.at;
-          summary.toolMs += ms;
-          summary.slowestToolMs = Math.max(summary.slowestToolMs, ms);
+        const from = started.get(item.tool_use_id);
+        if (from !== undefined) {
+          summary.toolMs += at - Math.max(from, measuredTo);
+          measuredTo = at;
+          summary.slowestToolMs = Math.max(summary.slowestToolMs, at - from);
         }
         const result = Array.isArray(item.content) ? item.content.map((part) => part.text ?? "").join("") : String(item.content ?? "");
         if (NOT_CONNECTED.test(result)) summary.extensionMissing = true;

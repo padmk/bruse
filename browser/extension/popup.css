@@ -161,12 +161,10 @@ details {
 
 summary {
   cursor: pointer;
-  list-style: none;
   min-height: 38px;
   border-radius: var(--gap);
 }
 
-summary::-webkit-details-marker { display: none; }
 #scope { margin-left: auto; text-align: right; font-size: 13px; font-weight: 500; }
 .all-tabs #scope { color: var(--alert); font-weight: 650; }
 details[open] .chevron { transform: rotate(180deg); }

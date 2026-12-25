@@ -4,18 +4,17 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { hubClient, startEnvironment, startSite, until } from "./harness.mjs";
+import { hubClient, startEnvironment, until } from "./harness.mjs";
 import { ignore } from "../browser/extension/shared.js";
 
 const GRACE_MS = 3_000;
 let env, site;
 before(async () => {
   env = await startEnvironment({ absentSessionGraceMs: GRACE_MS });
-  site = await startSite({ "/page": "<title>Page</title>" });
+  site = await env.site({ "/page": "<title>Page</title>" });
 });
 after(async () => {
   await env?.close();
-  await site?.close();
 });
 const url = (path) => site.origin + path;
 const present = async (u) => (await env.browser.pages()).some((page) => page.url === u);
@@ -53,8 +52,7 @@ test("a tab of an ended session that was closing when the extension reloaded clo
   const client = await hubClient(env.port, env.stateDir);
   const u = url("/page?late-closing-at-reload");
   // Holds the browser's answer to the tab's creation until the session has ended.
-  const create = await env.holdCall("chrome.tabs.create", "true", { answered: true });
-  t.after(() => create.release().catch(ignore("cleanup: a release the test made already fails")));
+  const create = await env.holdCall("chrome.tabs.create", "true", { t, answered: true });
   client.call("tabs.create", { url: u }).catch(ignore("the session ends while the tab opens"));
   await create.held();
   await client.call("session.end");

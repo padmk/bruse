@@ -28,10 +28,11 @@ your permissions and can reach the network.
 
 ## What is stored
 
-- In the extension's storage: a pairing secret, which agent session owns which tab, and whether you
-  paused agents. A session can give its own tabs short names and request a user step. The extension
-  stores the name, request ID, reason and completion flag with the tab's ownership record until the
-  tab closes or the session releases it.
+- In the extension's storage: a pairing secret, which agent session owns which tab, whether you
+  paused agents, which tabs agents may use, and the tabs you share, until the browser restarts. A session
+  can give its own tabs short names and request a user step. The extension stores the
+  name, request ID, reason and completion flag with the tab's ownership record until the tab closes or the
+  session releases it.
 - Screenshot references and printed PDF bytes live in the agent process's memory. The agent can
   explicitly save or send them like other page data.
 - On your computer, in `~/.local/share/bruse`: the installed program, the pairing secret and the

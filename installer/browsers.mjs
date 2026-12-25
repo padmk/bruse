@@ -60,10 +60,8 @@ const BROWSERS = [
   },
 ];
 
-const defaults = () => ({ home: homedir(), os: platform(), config: process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), path: process.env.PATH ?? "" });
-
-function onPath(command, path) {
-  return path.split(delimiter).some((dir) => {
+function onPath(command) {
+  return (process.env.PATH ?? "").split(delimiter).some((dir) => {
     try {
       accessSync(join(dir, command), constants.X_OK);
       return true;
@@ -75,30 +73,25 @@ function onPath(command, path) {
 
 // The supported browsers of this platform, each with its data directories as absolute paths and whether
 // it is installed.
-function browsers(options = {}) {
-  const { home, os, config, path } = { ...defaults(), ...options };
-  const base = os === "darwin" ? join(home, "Library", "Application Support") : config;
+function browsers() {
+  const mac = platform() === "darwin";
+  const base = mac ? join(homedir(), "Library", "Application Support") : process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
   return BROWSERS.flatMap(({ name, page, ...platforms }) => {
-    const entry = platforms[os === "darwin" ? "darwin" : "linux"];
+    const entry = platforms[mac ? "darwin" : "linux"];
     if (!entry) return [];
     const dataDirs = entry.dirs.map((dir) => join(base, dir));
-    const app = entry.apps?.find((bundle) => ["/Applications", join(home, "Applications")].some((dir) => existsSync(join(dir, `${bundle}.app`))));
-    const installed = entry.apps ? Boolean(app) : entry.commands ? entry.commands.some((command) => onPath(command, path)) : existsSync(dataDirs[0]);
+    const app = entry.apps?.find((bundle) => ["/Applications", join(homedir(), "Applications")].some((dir) => existsSync(join(dir, `${bundle}.app`))));
+    const installed = entry.apps ? Boolean(app) : entry.commands ? entry.commands.some((command) => onPath(command)) : existsSync(dataDirs[0]);
     return [{ name, page, app, dataDirs, installed }];
   });
 }
 
 // Every data directory a supported browser may use on this platform, installed or not.
-export const browserDataDirs = (options) => browsers(options).flatMap((browser) => browser.dataDirs);
+export const browserDataDirs = () => browsers().flatMap((browser) => browser.dataDirs);
 
-// The data directories of the browsers installed here.
-export const installedBrowserDataDirs = (options) => browsers(options).filter((browser) => browser.installed).flatMap((browser) => browser.dataDirs);
+export const installedBrowserDataDirs = () => browsers().filter((browser) => browser.installed).flatMap((browser) => browser.dataDirs);
 
-// The names of the supported browsers, for messages.
-export const supportedBrowserNames = (options) => browsers(options).map((browser) => browser.name);
+export const supportedBrowserNames = () => browsers().map((browser) => browser.name);
 
 // The first installed browser on this Mac with an app, whose extensions page setup and uninstall open.
-export function installedBrowser(options) {
-  if ((options?.os ?? platform()) !== "darwin") return null;
-  return browsers(options).find((browser) => browser.installed && browser.app) ?? null;
-}
+export const installedBrowser = () => browsers().find((browser) => browser.app) ?? null;

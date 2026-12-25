@@ -3,14 +3,12 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { moreClients, registrationOf, runClient } from "./clients.mjs";
 import { DATA_DIR } from "../browser/mcp/config.mjs";
-
-export { installedBrowser } from "./browsers.mjs";
 
 export const MIN_NODE_MAJOR = 26;
 const MCP_NAME = "bruse";
@@ -158,5 +156,17 @@ export function moveToTrash(path) {
       unlinkSync(info);
       throw error;
     }
+  }
+}
+
+// Moves `path` to the Trash and tells the user, with `why` after the path. Returns whether it went.
+export function trashWithNote(path, why = "") {
+  try {
+    moveToTrash(path);
+    note(`Moved ${path} to the Trash${why}`);
+    return true;
+  } catch (error) {
+    note(`Could not move ${path} to the Trash: ${error.message}`);
+    return false;
   }
 }

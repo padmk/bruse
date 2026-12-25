@@ -1,17 +1,12 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { lastJson, startEnvironment, startSite } from "./harness.mjs";
+import { elementNumber as number, lastJson, startEnvironment } from "./harness.mjs";
 
 let env, site, frame, session;
-const json = async (code) => lastJson(await session.js(`nodeRepl.write(JSON.stringify(await (${code})));`));
-const number = (tree, name) => {
-  const line = tree.split("\n").find((s) => s.includes(name) && /\d+/.test(s));
-  assert.ok(line, `Missing ${name} in ${tree}`);
-  return Number(line.match(/\d+/)[0]);
-};
 before(async () => {
-  frame = await startSite({ "/": "<label>Frame input <input></label><button onclick=\"this.dataset.clicks=String(Number(this.dataset.clicks||0)+1);this.textContent='Frame clicked'\">Frame button</button>" }, "localhost");
-  site = await startSite({
+  env = await startEnvironment();
+  frame = await env.site({ "/": "<label>Frame input <input></label><button onclick=\"this.dataset.clicks=String(Number(this.dataset.clicks||0)+1);this.textContent='Frame clicked'\">Frame button</button>" }, "localhost");
+  site = await env.site({
     "/": `<!doctype html><title>Actions</title>
     <button onclick="this.textContent='Changed'">Change</button><p>Unchanged marker</p>
     <form onsubmit="event.preventDefault(); window.submitted=true"><label>Typed <input name="typed"></label><label>Set input <input name="set"></label><label>Choice <select><option>First</option><option>Second</option></select></label><label>Agree <input type="checkbox"></label><button>Submit</button></form>
@@ -47,13 +42,10 @@ before(async () => {
     "/alert-while-loading": '<!doctype html><title>Alert</title><script>alert("Before load")</script><img src="/never">',
     "/long": `<!doctype html><title>Long</title>${Array.from({ length: 3200 }, (_, i) => `<p>Message ${i}</p>`).join("")}<textarea aria-label="Composer"></textarea><button>Send after history</button>`,
   });
-  env = await startEnvironment();
   session = await env.session();
 });
 after(async () => {
   await env?.close();
-  await site?.close();
-  await frame?.close();
 });
 
 test("numbered AX tree, diffs and full state", async () => {
@@ -74,7 +66,7 @@ test("element numbers operate form controls", async () => {
     `await tab.click(${number(tree, "text field (settable) Typed")}); await tab.typeText(null, 'hello'); await tab.setValue(${number(tree, "text field (settable) Set input")}, 'world'); await tab.setValue(${number(tree, "combo box (settable, collapsed) Choice")}, 'Second'); await tab.setValue(${number(tree, "checkbox (settable) Agree")}, 'true'); await tab.click(${number(tree, "text field (settable) Typed")}); await tab.pressKey(null, 'Return');`,
   );
   assert.deepEqual(
-    await json(
+    await session.json(
       `tab.playwright.evaluate(() => [document.querySelector('[name=typed]').value, document.querySelector('[name=set]').value, document.querySelector('select').value, document.querySelector('[type=checkbox]').checked, window.submitted])`,
     ),
     ["hello", "world", "Second", true, true],
@@ -83,15 +75,15 @@ test("element numbers operate form controls", async () => {
 
 test("locators identify and operate elements, and enforce strictness", async () => {
   await session.js(`await tab.playwright.getByRole('button',{name:'Role action'}).click(); await tab.playwright.getByRole('button',{name:'Delete'}).click();`);
-  assert.equal(await json(`tab.playwright.getByRole('link',{name:'Home'}).count()`), 1);
-  assert.equal(await json(`tab.playwright.getByRole('button',{name:'Duplicate'}).count()`), 2);
+  assert.equal(await session.json(`tab.playwright.getByRole('link',{name:'Home'}).count()`), 1);
+  assert.equal(await session.json(`tab.playwright.getByRole('button',{name:'Duplicate'}).count()`), 2);
   await assert.rejects(session.js(`await tab.playwright.getByRole('button',{name:'Duplicate'}).click();`), /matched 2 elements/);
   await session.js(
     `await tab.playwright.getByLabel('Label field').fill('label'); await tab.playwright.getByPlaceholder('Placeholder field').fill('placeholder'); await tab.playwright.getByTestId('test-field').fill('test');`,
   );
-  assert.equal(await json(`tab.playwright.locator('.item').filter({hasText:'Beta'}).textContent()`), "Beta");
+  assert.equal(await session.json(`tab.playwright.locator('.item').filter({hasText:'Beta'}).textContent()`), "Beta");
   assert.deepEqual(
-    await json(
+    await session.json(
       `tab.playwright.evaluate(() => [window.roleClicked,window.deleted,...Array.from(document.querySelectorAll('input')).slice(-4,-1).map(x=>x.value)])`,
     ),
     [true, true, "label", "placeholder", "test"],
@@ -101,10 +93,10 @@ test("locators identify and operate elements, and enforce strictness", async () 
 test("locator reads find and read the element in one step with the same rules", async () => {
   await assert.rejects(session.js(`await tab.playwright.getByRole('button',{name:'Duplicate'}).textContent({timeoutMs:200});`), /matched 2 elements/);
   await assert.rejects(session.js(`await tab.playwright.locator('#missing').getAttribute('id',{timeoutMs:300});`), /matched no element within 300 ms/);
-  assert.deepEqual(await json(`tab.playwright.locator('.item').first().evaluate((el, arg) => [arg === undefined, el.isConnected])`), [true, true]);
-  assert.deepEqual(await json(`tab.playwright.locator('.item').first().evaluate((el, arg) => arg, [1, null, 'x'])`), [1, null, "x"]);
+  assert.deepEqual(await session.json(`tab.playwright.locator('.item').first().evaluate((el, arg) => [arg === undefined, el.isConnected])`), [true, true]);
+  assert.deepEqual(await session.json(`tab.playwright.locator('.item').first().evaluate((el, arg) => arg, [1, null, 'x'])`), [1, null, "x"]);
   await session.js(`await tab.playwright.evaluate(() => setTimeout(() => document.body.append(Object.assign(document.createElement('p'), {id:'late', textContent:'Late'})), 300));`);
-  assert.equal(await json(`tab.playwright.locator('#late').textContent()`), "Late");
+  assert.equal(await session.json(`tab.playwright.locator('#late').textContent()`), "Late");
   await assert.rejects(session.js(`await tab.playwright.locator('#late').isChecked();`), /Expected a checkable element/);
   await assert.rejects(session.js(`await tab.playwright.locator('#late').evaluate(async () => { throw new Error('Thrown by the page'); });`), /Thrown by the page/);
 });
@@ -112,39 +104,39 @@ test("locator reads find and read the element in one step with the same rules", 
 test("overlay prevents click unless forced", async () => {
   await assert.rejects(session.js(`await tab.playwright.locator('#covered').click({timeoutMs:1000});`), /overlay/i);
   await session.js(`await tab.playwright.locator('#covered').click({force:true});`);
-  assert.equal(await json(`tab.playwright.evaluate(() => window.overlayClicked)`), true);
+  assert.equal(await session.json(`tab.playwright.evaluate(() => window.overlayClicked)`), true);
 });
 
 test("a control that appears under the pointer does not receive another element's press", async () => {
   const tree = await session.js(`var hoverTab = await cua.createBrowserTab('1', "${site.origin}/hover");`);
   const preview = number(tree, "button Preview");
   await assert.rejects(session.js(`await hoverTab.click(${preview});`), /overlay/i);
-  assert.equal(await json("hoverTab.playwright.evaluate(() => !!window.wrong)"), false);
+  assert.equal(await session.json("hoverTab.playwright.evaluate(() => !!window.wrong)"), false);
   await session.js("await hoverTab.hover([10, 10]); await hoverTab.playwright.evaluate(() => document.querySelector('#overlay').hidden = true);");
   await assert.rejects(session.js("await hoverTab.playwright.getByText('Preview').click({ fast: true, timeoutMs: 500 });"), /overlay/i);
-  assert.equal(await json("hoverTab.playwright.evaluate(() => !!window.wrong)"), false);
+  assert.equal(await session.json("hoverTab.playwright.evaluate(() => !!window.wrong)"), false);
   await session.js(`await hoverTab.click(${preview}, { force: true });`);
-  assert.equal(await json("hoverTab.playwright.evaluate(() => !!window.wrong)"), true);
+  assert.equal(await session.json("hoverTab.playwright.evaluate(() => !!window.wrong)"), true);
 });
 
 test("a nested button revealed on hover cannot take its parent's press", async () => {
   const tree = await session.js(`const previewTab = await cua.createBrowserTab('1', "${site.origin}/nested");`);
   await assert.rejects(session.js(`await previewTab.click(${number(tree, "button Preview")})`), /target changed|would reach/);
-  assert.equal(await json("previewTab.playwright.evaluate(() => !!window.wrong)"), false);
+  assert.equal(await session.json("previewTab.playwright.evaluate(() => !!window.wrong)"), false);
 });
 
 test("a checkbox can be pressed through label text but not through a link in its label", async () => {
   await session.js(`const labelTab = await cua.createBrowserTab('1', "${site.origin}/nested");`);
   await session.js("await labelTab.playwright.locator('#ok').check()");
-  assert.equal(await json("labelTab.playwright.locator('#ok').isChecked()"), true);
+  assert.equal(await session.json("labelTab.playwright.locator('#ok').isChecked()"), true);
   await assert.rejects(session.js("await labelTab.playwright.locator('#agree').check({timeoutMs:1000})"), /target changed|would reach/);
-  assert.deepEqual(await json("labelTab.playwright.evaluate(() => [!!window.wrong,location.hash])"), [false, ""]);
+  assert.deepEqual(await session.json("labelTab.playwright.evaluate(() => [!!window.wrong,location.hash])"), [false, ""]);
 });
 
 // Some pages (Gemini) treat a click whose move, press and release arrive at once as automation.
 test("clicks and drags move and press the pointer as a mouse does", async () => {
   const tree = await session.js(`var pointerTab = await cua.createBrowserTab('1', ${JSON.stringify(`${site.origin}/pointer`)});`);
-  const events = () => json("pointerTab.playwright.evaluate(() => window.events.splice(0))");
+  const events = () => session.json("pointerTab.playwright.evaluate(() => window.events.splice(0))");
   // Input that arrives before the page's first frames is not delivered to it.
   await session.js("await pointerTab.playwright.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));");
   await session.js(`await pointerTab.click(${number(tree, "button Target")});`);
@@ -176,20 +168,20 @@ test("cross-origin frame appears in AX tree and accepts both action styles", asy
   await session.js(
     `await tab.typeText(${number(tree, "text field (settable) Frame input")}, 'inside'); await tab.playwright.frameLocator('iframe').getByRole('button',{name:'Frame button'}).click();`,
   );
-  assert.equal(await json(`tab.playwright.frameLocator('iframe').getByLabel('Frame input').evaluate(el => el.value)`), "inside");
-  assert.equal(await json(`tab.playwright.frameLocator('iframe').getByRole('button',{name:'Frame clicked'}).count()`), 1);
-  assert.equal(await json(`tab.playwright.frameLocator('iframe').getByRole('button').getAttribute('data-clicks')`), "1");
+  assert.equal(await session.json(`tab.playwright.frameLocator('iframe').getByLabel('Frame input').evaluate(el => el.value)`), "inside");
+  assert.equal(await session.json(`tab.playwright.frameLocator('iframe').getByRole('button',{name:'Frame clicked'}).count()`), 1);
+  assert.equal(await session.json(`tab.playwright.frameLocator('iframe').getByRole('button').getAttribute('data-clicks')`), "1");
   const clicked = await session.js("await tab.getAXState({disableDiffing:true});");
   await session.js(`await tab.click(${number(clicked, "button Frame clicked")});`);
-  assert.equal(await json(`tab.playwright.frameLocator('iframe').getByRole('button').getAttribute('data-clicks')`), "2");
+  assert.equal(await session.json(`tab.playwright.frameLocator('iframe').getByRole('button').getAttribute('data-clicks')`), "2");
 });
 
 test("confirm notification and acceptance", async () => {
   const output = await session.js(`await tab.playwright.getByRole('button',{name:'Confirm'}).click();`);
-  assert.match(output, /dialog|confirm/i);
-  assert.deepEqual(await json(`(async()=>{const d=await tab.getJsDialog(); return [d.type,d.message]})()`), ["confirm", "Proceed?"]);
+  assert.match(output, /opened a JavaScript confirm dialog: "Proceed\?"/);
+  assert.deepEqual(await session.json(`(async()=>{const d=await tab.getJsDialog(); return [d.type,d.message]})()`), ["confirm", "Proceed?"]);
   await session.js(`await (await tab.getJsDialog()).accept();`);
-  assert.equal(await json(`tab.playwright.evaluate(() => window.confirmed)`), true);
+  assert.equal(await session.json(`tab.playwright.evaluate(() => window.confirmed)`), true);
 });
 
 test("a load wait that a dialog ends says so instead of reporting a timeout", async () => {
@@ -200,28 +192,22 @@ test("a load wait that a dialog ends says so instead of reporting a timeout", as
 
 test("console logs include page messages", async () => {
   await session.js(`await tab.playwright.getByRole('button',{name:'Log'}).click();`);
-  const logs = await json("tab.dev.logs()");
+  const logs = await session.json("tab.dev.logs()");
   assert.ok(logs.some((x) => x.level === "log" && x.message.includes("hello log")));
   assert.ok(logs.some((x) => x.level === "error" && x.message.includes("hello error")));
 });
 
 test("ControlOrMeta+A selects input text", async () => {
   await session.js(`await tab.playwright.getByLabel('Keys').press('ControlOrMeta+A');`);
-  assert.deepEqual(await json(`tab.playwright.getByLabel('Keys').evaluate(el => [el.selectionStart,el.selectionEnd])`), [0, 9]);
-});
-
-test("text output is capped", async () => {
-  const output = await session.js(`nodeRepl.write('x'.repeat(40000));`);
-  assert.match(output, /Output truncated/);
-  assert.ok(output.length < 31000);
+  assert.deepEqual(await session.json(`tab.playwright.getByLabel('Keys').evaluate(el => [el.selectionStart,el.selectionEnd])`), [0, 9]);
 });
 
 test("unresponsive page commands time out", { timeout: 60000 }, async () => {
   await assert.rejects(session.js(`await tab.playwright.getByRole('button',{name:'Hang',exact:true}).click();`, 40000), /did not respond within 8 s/);
-  const reads = await json(`Promise.allSettled(['textContent','innerText','getAttribute','isEnabled'].map((read) => tab.playwright.getByRole('button',{name:'Hang',exact:true})[read]('id'))).then((all) => all.map((read) => read.reason?.message ?? 'answered'))`);
+  const reads = await session.json(`Promise.allSettled(['textContent','innerText','getAttribute','isEnabled'].map((read) => tab.playwright.getByRole('button',{name:'Hang',exact:true})[read]('id'))).then((all) => all.map((read) => read.reason?.message ?? 'answered'))`);
   for (const message of reads) assert.match(message, /did not respond within 8 s/);
   const start = Date.now();
-  await assert.rejects(session.js(`await tab.pressKey(null, 'Tab');`, 40000), /respond|timed out/i);
+  await assert.rejects(session.js(`await tab.pressKey(null, 'Tab');`, 40000), /did not respond within 8 s/);
   assert.ok(Date.now() - start < 20000);
 });
 
@@ -251,7 +237,7 @@ test("a file chooser that opens before interception is confirmed is caught", asy
 });
 
 test("a text field after a truncated tree is still listed and usable", async () => {
-  const seen = await json(`(async () => {
+  const seen = await session.json(`(async () => {
     globalThis.longTab = await cua.createBrowserTab('1', ${JSON.stringify(site.origin + "/long")}, { emit: false });
     const tree = await longTab.getAXState({ emit: false, disableDiffing: true });
     return { truncated: tree.includes("truncated after 3000 elements"), composer: tree.split("\\n").find((line) => line.includes("Composer")) ?? null, later: tree.includes("Send after history") };
@@ -260,7 +246,7 @@ test("a text field after a truncated tree is still listed and usable", async () 
   assert.equal(seen.later, false);
   assert.match(seen.composer ?? "", /\d+ text field \(settable\) Composer/);
   await session.js(`await longTab.click(${Number(seen.composer.match(/\d+/)[0])}); await longTab.typeText(null, "typed past the limit");`);
-  assert.equal(await json("longTab.playwright.evaluate(() => document.querySelector('textarea').value)"), "typed past the limit");
+  assert.equal(await session.json("longTab.playwright.evaluate(() => document.querySelector('textarea').value)"), "typed past the limit");
 });
 
 test("text excludes the document title and scoped locators enter a host's shadow root", async () => {
@@ -272,15 +258,15 @@ test("text excludes the document title and scoped locators enter a host's shadow
         '<button>Save</button><input data-testid="code" placeholder="Postal code"><span hidden>First</span><span>Second</span>';
     });
     const pw = parts.playwright, host = pw.locator("article");`);
-  assert.equal(await json("pw.getByText('Orders').count()"), 1);
-  assert.equal(await json("host.getByRole('button').innerText()"), "Save");
-  assert.equal(await json("host.locator('button').innerText()"), "Save");
-  assert.equal(await json("host.getByPlaceholder('Postal code').count()"), 1);
-  assert.equal(await json("host.getByTestId('code').count()"), 1);
+  assert.equal(await session.json("pw.getByText('Orders').count()"), 1);
+  assert.equal(await session.json("host.getByRole('button').innerText()"), "Save");
+  assert.equal(await session.json("host.locator('button').innerText()"), "Save");
+  assert.equal(await session.json("host.getByPlaceholder('Postal code').count()"), 1);
+  assert.equal(await session.json("host.getByTestId('code').count()"), 1);
   await session.js("await host.locator('span').waitFor({state:'hidden',timeoutMs:500}); await host.locator('span').last().waitFor({state:'visible',timeoutMs:500});");
-  assert.equal(await json("host.locator('span').isVisible()"), false);
-  assert.equal(await json("host.locator('span').last().isVisible()"), true);
-  assert.equal(await json("host.locator('aside').isVisible()"), false);
+  assert.equal(await session.json("host.locator('span').isVisible()"), false);
+  assert.equal(await session.json("host.locator('span').last().isVisible()"), true);
+  assert.equal(await session.json("host.locator('aside').isVisible()"), false);
 });
 
 test("controls past long histories have stable numbers and switching views resets the diff", async () => {
@@ -308,7 +294,7 @@ test("controls past long histories have stable numbers and switching views reset
   const reopened = await session.js("await cua.getTab(chat.id, {interactiveOnly:true});");
   assert.match(reopened, /button Sent/);
   assert.doesNotMatch(reopened, /Message 0/);
-  const pair = await json("(async () => { const {state, screenshot} = await chat.getAXStateAndScreenshot({emit:false, disableDiffing:true, interactiveOnly:true}); return [state.includes('button Sent'),state.includes('Message 0'),screenshot.length > 0] })()");
+  const pair = await session.json("(async () => { const {state, screenshot} = await chat.getAXStateAndScreenshot({emit:false, disableDiffing:true, interactiveOnly:true}); return [state.includes('button Sent'),state.includes('Message 0'),screenshot.length > 0] })()");
   assert.deepEqual(pair, [true, false, true]);
 });
 

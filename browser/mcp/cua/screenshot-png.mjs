@@ -14,7 +14,6 @@ export function checkSize(width, height) {
 /** @param {string} data @param {number} width @param {number} height */
 export function decodeScreenshot(data, width, height) {
   checkSize(width, height);
-  if (data.length > 48 * 1024 * 1024) throw new Error("Screenshot data too large for comparison");
   const png = Buffer.from(data, "base64");
   if (png.length < 45 || !png.subarray(0, 8).equals(signature) || png.readUInt32BE(8) !== 13 || png.toString("ascii", 12, 16) !== "IHDR") {
     throw new Error("Expected a PNG screenshot from the browser");
@@ -24,10 +23,7 @@ export function decodeScreenshot(data, width, height) {
   if (png[24] !== 8 || !channels || png[26] || png[27] || png[28]) throw new Error("Unsupported screenshot pixel format");
   const parts = [];
   let complete = false;
-  let chunks = 0;
   for (let i = 8; i + 12 <= png.length;) {
-    // Bound the number of views into the input as well as the bytes they cover.
-    if (++chunks > 16_384) throw new Error("Too many chunks in PNG screenshot");
     const end = i + 8 + png.readUInt32BE(i);
     if (end + 4 > png.length || crc32(png.subarray(i + 4, end)) !== png.readUInt32BE(end)) throw new Error("Damaged PNG screenshot");
     const type = png.toString("ascii", i + 4, i + 8);

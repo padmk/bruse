@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hubClient, startEnvironment, startSite, until } from "./harness.mjs";
+import { hubClient, startEnvironment, until } from "./harness.mjs";
 
 // A regular tab hides popup auto-sizing bugs. In Chrome for Testing a max-height
 // based on 100vh locked the popup at its initial height even after Access opened.
 test("toolbar popup follows the connection, grows for Access and offers one Stop per share", async (t) => {
-  const site = await startSite({ "/": `<title>Report ${"W".repeat(500)}</title>` });
-  t.after(() => site.close());
   const env = await startEnvironment();
   t.after(() => env.close());
+  const site = await env.site({ "/": `<title>Report ${"W".repeat(500)}</title>` });
   const { cdp, extensionId } = env.browser;
   const session = await env.session();
   await session.js("await cua.getState()");

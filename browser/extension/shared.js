@@ -29,6 +29,12 @@ export const logFailure = (what) => (error) => {
   console.error(`${what} failed:`, error);
 };
 
+/**
+ * The message of an error or rejection reason of any kind.
+ * @param {unknown} error
+ */
+export const errorMessage = (error) => (error instanceof Error ? error.message : String(error));
+
 /** @typedef {import("devtools-protocol").Protocol.Page.DialogType} DialogType */
 
 /**
@@ -53,7 +59,7 @@ export const logFailure = (what) => (error) => {
  * @property {string | null} build
  * @property {string} id
  * @property {boolean} paused
- * @property {{ mode: string, hiddenTabs: number }} access
+ * @property {{ hiddenTabs: number }} access
  * @property {string} [problem] Why the extension runs no agent requests, when it cannot.
  */
 
@@ -118,8 +124,8 @@ export function isTabName(name) {
  * found elsewhere is one the user moved (see userTookTab in agent-state.js).
  * @typedef {{ sessionId: string | null, mark: string | null, handoff?: Handoff, name?: string, groupId?: number }} AgentTabEntry
  */
-/** @typedef {{ id: string, url?: string, title?: string, lastVisitTime?: number, visitCount?: number, typedCount?: number }} HistoryEntry */
-/** @typedef {{ path: string, url: string, mime: string }} DownloadInfo */
+/** @typedef {{ id: string, url?: string, title?: string, lastVisitTime?: number }} HistoryEntry */
+/** @typedef {{ path: string }} DownloadInfo */
 
 // Whether a wait for a page's load saw it finish, and when not, why the wait ended (an older extension gives no reason).
 /** @typedef {{ loaded: true } | { loaded: false, reason?: "dialog" | "crashed" | "closed" | "timeout" }} LoadEnd */
@@ -366,7 +372,7 @@ export async function extensionBuild(readText) {
   await visit("manifest.json");
   const data = new TextEncoder().encode([...files].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, text]) => `${name}\0${text}`).join("\0"));
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
-  return { hash: [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join(""), files: [...files.keys()].sort() };
+  return { hash: [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("") };
 }
 
 // Native host name shared by setup and the extension.

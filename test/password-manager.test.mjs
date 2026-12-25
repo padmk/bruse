@@ -6,29 +6,25 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { hubClient, lastJson, startEnvironment, startSite, until } from "./harness.mjs";
-import { ignore } from "../browser/extension/shared.js";
+import { hubClient, startEnvironment, until } from "./harness.mjs";
 
 const fixture = fileURLToPath(new URL("./fixtures/password-manager", import.meta.url));
 let env, site, frameSite, session;
-const json = async (code) => lastJson(await session.js(`nodeRepl.write(JSON.stringify(await (${code})));`));
 const menuCount = "tab.playwright.evaluate(() => document.querySelector('#shadow-host').shadowRoot.querySelectorAll('com-1password-menu').length)";
 
 before(async () => {
-  frameSite = await startSite({ "/": "<title>Frame</title><button>Frame button</button>" }, "localhost");
-  site = await startSite({
+  env = await startEnvironment();
+  frameSite = await env.site({ "/": "<title>Frame</title><button>Frame button</button>" }, "localhost");
+  site = await env.site({
     "/": `<!doctype html><title>Login</title><button>Page button</button>
     <div id="shadow-host"><template shadowrootmode="open"><label>Password <input type="password"></label></template></div>
     <iframe src="${frameSite.origin}/"></iframe>`,
   });
-  env = await startEnvironment();
   await env.browser.cdp.send("Extensions.loadUnpacked", { path: fixture });
   session = await env.session();
 });
 after(async () => {
   await env?.close();
-  await site?.close();
-  await frameSite?.close();
 });
 
 test("a password manager menu present at load does not block reading the page", async () => {
@@ -36,8 +32,8 @@ test("a password manager menu present at load does not block reading the page", 
   const tree = await session.js(`var tab = await cua.createBrowserTab('1', ${JSON.stringify(`${site.origin}/#menu`)});`);
   assert.match(tree, /button Page button/);
   assert.match(tree, /Frame button/, "the page's own cross-origin frame stays");
-  assert.equal(await json(menuCount), 0);
-  assert.equal(await json("tab.playwright.evaluate(() => document.querySelectorAll('iframe').length)"), 1);
+  assert.equal(await session.json(menuCount), 0);
+  assert.equal(await session.json("tab.playwright.evaluate(() => document.querySelectorAll('iframe').length)"), 1);
 });
 
 test("a menu that keeps coming back fails with what removal did", async () => {
@@ -81,17 +77,13 @@ test("a pause that comes while the frames to remove are listed leaves the page a
   await env.inPopup(`chrome.scripting.executeScript({ target: { tabId: ${tabId} }, func: () => postMessage("show-menu", "*") })`);
   await until(async () => (await menus()) === 1, { message: "the menu to show" });
   // Holds the list of the page's frames, after the removal's check of access and before its scripts.
-  const hold = await env.holdCall("chrome.webNavigation.getAllFrames", "true", { answered: true });
-  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
-  const read = client.call("page.state", { tabId }).then(
-    () => null,
-    (error) => error,
-  );
+  const hold = await env.holdCall("chrome.webNavigation.getAllFrames", "true", { t, answered: true });
+  const refused = assert.rejects(client.call("page.state", { tabId }), /paused/);
   await hold.held();
   const setPaused = (paused) => env.inPopup(`import("./pause.js").then((pause) => pause.setPaused(${paused}))`);
   await setPaused(true);
   t.after(() => setPaused(false));
   await hold.release();
-  assert.match(String((await read)?.message), /paused/);
+  await refused;
   assert.equal(await menus(), 1, "the menu stays in the page");
 });

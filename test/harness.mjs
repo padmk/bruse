@@ -16,12 +16,13 @@ import { ignore } from "../browser/extension/shared.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
+/** @param {() => any} condition @param {{ timeoutMs?: number, intervalMs?: number, message?: string | (() => string) }} [options] */
 export const until = async (condition, { timeoutMs = 20_000, intervalMs = 100, message = "condition" } = {}) => {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const value = await condition();
     if (value) return value;
-    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${message}`);
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${typeof message === "function" ? message() : message}`);
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
 };
@@ -35,12 +36,6 @@ function removeTemp(path) {
   if (!path.startsWith(tmpdir()) || !path.includes("bruse-test-")) return;
   rmSync(path, { recursive: true, force: true });
 }
-
-// What the installer under test moves to the Trash goes to a temporary stand-in, deleted when the test
-// process exits, instead of the user's Trash.
-const trashStandIn = tempDir("trash");
-process.env.BROWSER_CONTROL_TRASH_DIR = trashStandIn;
-process.on("exit", () => removeTemp(trashStandIn));
 
 // The TCP port a listening server got.
 export function listeningPort(server) {
@@ -59,7 +54,7 @@ export async function freePort() {
 }
 
 // Chrome for Testing or Playwright's Chromium; branded Chrome does not load unpacked extensions this way.
-export function findChromium() {
+function findChromium() {
   if (process.env.BRUSE_TEST_CHROME) return process.env.BRUSE_TEST_CHROME;
   const cache = platform() === "darwin" ? join(homedir(), "Library", "Caches", "ms-playwright") : join(homedir(), ".cache", "ms-playwright");
   const candidates = [
@@ -202,31 +197,14 @@ export async function launchBrowser(extensionDir, { pairing } = {}) {
       return lines.length >= 2 && lines;
     }, {
       timeoutMs: 60_000,
-      message: `Chromium to start (${stderr.slice(-500)})`,
+      message: () => `Chromium to start (${stderr.slice(-500)})`,
     });
     cdp = await connectCdp(`ws://127.0.0.1:${port}${path}`);
 
-    const { targetId } = await cdp.send("Target.createTarget", { url: "chrome://extensions" });
-    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-    await until(
-      async () => {
-        const { result } = await cdp.send(
-          "Runtime.evaluate",
-          { expression: "typeof chrome.developerPrivate?.updateProfileConfiguration", returnByValue: true },
-          sessionId,
-        );
-        return result.value === "function";
-      },
-      { message: "chrome://extensions to load" },
-    );
-    await cdp.send(
-      "Runtime.evaluate",
-      { expression: "chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true })", awaitPromise: true },
-      sessionId,
-    );
-    await cdp.send("Target.closeTarget", { targetId });
+    await inPage("chrome://extensions", "chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true })");
     const { id: extensionId } = await cdp.send("Extensions.loadUnpacked", { path: extensionDir });
 
+    const popupUrl = `chrome-extension://${extensionId}/popup.html`;
     return {
       cdp,
       extensionId,
@@ -236,12 +214,58 @@ export async function launchBrowser(extensionDir, { pairing } = {}) {
         const { targetInfos } = await cdp.send("Target.getTargets");
         return targetInfos.filter((target) => target.type === "page" && !target.url.startsWith("chrome"));
       },
+      inPage,
+      // The extension's popup page, opened as a tab.
+      openPopup: () => openPage(popupUrl),
+      // Runs an expression in the popup page, the way the user's clicks there change settings. The
+      // expression may await and import the extension's modules.
+      inPopup: (expression) => inPage(popupUrl, expression),
+      // A DevTools connection to the extension's service worker: `evaluate(expression)` runs an expression
+      // there and resolves with its value (awaiting a promise); `close()` ends the connection.
+      async worker() {
+        const { targetInfos } = await cdp.send("Target.getTargets");
+        const target = targetInfos.find((info) => info.type === "service_worker" && info.url.startsWith(`chrome-extension://${extensionId}/`));
+        const { sessionId, evaluate } = await attach(target.targetId);
+        return { evaluate, close: () => cdp.send("Target.detachFromTarget", { sessionId }) };
+      },
       close: stop,
     };
   }
+
+  // Attaches to a target: `evaluate(expression)` resolves with the expression's value (awaiting a promise).
+  async function attach(targetId) {
+    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+    return {
+      targetId,
+      sessionId,
+      async evaluate(expression) {
+        const { result, exceptionDetails } = await cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
+        if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+        return result.value;
+      },
+    };
+  }
+
+  async function openPage(url) {
+    const { targetId } = await cdp.send("Target.createTarget", { url });
+    const page = await attach(targetId);
+    // A new tab starts with a loaded about:blank document; wait for the page itself.
+    await until(() => page.evaluate('location.protocol !== "about:" && document.readyState === "complete"'), { message: `${url} to load` });
+    return page;
+  }
+
+  // Runs an expression, which may await, in a new tab at `url` and closes the tab.
+  async function inPage(url, expression) {
+    const { targetId, evaluate } = await openPage(url);
+    try {
+      return await evaluate(`(async () => (${expression}))()`);
+    } finally {
+      await cdp.send("Target.closeTarget", { targetId });
+    }
+  }
 }
 
-// An agent session: the MCP server over stdio, with the js tool as `js(code)`.
+// An agent session: the MCP server over stdio, with the js tool as `js(code)` and `json(code)`.
 /** @param {string} serverPath @param {{ stateDir?: string, env?: NodeJS.ProcessEnv }} [options] */
 export async function startSession(serverPath, { stateDir, env = {} } = {}) {
   const child = spawn(process.execPath, [serverPath], {
@@ -275,6 +299,16 @@ export async function startSession(serverPath, { stateDir, env = {} } = {}) {
       });
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
+  // Runs a cell; resolves with its text output, rejects with it when the cell failed.
+  const js = async (code, timeoutMs) => {
+    const reply = await request("tools/call", { name: "js", arguments: { code } }, timeoutMs);
+    const text = (reply.result?.content ?? [])
+      .filter((item) => item.type === "text")
+      .map((item) => item.text)
+      .join("\n");
+    if (reply.error || reply.result?.isError) throw Object.assign(new Error(text || JSON.stringify(reply.error)), { output: text });
+    return text;
+  };
   await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "bruse-tests", version: "0" } });
   child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
 
@@ -284,20 +318,11 @@ export async function startSession(serverPath, { stateDir, env = {} } = {}) {
     get nextRequestId() {
       return nextId;
     },
+    write: (/** @type {string} */ text) => child.stdin.write(text),
     notify: (method, params = {}) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`),
-    get stderr() {
-      return stderr;
-    },
-    // Runs a cell; resolves with its text output, rejects with it when the cell failed.
-    async js(code, timeoutMs) {
-      const reply = await request("tools/call", { name: "js", arguments: { code } }, timeoutMs);
-      const text = (reply.result?.content ?? [])
-        .filter((item) => item.type === "text")
-        .map((item) => item.text)
-        .join("\n");
-      if (reply.error || reply.result?.isError) throw Object.assign(new Error(text || JSON.stringify(reply.error)), { output: text });
-      return text;
-    },
+    js,
+    // The value of an expression, which may await, in the REPL.
+    json: async (/** @type {string} */ code) => lastJson(await js(`nodeRepl.write(JSON.stringify(await (${code})));`)),
     // Ends the session the way an MCP client does, by closing stdin; the server closes its tabs and exits.
     async close() {
       child.stdin.end();
@@ -324,8 +349,7 @@ export function lastJson(text) {
 
 // A connection to the hub the way a peer MCP server makes it (mutual authentication with the token in
 // `stateDir`), for sending requests to the extension directly: `call(method, params)` resolves with the
-// result or rejects with the error.
-// A peer MCP server connected to the hub; it names its session with a hello unless `hello` is false.
+// result or rejects with the error. It names its session with a hello unless `hello` is false.
 /** @param {number} port @param {string} stateDir @param {{ sessionId?: string, hello?: boolean }} [options] */
 export async function hubClient(port, stateDir, { sessionId = randomUUID(), hello = true } = {}) {
   const token = readFileSync(join(stateDir, "hub-token"), "utf8").trim();
@@ -373,58 +397,79 @@ export async function hubClient(port, stateDir, { sessionId = randomUUID(), hell
   };
 }
 
-// One masked WebSocket text frame with `value` as JSON, the way a client sends it.
-export function sendFrame(socket, value) {
-  const payload = Buffer.from(JSON.stringify(value));
+// One masked WebSocket frame, the way a client sends it: final unless `fin` is false; `rsv` sets reserved bits.
+export function frame(opcode, payload, { fin = true, rsv = 0 } = {}) {
   if (payload.length >= 65536) throw new Error("frame too long");
   const mask = randomBytes(4);
   const offset = payload.length < 126 ? 2 : 4;
-  const frame = Buffer.alloc(offset + 4 + payload.length);
-  frame[0] = 0x81;
-  frame[1] = 0x80 | (offset === 2 ? payload.length : 126);
-  if (offset === 4) frame.writeUInt16BE(payload.length, 2);
-  mask.copy(frame, offset);
-  for (let i = 0; i < payload.length; i++) frame[offset + 4 + i] = payload[i] ^ mask[i % 4];
-  socket.write(frame);
+  const out = Buffer.alloc(offset + 4 + payload.length);
+  out[0] = (fin ? 0x80 : 0) | rsv | opcode;
+  out[1] = 0x80 | (offset === 2 ? payload.length : 126);
+  if (offset === 4) out.writeUInt16BE(payload.length, 2);
+  mask.copy(out, offset);
+  for (let i = 0; i < payload.length; i++) out[offset + 4 + i] = payload[i] ^ mask[i % 4];
+  return out;
 }
 
-// Offers `secret` to the hub as a program posing as the extension would: with its Origin, once. Resolves
-// with whether the hub accepted, and leaves no connection open.
-export function offerPairing(port, extensionId, secret) {
+// Asks the hub for a WebSocket: resolves with the raw `socket` and its first bytes, or the `status` of a refusal.
+export function upgrade(port, path, origin, host) {
   return new Promise((resolve, reject) => {
-    const headers = { Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": randomBytes(16).toString("base64"), Origin: `chrome-extension://${extensionId}` };
-    const req = http.request({ host: "127.0.0.1", port, path: "/extension", headers });
-    req.on("upgrade", (_response, socket, head) => {
-      let data = head;
-      let sent = false;
-      const onData = () => {
-        if (data.includes("auth-ok")) {
-          socket.destroy();
-          resolve(true);
-        } else if (!sent && data.includes("challenge")) {
-          sent = true;
-          sendFrame(socket, { type: "pair", secret, nonce: "x" });
-        }
-      };
-      socket.on("data", (/** @type {Buffer} */ chunk) => {
-        data = Buffer.concat([data, chunk]);
-        onData();
-      });
-      socket.on("close", () => resolve(false));
-      socket.on("error", ignore("a reset ends the probe, which then resolves false on close"));
-      onData();
-    });
+    const headers = { Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": randomBytes(16).toString("base64") };
+    if (origin) headers.Origin = origin;
+    if (host) headers.Host = host;
+    const req = http.request({ host: "127.0.0.1", port, path, headers });
+    req.on("upgrade", (_response, socket, head) => resolve({ socket, head }));
     req.on("response", (response) => {
       response.resume();
-      reject(new Error(`extension upgrade rejected: ${response.statusCode}`));
+      resolve({ status: response.statusCode });
     });
     req.on("error", reject);
     req.end();
   });
 }
 
+// A WebSocket connection to the hub that speaks frames directly: `messages` holds the hub's messages parsed,
+// `next(matches)` waits for the next (matching) one.
+export async function rawPeer(port, path, origin) {
+  const result = await upgrade(port, path, origin);
+  if (!result.socket) throw new Error(`upgrade of ${path} rejected: ${result.status}`);
+  const { socket } = result;
+  /** @type {{ type?: string }[]} */
+  const messages = [];
+  const peer = { socket, messages, closed: false, send: (value) => socket.write(frame(0x1, Buffer.from(JSON.stringify(value)))), destroy: () => socket.destroy() };
+  let data = result.head;
+  let taken = 0;
+  const parseFrames = () => {
+    while (data.length >= 2) {
+      let length = data[1] & 127;
+      let offset = 2;
+      if (length === 126) {
+        if (data.length < 4) return;
+        length = data.readUInt16BE(2);
+        offset = 4;
+      }
+      if (data.length < offset + length) return;
+      if ((data[0] & 0x0f) === 0x1) peer.messages.push(JSON.parse(data.subarray(offset, offset + length).toString()));
+      data = data.subarray(offset + length);
+    }
+  };
+  socket.on("data", (chunk) => {
+    data = Buffer.concat([data, chunk]);
+    parseFrames();
+  });
+  socket.on("close", () => (peer.closed = true));
+  socket.on("error", ignore("a reset ends the peer, which the test reads from closed"));
+  parseFrames();
+  peer.next = async (matches = () => true) => {
+    const message = await until(() => peer.messages.slice(taken).find(matches), { message: `a message on ${path}` });
+    taken = peer.messages.indexOf(message) + 1;
+    return message;
+  };
+  return peer;
+}
+
 // A local site serving `routes` ({ "/path": html string or (req, res) => void }) on 127.0.0.1 or localhost.
-export async function startSite(routes, host = "127.0.0.1") {
+async function startSite(routes, host = "127.0.0.1") {
   const server = http.createServer((req, res) => {
     const route = routes[new URL(req.url ?? "", "http://x").pathname];
     if (typeof route === "function") return route(req, res);
@@ -434,6 +479,13 @@ export async function startSite(routes, host = "127.0.0.1") {
   server.listen(0, host);
   await once(server, "listening");
   return { origin: `http://${host}:${listeningPort(server)}`, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+// The number of the element that a tree's line with `text` starts with.
+export function elementNumber(tree, text) {
+  const line = tree.split("\n").find((s) => s.includes(text) && /\d+/.test(s));
+  if (!line) throw new Error(`Missing ${text} in ${tree}`);
+  return Number(line.match(/\d+/)[0]);
 }
 
 let holdCount = 0;
@@ -446,6 +498,7 @@ export async function startEnvironment(options = {}) {
   const stateDir = tempDir("state");
   const browser = await launchBrowser(copy.extensionDir, { pairing: { browserDir: copy.browserDir, stateDir } });
   const sessions = [];
+  const sites = [];
   return {
     port,
     copy,
@@ -456,46 +509,29 @@ export async function startEnvironment(options = {}) {
       sessions.push(session);
       return session;
     },
-    // Runs an expression in the extension's popup page, opened as a tab, the way the user's clicks there
-    // change settings. The expression may await and import the extension's modules.
-    async inPopup(expression) {
-      const { cdp, extensionId } = browser;
-      const { targetId } = await cdp.send("Target.createTarget", { url: `chrome-extension://${extensionId}/popup.html` });
-      try {
-        const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-        const evaluate = (code) => cdp.send("Runtime.evaluate", { expression: code, returnByValue: true, awaitPromise: true }, sessionId);
-        // A new tab starts with a loaded about:blank document; wait for the popup itself.
-        await until(async () => (await evaluate('location.protocol === "chrome-extension:" && document.readyState === "complete"')).result.value === true, { message: "popup to load" });
-        const { result, exceptionDetails } = await evaluate(`(async () => (${expression}))()`);
-        if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-        return result.value;
-      } finally {
-        await cdp.send("Target.closeTarget", { targetId });
-      }
+    // Starts a local site (see startSite), which close() ends.
+    async site(routes, host) {
+      const site = await startSite(routes, host);
+      sites.push(site);
+      return site;
     },
-    // A DevTools connection to the extension's service worker: `evaluate(expression)` runs an expression
-    // there and resolves with its value (awaiting a promise); `close()` ends the connection.
-    async worker() {
-      const { cdp, extensionId } = browser;
-      const { targetInfos } = await cdp.send("Target.getTargets");
-      const target = targetInfos.find((info) => info.type === "service_worker" && info.url.startsWith(`chrome-extension://${extensionId}/`));
-      const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
-      return {
-        async evaluate(expression) {
-          const { result, exceptionDetails } = await cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-          if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-          return result.value;
-        },
-        close: () => cdp.send("Target.detachFromTarget", { sessionId }),
-      };
+    inPopup: browser.inPopup,
+    worker: browser.worker,
+    // The tab at `url`, once the extension's tabs API lists it.
+    tabOf: (url) => until(() => browser.inPopup(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === ${JSON.stringify(url)}))`), { message: `${url} in the tabs API` }),
+    // A tab the user opens, in a window of its own when `newWindow`.
+    async userTab(url, newWindow = false) {
+      await browser.cdp.send("Target.createTarget", { url, newWindow });
+      return this.tabOf(url);
     },
     // Holds the first call of the browser API `api` (such as "chrome.storage.local.get") that the
     // extension's service worker makes for which `holds` is true, an expression of the call's arguments
     // `args` and of `stack`, where it was called from; the call waits until `release()`. With `answered`,
     // the browser answers first and the answer is held, like a reply that comes late with what held when
     // it was read. So a test can act (pause, stop a share, reconnect) at a chosen step of the extension's
-    // work. `held()` waits for the call.
-    async holdCall(api, holds, { answered = false, timeoutMs = 20_000 } = {}) {
+    // work. `held()` waits for the call. With the test's `t`, a test that ends early still releases it.
+    /** @param {string} api @param {string} holds @param {{ t?: import("node:test").TestContext, answered?: boolean, timeoutMs?: number }} [options] */
+    async holdCall(api, holds, { t, answered = false, timeoutMs = 20_000 } = {}) {
       const worker = await this.worker();
       const dot = api.lastIndexOf(".");
       const key = `held${++holdCount}`;
@@ -512,12 +548,14 @@ export async function startEnvironment(options = {}) {
           return ${answered} ? answer : original.apply(this, args);
         };
       })()`);
+      const release = async () => {
+        await worker.evaluate(`globalThis.${key}.owner.${api.slice(dot + 1)} = globalThis.${key}.original; globalThis.${key}.release?.()`);
+        await worker.close();
+      };
+      t?.after(() => release().catch(ignore("cleanup: a release the test made already fails")));
       return {
         held: () => until(() => worker.evaluate(`globalThis.${key}.calls > 0`), { timeoutMs, message: `the extension to call ${api}` }),
-        async release() {
-          await worker.evaluate(`globalThis.${key}.owner.${api.slice(dot + 1)} = globalThis.${key}.original; globalThis.${key}.release?.()`);
-          await worker.close();
-        },
+        release,
       };
     },
     // Counts the storage changes that reach the extension's service worker from now on: `seen(key)` waits
@@ -542,6 +580,8 @@ export async function startEnvironment(options = {}) {
     async close() {
       await Promise.all(sessions.map((session) => session.close().catch(() => session.kill())));
       await browser.close();
+      // Last, since a server waits for its open connections.
+      await Promise.all(sites.map((site) => site.close()));
       copy.remove();
       removeTemp(stateDir);
     },

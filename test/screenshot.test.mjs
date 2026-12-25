@@ -2,43 +2,41 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { crc32, deflateSync } from "node:zlib";
 import { decodeScreenshot } from "../browser/mcp/cua/screenshot-png.mjs";
-import { lastJson, startEnvironment, startSite } from "./harness.mjs";
+import { startEnvironment } from "./harness.mjs";
 
 let env, site;
 before(async () => {
-  site = await startSite({
+  env = await startEnvironment();
+  site = await env.site({
     "/": `<!doctype html><style>
       html { background: white; scrollbar-width: none }
       body { height: 5000px; margin: 0 }
       div { position: absolute; left: 20px; top: 1040px; width: 40px; height: 30px }
     </style><div></div>`,
   });
-  env = await startEnvironment();
 });
 // Each scenario owns its REPL. A timeout in Chromium can reset that worker.
 async function openScreen(t) {
   const session = await env.session();
   t.after(() => session.close());
   await session.js(`const openTab = () => cua.createBrowserTab("1", "${site.origin}/", {emit:false}); const screenTab = await openTab()`);
-  const json = async (code) => lastJson(await session.js(`nodeRepl.write(JSON.stringify(await (${code})))`));
   // Only the disposable headless profile. Chromium can stop producing frames
   // for idle background tabs, so every scenario captures a visible tab.
-  const id = await json("screenTab.id");
+  const id = await session.json("screenTab.id");
   const worker = await env.worker();
   try {
     await worker.evaluate(`chrome.tabs.update(${Number(id)}, { active: true })`);
   } finally {
     await worker.close();
   }
-  return { session, json };
+  return session;
 }
 after(async () => {
   await env?.close();
-  await site?.close();
 });
 
 test("the changed rectangle is a screenshot clip after scrolling, zoom and device scaling", async (t) => {
-  const { session, json } = await openScreen(t);
+  const session = await openScreen(t);
   await session.js(`
     await screenTab.setViewport({width:320,height:240,deviceScaleFactor:2});
     await screenTab.cdpSender()("Emulation.setPageScaleFactor",{pageScaleFactor:1.25});
@@ -48,18 +46,18 @@ test("the changed rectangle is a screenshot clip after scrolling, zoom and devic
     const ref = await screenTab.screenshotBaseline();
   `);
   const size = { width: 256, height: 192 };
-  assert.deepEqual(await json("ref"), size);
-  assert.deepEqual(await json("screenTab.compareScreenshot(ref)"), { ...size, changedPixels: 0, ratio: 0, bounds: null });
+  assert.deepEqual(await session.json("ref"), size);
+  assert.deepEqual(await session.json("screenTab.compareScreenshot(ref)"), { ...size, changedPixels: 0, ratio: 0, bounds: null });
   await session.js(`
     await screenTab.playwright.evaluate(() => {document.querySelector("div").style.background = "red"});
     const diff = await screenTab.compareScreenshot(ref);
   `);
-  assert.deepEqual(await json("diff"), {
+  assert.deepEqual(await session.json("diff"), {
     ...size, changedPixels: 1200, ratio: 1200 / (256 * 192), bounds: { x: 20, y: 40, width: 40, height: 30 },
   });
-  assert.deepEqual(await json("position()"), await json("initialPosition"));
+  assert.deepEqual(await session.json("position()"), await session.json("initialPosition"));
   // Decode the actual JPEG independently, including its center pixel.
-  const crop = await json(`(async () => {
+  const crop = await session.json(`(async () => {
     const image = await screenTab.screenshot({clip:diff.bounds});
     return screenTab.playwright.evaluate(async bytes => {
       const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
@@ -73,7 +71,7 @@ test("the changed rectangle is a screenshot clip after scrolling, zoom and devic
 });
 
 test("threshold counts each changed pixel once and leaves the reference reusable", async (t) => {
-  const { session, json } = await openScreen(t);
+  const session = await openScreen(t);
   await session.js(`
     await screenTab.setViewport({width:320,height:240,deviceScaleFactor:1});
     const saved = await screenTab.screenshotBaseline();
@@ -82,7 +80,7 @@ test("threshold counts each changed pixel once and leaves the reference reusable
     });
   `);
   const result = [];
-  for (const threshold of [5, 4, 255]) result.push(await json(`screenTab.compareScreenshot(saved, {threshold:${threshold}})`));
+  for (const threshold of [5, 4, 255]) result.push(await session.json(`screenTab.compareScreenshot(saved, {threshold:${threshold}})`));
   assert.equal(result[0].changedPixels, 1);
   assert.deepEqual(result[0].bounds, { x: 319, y: 239, width: 1, height: 1 });
   assert.equal(result[1].changedPixels, 2);
@@ -91,7 +89,7 @@ test("threshold counts each changed pixel once and leaves the reference reusable
 });
 
 test("a missing frame fails without resetting the REPL or losing its reference", async (t) => {
-  const { session, json } = await openScreen(t);
+  const session = await openScreen(t);
   // Headless Chrome on macOS can resize a tab when it becomes active.
   await session.js("await screenTab.setViewport({width:320,height:240,deviceScaleFactor:1}); const ref = await screenTab.screenshotBaseline()");
   const held = await env.holdCall("chrome.debugger.sendCommand", 'args[1] === "Page.captureScreenshot"');
@@ -102,12 +100,12 @@ test("a missing frame fails without resetting the REPL or losing its reference",
     await held.release();
   }
   await session.js('await screenTab.playwright.evaluate(() => {document.body.style.background = "red"})');
-  const diff = await json("screenTab.compareScreenshot(ref)");
+  const diff = await session.json("screenTab.compareScreenshot(ref)");
   assert.ok(diff.changedPixels > 0);
 });
 
 test("a baseline is valid only for its tab, lifetime and viewport", async (t) => {
-  const { session } = await openScreen(t);
+  const session = await openScreen(t);
   await session.js("const a = screenTab, b = await openTab(); await a.setViewport({width:320,height:240}); const saved = await a.screenshotBaseline()");
   await assert.rejects(session.js("await b.compareScreenshot(saved)"), /on this tab/);
   await assert.rejects(session.js("await a.compareScreenshot({...saved})"), /on this tab/);

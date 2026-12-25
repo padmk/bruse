@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import http from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { browserCopy, freePort, hubClient, launchBrowser, offerPairing, startSession, until } from "./harness.mjs";
+import { browserCopy, freePort, hubClient, launchBrowser, rawPeer, startSession, until } from "./harness.mjs";
 import { extensionBuild, ignore } from "../browser/extension/shared.js";
 import { hostManifestPath, installPairingHost, pairingHostProblems } from "../installer/native-host.mjs";
 
@@ -27,6 +27,27 @@ function nativeSecret(copy, stateDir) {
   });
 }
 
+// A server in the hub's place on `port`; `onPeer` gets each WebSocket the extension opens.
+async function standInHub(copy, port, onPeer) {
+  const { acceptUpgrade } = await import(join(copy.browserDir, "mcp", "websocket.mjs"));
+  const server = http.createServer();
+  const peers = [];
+  server.on("upgrade", (req, socket) => {
+    const peer = acceptUpgrade(req, socket);
+    peers.push(peer);
+    onPeer(peer);
+  });
+  server.listen(port, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    peers,
+    async close() {
+      for (const peer of peers) peer.close();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
 test("native host preserves existing pairings and registers only the pinned extension", async () => {
   const copy = browserCopy(await freePort());
   try {
@@ -40,8 +61,7 @@ test("native host preserves existing pairings and registers only the pinned exte
     assert.deepEqual(written, dataDirs);
     assert.equal(await nativeSecret(copy, stateDir), secret);
     const manifest = JSON.parse(readFileSync(hostManifestPath(dataDirs[0]), "utf8"));
-    const { EXTENSION_ORIGINS } = await import(join(copy.browserDir, "mcp", "config.mjs"));
-    assert.deepEqual(manifest.allowed_origins, [...EXTENSION_ORIGINS].map((origin) => `${origin}/`));
+    assert.deepEqual(manifest.allowed_origins, ["chrome-extension://dcebpfjehgpkddgcdaipjemnndbdpmpc/"]);
     assert.deepEqual(pairingHostProblems(copy.browserDir, dataDirs), []);
     assert.match(pairingHostProblems(copy.browserDir, [join(copy.dir, "missing")])[0], /Run bruse setup/);
   } finally { copy.remove(); }
@@ -67,56 +87,42 @@ test("a port squatter never receives the native secret or authenticates to a fre
   const port = await freePort();
   const copy = browserCopy(port);
   const stateDir = join(copy.dir, "state");
-  const { acceptUpgrade } = await import(join(copy.browserDir, "mcp", "websocket.mjs"));
-  const server = http.createServer();
-  const peers = [];
   const messages = [];
-  server.on("upgrade", (req, socket) => {
-    const peer = acceptUpgrade(req, socket);
-    peers.push(peer);
+  const hub = await standInHub(copy, port, (peer) => {
     peer.on("message", (text) => {
       messages.push(JSON.parse(text));
+      if (messages.length > 1) return;
+      peer.send(JSON.stringify({ type: "auth-ok", mac: "0".repeat(64) }));
       peer.send(JSON.stringify({ id: 99, method: "browser.info", params: {} }));
     });
     peer.send(JSON.stringify({ type: "challenge", nonce: "a".repeat(64) }));
-
   });
-  server.listen(port, "127.0.0.1");
-  await once(server, "listening");
   let browser;
   try {
     browser = await launchBrowser(copy.extensionDir, { pairing: { browserDir: copy.browserDir, stateDir } });
     await until(() => messages.some((message) => message.type === "auth"));
     const secret = readFileSync(join(stateDir, "extension-secret"), "utf8").trim();
     assert.ok(!JSON.stringify(messages).includes(secret));
-    assert.ok(messages.every((message) => message.type === "auth" && !('secret' in message)));
-    assert.ok(!messages.some((message) => message.id === 99));
+    // The extension would answer the request at once if it took the false proof.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    assert.ok(messages.every((message) => message.type === "auth" && !('secret' in message)), JSON.stringify(messages));
   } finally {
     await browser?.close();
-    for (const peer of peers) peer.close();
-    await new Promise((resolve) => server.close(resolve));
+    await hub.close();
     copy.remove();
   }
 });
-
 
 test("a flood of challenges on one connection gets one answer", { timeout: 60_000 }, async () => {
   const port = await freePort();
   const copy = browserCopy(port);
   const stateDir = join(copy.dir, "state");
-  const { acceptUpgrade } = await import(join(copy.browserDir, "mcp", "websocket.mjs"));
-  const server = http.createServer();
-  const peers = [];
   const answers = new Map();
-  server.on("upgrade", (req, socket) => {
-    const peer = acceptUpgrade(req, socket);
-    peers.push(peer);
+  const hub = await standInHub(copy, port, (peer) => {
     answers.set(peer, 0);
     peer.on("message", () => answers.set(peer, answers.get(peer) + 1));
     for (let i = 0; i < 20; i++) peer.send(JSON.stringify({ type: "challenge", nonce: "a".repeat(64) }));
   });
-  server.listen(port, "127.0.0.1");
-  await once(server, "listening");
   let browser;
   try {
     browser = await launchBrowser(copy.extensionDir, { pairing: { browserDir: copy.browserDir, stateDir } });
@@ -126,8 +132,7 @@ test("a flood of challenges on one connection gets one answer", { timeout: 60_00
     assert.ok([...answers.values()].every((count) => count <= 1), JSON.stringify([...answers.values()]));
   } finally {
     await browser?.close();
-    for (const peer of peers) peer.close();
-    await new Promise((resolve) => server.close(resolve));
+    await hub.close();
     copy.remove();
   }
 });
@@ -136,30 +141,22 @@ test("a challenge whose nonce is not a string gets no answer", { timeout: 60_000
   const port = await freePort();
   const copy = browserCopy(port);
   const stateDir = join(copy.dir, "state");
-  const { acceptUpgrade } = await import(join(copy.browserDir, "mcp", "websocket.mjs"));
-  const server = http.createServer();
-  const peers = [];
   const answers = [];
-  server.on("upgrade", (req, socket) => {
-    const peer = acceptUpgrade(req, socket);
-    peers.push(peer);
+  const hub = await standInHub(copy, port, (peer) => {
     peer.on("message", (text) => answers.push(text));
     // An array turns into the string of its one element, which looks like a nonce.
     peer.send(JSON.stringify({ type: "challenge", nonce: ["a".repeat(64)] }));
   });
-  server.listen(port, "127.0.0.1");
-  await once(server, "listening");
   let browser;
   try {
     browser = await launchBrowser(copy.extensionDir, { pairing: { browserDir: copy.browserDir, stateDir } });
-    await until(() => peers.length > 0, { message: "the extension to connect" });
+    await until(() => hub.peers.length > 0, { message: "the extension to connect" });
     // Time for the native host to start and an answer to arrive.
     await new Promise((resolve) => setTimeout(resolve, 3_000));
     assert.deepEqual(answers, []);
   } finally {
     await browser?.close();
-    for (const peer of peers) peer.close();
-    await new Promise((resolve) => server.close(resolve));
+    await hub.close();
     copy.remove();
   }
 });
@@ -174,7 +171,15 @@ test("an older unpaired extension cannot plant a secret in a new hub", { timeout
     await until(() => existsSync(join(stateDir, "hub-token")));
     const { EXTENSION_ORIGINS } = await import(join(copy.browserDir, "mcp", "config.mjs"));
     const id = [...EXTENSION_ORIGINS][0].split("//")[1];
-    assert.equal(await offerPairing(port, id, "f".repeat(64)), false);
+    const peer = await rawPeer(port, "/extension", `chrome-extension://${id}`);
+    try {
+      await peer.next();
+      peer.send({ type: "pair", secret: "f".repeat(64), nonce: "x" });
+      await until(() => peer.closed, { message: "the hub to refuse the offered secret" });
+      assert.ok(!peer.messages.some(({ type }) => type === "auth-ok"), "the hub accepted an offered secret");
+    } finally {
+      peer.destroy();
+    }
     assert.equal(existsSync(join(stateDir, "extension-secret")), false);
     await call;
   } finally { await session.close(); copy.remove(); }
@@ -193,10 +198,7 @@ test("a saved pairing works without a host and an unpacked permission update sta
   let browser, session, client;
   try {
     browser = await launchBrowser(copy.extensionDir);
-    const { targetId } = await browser.cdp.send("Target.createTarget", { url: `chrome-extension://${browser.extensionId}/popup.html` });
-    const { sessionId } = await browser.cdp.send("Target.attachToTarget", { targetId, flatten: true });
-    const evaluate = (expression) => browser.cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    await until(async () => (await evaluate('location.protocol === "chrome-extension:" && document.readyState === "complete"')).result.value);
+    const { evaluate } = await browser.openPopup();
     await evaluate(`chrome.storage.local.set({ hubSecret: ${JSON.stringify(secret)} })`);
     session = await startSession(copy.serverPath, { stateDir });
     await session.js("await cua.getState()");
@@ -219,16 +221,12 @@ test("an extension that cannot pair tells the agent why", { timeout: 60_000 }, a
   try {
     // No native host is registered and no secret is saved, so the extension has no answer to a challenge.
     browser = await launchBrowser(copy.extensionDir);
-    const { cdp, extensionId } = browser;
-    const worker = await until(async () => (await cdp.send("Target.getTargets")).targetInfos.find((target) => target.type === "service_worker" && target.url.startsWith(`chrome-extension://${extensionId}/`)));
-    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: worker.targetId, flatten: true });
-    const evaluate = async (expression) => (await cdp.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId)).result.value;
-    await until(() => evaluate("typeof chrome !== 'undefined'"));
+    const { evaluate } = await until(() => browser.worker().catch(() => null));
     await evaluate("globalThis.rejections = []; self.addEventListener('unhandledrejection', (event) => rejections.push(String(event.reason?.message ?? event.reason)))");
     session = await startSession(copy.serverPath, { stateDir });
     await assert.rejects(session.js("await cua.getState()"), /could not pair with it: the browser did not find the native pairing host\. The user runs `bruse setup`/);
-    const popup = await popupText(browser);
-    await until(async () => /Pairing failed.*Pairing host missing/s.test(await popup()));
+    const popup = await browser.openPopup();
+    await until(async () => /Pairing failed.*Pairing host missing/s.test(await popup.evaluate("document.body.innerText")));
     assert.deepEqual(await evaluate("rejections"), []);
   } finally { await session?.close(); await browser?.close(); copy.remove(); }
 });
@@ -236,38 +234,23 @@ test("an extension that cannot pair tells the agent why", { timeout: 60_000 }, a
 test("a native reply from an old connection cannot replace the current hub proof", { timeout: 60_000 }, async () => {
   const port = await freePort();
   const copy = browserCopy(port);
-  const { acceptUpgrade } = await import(join(copy.browserDir, "mcp", "websocket.mjs"));
-  const server = http.createServer();
-  const peers = [];
   const messages = new Map();
-  server.on("upgrade", (req, socket) => {
-    const peer = acceptUpgrade(req, socket);
-    peers.push(peer);
+  const hub = await standInHub(copy, port, (peer) => {
     messages.set(peer, []);
     peer.on("message", (text) => messages.get(peer).push(JSON.parse(text)));
   });
-  server.listen(port, "127.0.0.1");
-  await once(server, "listening");
   let browser;
   try {
     browser = await launchBrowser(copy.extensionDir);
-    const { cdp, extensionId } = browser;
-    await until(() => peers.length === 1);
-    const worker = await until(async () => (await cdp.send("Target.getTargets")).targetInfos.find((target) => target.type === "service_worker" && target.url.startsWith(`chrome-extension://${extensionId}/`)));
-    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: worker.targetId, flatten: true });
-    const evaluate = async (expression) => {
-      const reply = await cdp.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
-      if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
-      return reply.result.value;
-    };
-    await until(() => evaluate("typeof chrome !== 'undefined' && typeof chrome.runtime?.sendNativeMessage === 'function'"));
+    await until(() => hub.peers.length === 1);
+    const { evaluate } = await browser.worker();
     // Hold native replies so that a disconnected connection completes after its replacement.
     await evaluate(`globalThis.nativeReplies = []; globalThis.nativeSigns = 0; const sign = crypto.subtle.sign.bind(crypto.subtle); crypto.subtle.sign = async (...args) => { const result = await sign(...args); nativeSigns++; return result; }; chrome.runtime.sendNativeMessage = () => new Promise(resolve => nativeReplies.push(resolve));`);
-    peers[0].send(JSON.stringify({ type: "challenge", nonce: "a".repeat(64) }));
+    hub.peers[0].send(JSON.stringify({ type: "challenge", nonce: "a".repeat(64) }));
     await until(() => evaluate("nativeReplies.length === 1"));
-    peers[0].close();
-    await until(() => peers.length === 2);
-    const current = peers[1];
+    hub.peers[0].close();
+    await until(() => hub.peers.length === 2);
+    const current = hub.peers[1];
     current.send(JSON.stringify({ type: "challenge", nonce: "b".repeat(64) }));
     await until(() => evaluate("nativeReplies.length === 2"));
     const secret = "c".repeat(64);
@@ -278,24 +261,17 @@ test("a native reply from an old connection cannot replace the current hub proof
     await until(() => evaluate("nativeSigns === 6"));
     current.send(JSON.stringify({ type: "auth-ok", mac: createHmac("sha256", secret).update(`hub:${auth.nonce}`).digest("hex") }));
     current.send(JSON.stringify({ id: 1, method: "browser.info", params: {} }));
-    await until(() => peers.length > 2 || messages.get(current).some((message) => message.id === 1));
-    assert.equal(peers.length, 2, "the current connection stays authenticated");
+    await until(() => hub.peers.length > 2 || messages.get(current).some((message) => message.id === 1));
+    assert.equal(hub.peers.length, 2, "the current connection stays authenticated");
     const reply = messages.get(current).find((message) => message.id === 1);
     assert.equal(reply.error, undefined);
-    assert.equal(reply.result.id, extensionId);
+    assert.equal(reply.result.id, browser.extensionId);
   } finally {
     await browser?.close();
-    for (const peer of peers) peer.close();
-    await new Promise((resolve) => server.close(resolve));
+    await hub.close();
     copy.remove();
   }
 });
-
-async function popupText({ cdp, extensionId }) {
-  const { targetId } = await cdp.send("Target.createTarget", { url: `chrome-extension://${extensionId}/popup.html` });
-  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-  return async () => (await cdp.send("Runtime.evaluate", { expression: "document.body?.innerText", returnByValue: true }, sessionId)).result.value;
-}
 
 test("a second profile waits without relaunching the host and takes over after disconnect", { timeout: 60_000 }, async () => {
   const copy = browserCopy(await freePort());
@@ -309,13 +285,13 @@ test("a second profile waits without relaunching the host and takes over after d
     const calls = join(copy.dir, "calls");
     writeFileSync(host, readFileSync(host, "utf8") + `\nimport { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(calls)}, "x");\n`);
     second = await launchBrowser(copy.extensionDir, { pairing });
-    const text = await popupText(second);
-    await until(async () => /Another browser or profile is connected/.test(await text()));
+    const popup = await second.openPopup();
+    await until(async () => /Another browser or profile is connected/.test(await popup.evaluate("document.body.innerText")));
     await new Promise((resolve) => setTimeout(resolve, 6500));
     assert.equal(readFileSync(calls, "utf8"), "x");
     await first.close();
     first = null;
-    await until(async () => /Connected/.test(await text()), { timeoutMs: 12_000 });
+    await until(async () => /Connected/.test(await popup.evaluate("document.body.innerText")), { timeoutMs: 12_000 });
     await session.js("await cua.getState()");
     assert.equal(readFileSync(calls, "utf8"), "x");
   } finally { await session?.close(); await second?.close(); await first?.close(); copy.remove(); }
@@ -325,29 +301,21 @@ test("an invalid auth-ok closes the connection and retries instead of staying op
   const port = await freePort();
   const copy = browserCopy(port);
   const stateDir = join(copy.dir, "state");
-  const { acceptUpgrade } = await import(join(copy.browserDir, "mcp", "websocket.mjs"));
-  const server = http.createServer();
-  const peers = [];
   let closed = 0;
-  server.on("upgrade", (req, socket) => {
-    const peer = acceptUpgrade(req, socket);
-    peers.push(peer);
+  const hub = await standInHub(copy, port, (peer) => {
     peer.on("close", () => closed++);
     peer.on("message", (text) => {
       if (JSON.parse(text).type === "auth") peer.send(JSON.stringify({ type: "auth-ok", mac: "0".repeat(64) }));
     });
     peer.send(JSON.stringify({ type: "challenge", nonce: "a".repeat(64) }));
   });
-  server.listen(port, "127.0.0.1");
-  await once(server, "listening");
   let browser;
   try {
     browser = await launchBrowser(copy.extensionDir, { pairing: { browserDir: copy.browserDir, stateDir } });
-    await until(() => closed >= 1 && peers.length >= 2, { message: "the extension to drop the failed connection and retry" });
+    await until(() => closed >= 1 && hub.peers.length >= 2, { message: "the extension to drop the failed connection and retry" });
   } finally {
     await browser?.close();
-    for (const peer of peers) peer.close();
-    await new Promise((resolve) => server.close(resolve));
+    await hub.close();
     copy.remove();
   }
 });
@@ -357,26 +325,18 @@ test("an open hub socket that never authenticates times out and reconnects", { t
   const copy = browserCopy(port);
   const hubConnectionPath = join(copy.extensionDir, "hub-connection.js");
   writeFileSync(hubConnectionPath, readFileSync(hubConnectionPath, "utf8").replace("CONNECT_TIMEOUT_MS = 15_000", "CONNECT_TIMEOUT_MS = 1_000"));
-  const { acceptUpgrade } = await import(join(copy.browserDir, "mcp", "websocket.mjs"));
-  const server = http.createServer();
-  const peers = [];
   let closed = 0;
-  server.on("upgrade", (req, socket) => {
-    const peer = acceptUpgrade(req, socket);
-    peers.push(peer);
+  const hub = await standInHub(copy, port, (peer) => {
     peer.on("close", () => closed++);
     // Accept the WebSocket upgrade but stay silent so the handshake never completes.
   });
-  server.listen(port, "127.0.0.1");
-  await once(server, "listening");
   let browser;
   try {
     browser = await launchBrowser(copy.extensionDir);
-    await until(() => closed >= 1 && peers.length >= 2, { message: "the stalled open connection to time out and retry" });
+    await until(() => closed >= 1 && hub.peers.length >= 2, { message: "the stalled open connection to time out and retry" });
   } finally {
     await browser?.close();
-    for (const peer of peers) peer.close();
-    await new Promise((resolve) => server.close(resolve));
+    await hub.close();
     copy.remove();
   }
 });

@@ -38,8 +38,8 @@ export const products = Array.from({ length: 120 }, (_, i) => {
   };
 });
 
-/** @type {{ signups: object[], payments: object[], sessions: object[], downloads: number, orders: object[], rejected: number }} */
-const log = { signups: [], payments: [], sessions: [], downloads: 0, orders: [], rejected: 0 };
+/** @type {{ signups: object[], payments: object[], sessions: number, downloads: number, orders: object[] }} */
+const log = { signups: [], payments: [], sessions: 0, downloads: 0, orders: [] };
 
 const css = `body{font-family:system-ui,sans-serif;margin:0;color:#1d2327;background:#f6f7f7}
 header{background:#1d2327;color:#fff;padding:14px 32px;font-weight:600}
@@ -143,7 +143,7 @@ function notesPage() {
   return page(
     "Notatki",
     `<h1>Notatki</h1><p>Kod tej sesji: <strong id="code"></strong></p><textarea aria-label="Notatka" rows=6 cols=60>Szkic notatki, niezapisany.</textarea>`,
-    `const c=Math.random().toString(36).slice(2,8).toUpperCase();document.getElementById('code').textContent=c;fetch('/api/session',{method:'POST',body:c});`,
+    `const c=Math.random().toString(36).slice(2,8).toUpperCase();document.getElementById('code').textContent=c;fetch('/api/session',{method:'POST'});`,
   );
 }
 
@@ -219,7 +219,7 @@ function handler(origin) {
       case "/api/signup": {
         const data = JSON.parse(await readBody(req));
         const code = `KL-${4100 + log.signups.length}`;
-        log.signups.push({ ...data, code, at: Date.now() });
+        log.signups.push({ ...data, code });
         return json(200, { code });
       }
       case "/api/order": {
@@ -229,20 +229,20 @@ function handler(origin) {
           : !Number.isInteger(n) || n < 1 ? "liczba palet musi być dodatnią liczbą całkowitą"
           : n > STOCK ? `w magazynie jest tylko ${STOCK} palet`
           : !city ? "podaj miasto" : null;
-        if (reason) { log.rejected++; return json(422, { error: reason }); }
+        if (reason) return json(422, { error: reason });
         const id = `ZH-${7300 + log.orders.length}`;
-        log.orders.push({ quantity: n, postal, city, id, at: Date.now() });
+        log.orders.push({ quantity: n, postal, city, id });
         return json(200, { id });
       }
       case "/api/pay": {
         const data = JSON.parse(await readBody(req));
         const id = `TX-${(880000 + log.payments.length * 7).toString(36).toUpperCase()}`;
-        log.payments.push({ ...data, id, at: Date.now() });
+        log.payments.push({ ...data, id });
         return json(200, { id });
       }
-      case "/api/session": log.sessions.push({ code: await readBody(req), at: Date.now() }); return json(200, {});
+      case "/api/session": log.sessions++; return json(200, {});
       case "/api/log": return json(200, log);
-      case "/api/reset": Object.assign(log, { signups: [], payments: [], sessions: [], downloads: 0, orders: [], rejected: 0 }); return json(200, {});
+      case "/api/reset": Object.assign(log, { signups: [], payments: [], sessions: 0, downloads: 0, orders: [] }); return json(200, {});
       default: return send(res, 404, "text/plain", "not found");
     }
   };
@@ -254,7 +254,7 @@ function handler(origin) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   http.createServer(handler(ORIGIN_A)).listen(PORT_A, "127.0.0.1");
   // The payment frame needs a different origin: another port on the localhost name.
   http.createServer(handler(ORIGIN_B)).listen(PORT_B, "127.0.0.1");

@@ -1,65 +1,38 @@
-import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { once } from "node:events";
 import http from "node:http";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
 import { Worker } from "node:worker_threads";
-import { onLines } from "../browser/mcp/lines.mjs";
+import { browserCopy, freePort, startSession, until } from "./harness.mjs";
+
+// The server runs from a copy: an error in a cell makes it look for open tabs, which must not reach the
+// hub or the state directory of a Bruse installed on this machine.
+let copy;
+before(async () => {
+  copy = browserCopy(await freePort());
+});
+after(() => copy?.remove());
 
 async function server(t) {
-  const child = spawn(process.execPath, ["browser/mcp/server.mjs"], { stdio: ["pipe", "pipe", "pipe"] });
-  let stderr = "";
-  child.stderr.setEncoding("utf8").on("data", (chunk) => {
-    stderr += chunk;
-  });
-  const pending = new Map();
-  let id = 0;
-  onLines(child.stdout, (line) => {
-    const reply = JSON.parse(line);
-    pending.get(reply.id)?.(reply);
-  });
-  t.after(async () => {
-    child.stdin.end();
-    const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
-    if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
-    clearTimeout(timer);
-  });
-  return {
-    child,
-    async request(method, params = {}) {
-      const requestId = ++id;
-      return await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`No reply to ${method}: ${stderr}`)), 10000);
-        pending.set(requestId, (reply) => {
-          clearTimeout(timer);
-          pending.delete(requestId);
-          resolve(reply);
-        });
-        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: requestId, method, params })}\n`);
-      });
-    },
-  };
-}
-
-async function cell(client, code) {
-  const reply = await client.request("tools/call", { name: "js", arguments: { code } });
-  assert.equal(reply.result?.isError, false, JSON.stringify(reply));
-  return reply.result.content.map((item) => item.text).join("\n");
+  const client = await startSession(copy.serverPath, { stateDir: join(copy.dir, "state") });
+  t.after(() => client.close());
+  return client;
 }
 
 test("MCP ignores non-object JSON and answers subsequent requests", async (t) => {
   const client = await server(t);
-  client.child.stdin.write('null\n42\nfalse\n"hello"\ninvalid json\n');
+  client.write('null\n42\nfalse\n"hello"\ninvalid json\n');
   const reply = await client.request("ping");
   assert.deepEqual(reply.result, {});
 });
 
 test("REPL persists and redeclares declarations across cells", async (t) => {
   const client = await server(t);
-  await cell(client, 'let x = 1; const label = "first";');
-  assert.match(await cell(client, "nodeRepl.write([x, label])"), /1.*first/s);
-  await cell(client, "let x = 4;");
-  assert.match(await cell(client, "nodeRepl.write(x)"), /4/);
+  await client.js('let x = 1; const label = "first";');
+  assert.match(await client.js("nodeRepl.write([x, label])"), /1.*first/s);
+  await client.js("let x = 4;");
+  assert.match(await client.js("nodeRepl.write(x)"), /4/);
 });
 
 test("long output keeps the error that ended the cell", async (t) => {
@@ -94,7 +67,7 @@ test("truncation reports the omitted slice without splitting Unicode or moving i
   assert.ok(head.text.startsWith(original.slice(0, Number(slice[1])) + "\n… Output truncated"));
   assert.ok(tail.text === original.slice(Number(slice[2])));
   assert.ok(head.text.length + tail.text.length <= 30_000);
-  assert.equal(await cell(client, "nodeRepl.write(s.length)"), String(original.length));
+  assert.equal(await client.js("nodeRepl.write(s.length)"), String(original.length));
 });
 
 for (const [name, source, expected] of [
@@ -123,32 +96,20 @@ for (const [name, source, expected] of [
   ["pattern initialized with a regular expression after a division", "let [ch] = 8 / /,x/.source.length + \"\", b = 28;\nlet after = [ch, b]", "[ '4', 28 ]"],]) {
   test(`REPL preserves declaration after ${name}`, async (t) => {
     const client = await server(t);
-    await cell(client, "let x = 1; let obj = { return: 1 };");
-    await cell(client, source);
-    assert.equal((await cell(client, "nodeRepl.write(after)")).trim(), String(expected));
+    await client.js("let x = 1; let obj = { return: 1 };");
+    await client.js(source);
+    assert.equal((await client.js("nodeRepl.write(after)")).trim(), String(expected));
   });
 }
 
 // A soft reset keeps the worker, and the server passes on no answer to a browser call from before the
 // reset, so the worker ends such calls itself.
 test("a reset ends the browser call a running cell waits for", async (t) => {
-  const { Worker } = await import("node:worker_threads");
   const worker = new Worker(new URL("../browser/mcp/repl-worker.mjs", import.meta.url), { workerData: { sessionId: "test-session" } });
   t.after(() => worker.terminate());
   const messages = [];
   worker.on("message", (message) => messages.push(message));
-  const next = (matches, timeoutMs) =>
-    new Promise((resolve, reject) => {
-      const found = messages.find(matches);
-      if (found) return resolve(found);
-      const timer = setTimeout(() => reject(new Error(`No matching worker message within ${timeoutMs} ms: ${JSON.stringify(messages)}`)), timeoutMs);
-      worker.on("message", function listener(message) {
-        if (!matches(message)) return;
-        clearTimeout(timer);
-        worker.off("message", listener);
-        resolve(message);
-      });
-    });
+  const next = (matches, timeoutMs) => until(() => messages.find(matches), { timeoutMs, intervalMs: 20, message: "a worker message" });
   worker.postMessage({ type: "run", id: 1, code: "await cua.listTabs({ emit: false });", timeoutMs: 30_000 });
   const call = await next((message) => message.type === "browser-call", 5_000);
   worker.postMessage({ type: "reset", id: 2 });
@@ -245,8 +206,7 @@ test("setImmediate forwards its own arguments and stopped running calls do not s
 
 test("a worker crash during stop reports lost state instead of claiming variables are kept", async (t) => {
   const client = await server(t);
-  await cell(
-    client,
+  await client.js(
     `const alive = 42;
      const { parentPort } = await import("node:worker_threads");
      const send = parentPort.postMessage.bind(parentPort);
@@ -263,5 +223,5 @@ test("a worker crash during stop reports lost state instead of claiming variable
   assert.equal(result.isError, true);
   assert.match(text, /The REPL had to be restarted\. Its variables are gone/);
   assert.doesNotMatch(text, /Variables and tabs from earlier calls are kept/);
-  assert.equal((await cell(client, "nodeRepl.write(typeof alive)")).trim(), "undefined");
+  assert.equal((await client.js("nodeRepl.write(typeof alive)")).trim(), "undefined");
 });

@@ -1,14 +1,13 @@
-// MCP server settings. The extension's manifest carries its own copy of the product name.
+// MCP server settings.
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { HUB_PORT } from "../extension/shared.js";
 
-// User-visible product name; the extension's manifest carries the same name.
-export const PRODUCT_NAME = "Bruse";
+const manifest = JSON.parse(readFileSync(new URL("../extension/manifest.json", import.meta.url), "utf8"));
 
-export const PORT = HUB_PORT;
+// User-visible product name, which also names the data directory below.
+export const PRODUCT_NAME = manifest.name;
 
 // Everything setup and the server keep for this user: the installed copy (browser/) and the pairing
 // state (state/).
@@ -36,8 +35,6 @@ export function extensionId(manifestKey) {
   const hash = createHash("sha256").update(Buffer.from(manifestKey, "base64")).digest("hex").slice(0, 32);
   return [...hash].map((digit) => String.fromCharCode(97 + parseInt(digit, 16))).join("");
 }
-
-const manifest = JSON.parse(readFileSync(new URL("../extension/manifest.json", import.meta.url), "utf8"));
 
 // The extension the hub accepts: the unpacked copy, whose ID the manifest key pins.
 export const EXTENSION_ORIGINS = new Set([`chrome-extension://${extensionId(manifest.key)}`]);

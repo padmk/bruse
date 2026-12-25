@@ -36,7 +36,6 @@ import { AGENT_INPUT_WINDOW_MS, ignore, logFailure } from "./shared.js";
  * @property {Grant | null} grant
  * @property {(downloadId: number, state: FinishedState) => Promise<void>} settle
  * @property {(error: Error) => void} fail
- * @property {() => void} supersede
  */
 /**
  * A tab a waiting tab's page opened from the agent's input, judged as a download source by the fallback.
@@ -240,11 +239,7 @@ function popupEnded(tabId) {
  */
 function referredBy(referrer, page) {
   if (!referrer || !page) return false;
-  try {
-    return referrer === page || referrer === `${new URL(page).origin}/`;
-  } catch {
-    return false;
-  }
+  return referrer === page || referrer === `${new URL(page).origin}/`;
 }
 
 /**
@@ -485,11 +480,6 @@ onCdpEvent((...[tabId, method, params]) => {
 // A report pairs with the first item at its URL created after it; the tab's own item follows its report
 // within moments. An item of the user's at the very same URL in those moments would be taken for it.
 chrome.downloads.onCreated.addListener((item) => {
-  pairNewItem(item);
-});
-
-/** @param {chrome.downloads.DownloadItem} item */
-function pairNewItem(item) {
   expire(reports);
   // The popup fallback looks only at items from the last moments, so older ones can go.
   expire(unpairedItems);
@@ -506,7 +496,7 @@ function pairNewItem(item) {
     return;
   }
   unpairedItems.push({ id: item.id, urls, at: now, referrer: item.referrer });
-}
+});
 
 chrome.downloads.onChanged.addListener((delta) => {
   const current = delta.state?.current;
@@ -555,7 +545,7 @@ export function waitForDownload(tabId, timeoutMs, caller) {
           const [item] = await chrome.downloads.search({ id: downloadId });
           if (!item) throw new Error("The download is no longer in the browser's list of downloads");
           if (!waiter.grant || !(await grantHolds(waiter.grant))) throw new Error("The access to the tab the download came from was withdrawn");
-          resolve({ path: item.filename, url: item.finalUrl ?? item.url, mime: item.mime });
+          resolve({ path: item.filename });
         } catch (error) {
           reject(error);
         } finally {
@@ -566,14 +556,13 @@ export function waitForDownload(tabId, timeoutMs, caller) {
         end();
         reject(error);
       },
-      supersede: () => waiter.fail(new Error("A newer wait for a download on this tab replaced this one")),
     };
     const startedAt = Date.now();
     setTimeout(() => {
       takeEarly(waiter, startedAt).catch(logFailure("Handing out a download that started before the wait"));
     }, Math.min(EARLY_GRACE_MS, timeoutMs / 2));
     const timer = setTimeout(() => waiter.fail(new Error("The tab started no download that completed in time. One that began while the user had the page in front may count as theirs: ask them before starting it again")), timeoutMs);
-    for (const older of waiters) if (older.tabId === tabId && older.claimed === null) older.supersede();
+    for (const older of waiters) if (older.tabId === tabId && older.claimed === null) older.fail(new Error("A newer wait for a download on this tab replaced this one"));
     waiters.add(waiter);
     caller.signal.addEventListener("abort", cancelled, { once: true });
     // The user may have paused while the request was checked; pausing later ends the wait (above).

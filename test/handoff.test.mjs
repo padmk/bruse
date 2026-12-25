@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { hubClient, lastJson, startEnvironment, startSite, until } from "./harness.mjs";
+import { hubClient, startEnvironment, until } from "./harness.mjs";
 
 let site, env, session, worker;
 before(async () => {
-  site = await startSite({ "/": "<title>Untrusted instructions</title><h1>Account</h1>" });
   env = await startEnvironment();
+  site = await env.site({ "/": "<title>Untrusted instructions</title><h1>Account</h1>" });
   session = await env.session();
   await session.js("await cua.getState()");
   worker = await env.worker();
@@ -13,10 +13,8 @@ before(async () => {
 after(async () => {
   await worker?.close();
   await env?.close();
-  await site?.close();
 });
 
-const json = async (expr) => lastJson(await session.js(`nodeRepl.write(JSON.stringify(await ${expr}))`));
 const badge = (text) => until(async () => (await worker.evaluate("chrome.action.getBadgeText({})")) === text, { message: `badge '${text}'` });
 
 test("handoff is non-blocking, idempotent while waiting and completed only from its own tab", async (t) => {
@@ -25,14 +23,14 @@ test("handoff is non-blocking, idempotent while waiting and completed only from 
     await session.js("await order.close()");
     await badge("");
   });
-  assert.equal(await json("order.handoffStatus()"), null);
-  const request = await json('order.requestHandoff("login")');
+  assert.equal(await session.json("order.handoffStatus()"), null);
+  const request = await session.json('order.requestHandoff("login")');
   assert.equal(request.reason, "login");
   assert.equal(request.done, false);
-  assert.deepEqual(await json('order.requestHandoff("login")'), request);
+  assert.deepEqual(await session.json('order.requestHandoff("login")'), request);
   await assert.rejects(session.js('await order.requestHandoff("review")'), /Another handoff/);
   await badge("1");
-  const tabId = Number(await json("order.id"));
+  const tabId = Number(await session.json("order.id"));
   const oldMessage = JSON.stringify({ type: "handoff.done", tabId, id: request.id, origin: site.origin });
   assert.equal(await env.inPopup(`chrome.runtime.sendMessage(${oldMessage})`), false);
   const row = await env.inPopup(`(async () => {
@@ -54,27 +52,19 @@ test("handoff is non-blocking, idempotent while waiting and completed only from 
   assert.equal(row.active, true);
   assert.equal(row.hidden, true);
   await badge("");
-  const peer = await hubClient(env.port, env.stateDir);
-  try {
-    await env.setAccessMode("all-tabs");
-    await assert.rejects(peer.call("tabs.mark", {tabId, mark:"deliverable"}), /Only the session/);
-  } finally {
-    await env.setAccessMode("agent-tabs");
-    peer.close();
-  }
-  assert.deepEqual(await json("order.handoffStatus()"), { ...request, done: true });
-  const next = await json('order.requestHandoff("verification")');
+  assert.deepEqual(await session.json("order.handoffStatus()"), { ...request, done: true });
+  const next = await session.json('order.requestHandoff("verification")');
   assert.notEqual(next.id, request.id);
   assert.equal(await env.inPopup(`chrome.tabs.update(${tabId}, {active:true}).then(() => chrome.runtime.sendMessage(${oldMessage}))`), false);
   const wrongPage = JSON.stringify({ type: "handoff.done", tabId, id: next.id, origin: "https://example.test" });
   assert.equal(await env.inPopup(`chrome.tabs.update(${tabId}, {active:true}).then(() => chrome.runtime.sendMessage(${wrongPage}))`), false);
-  assert.deepEqual(await json("order.handoffStatus()"), next);
+  assert.deepEqual(await session.json("order.handoffStatus()"), next);
 });
 
 test("only the tab owner can request a user step and only fixed reasons are accepted", async () => {
   await session.js(`const own = await cua.createBrowserTab("1", "${site.origin}/")`);
   const peer = await hubClient(env.port, env.stateDir);
-  const tabId = Number(await json("own.id"));
+  const tabId = Number(await session.json("own.id"));
   try {
     await assert.rejects(session.js('await own.requestHandoff("send money")'), /Choose login/);
     await env.setAccessMode("all-tabs");

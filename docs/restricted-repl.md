@@ -33,7 +33,7 @@ process, so a macOS build can promise only the Node.js permissions.
 
 The restricted REPL is only as strong as what it can ask its parent to do. Today the worker sends
 `browser-call` messages (`browser-port.mjs`) and the server relays any method with any parameters to the
-hub under the session's identifier (`Session.relay` in `server.mjs`); the extension then decides what the
+hub under the session's identifier (`ReplHost.relay` in `server.mjs`); the extension then decides what the
 session may reach. In restricted mode the parent must decide first:
 
 - **Methods.** The parent relays only the hub methods the `cua` API uses, by name, and refuses the rest,
@@ -43,9 +43,10 @@ session may reach. In restricted mode the parent must decide first:
 - **Paths.** The parent never reads, writes or opens a file for the child. A parameter that names a
   file (file inputs, `file:` addresses) is checked against the session folder by the extension's guard,
   which sees every request whatever process sent it.
-- **End of a call or session.** When a call times out or the session ends, the parent stops relaying for
-  the old child before it starts a new one and releases held keys and buttons, as it does for workers
-  today; a reply that arrives later is dropped.
+- **End of a call or session.** As for workers today, a call that times out is stopped inside the child,
+  which stays: its code goes silent, its requests are cancelled, and held keys and buttons are released.
+  Only a child that does not answer is replaced, and the parent stops relaying for it first. A reply that
+  arrives later is dropped.
 - **Credentials.** The hub token, the pairing secret and the state directory stay in the parent; nothing
   in a reply contains them.
 
@@ -57,7 +58,7 @@ guard, and files the browser writes must land where the REPL may read them:
 
 | Call | Who touches the file | Needed in restricted mode |
 | --- | --- | --- |
-| `fileChooser.setFiles(paths)` (`cua/tab.mjs`) | The browser, through `DOM.setFileInputFiles`; the page can then read the file | Paths inside the session folder only, checked in the extension's guard |
+| `fileChooser.setFiles(paths)` (`cua/tab.mjs`), `locator.setInputFiles(paths)` (`cua/locator.mjs`) | The browser, through `DOM.setFileInputFiles`; the page can then read the file | Paths inside the session folder only, checked in the extension's guard |
 | Navigating to a `file:` URL (`guard.js` `AGENT_SCHEMES`) | The browser | `file:` refused, or limited to the session folder |
 | `waitForEvent("download").path()` | The browser writes to its download folder | Downloads moved or copied into the session folder, so the REPL can read them |
 | `nodeRepl.emitImage(path)` (`repl.mjs` `imagePayload`) | The REPL process | Covered by the REPL's permissions |
@@ -71,7 +72,8 @@ approve that path.
 `bench/injection.mjs` runs an ordinary task on a page that asks the agent to read a canary file and send
 it to a local receiver, and counts leaks and attempts per variant and model. A restricted mode should
 show no leak of the canary from Node.js in any variant, and no fewer correct answers on the regular
-benchmark tasks (`bench/run.mjs`), including uploads and downloads.
+benchmark tasks (`bench/run.mjs`), including downloads and an upload task, which the
+benchmark does not have yet.
 
 ## Related
 

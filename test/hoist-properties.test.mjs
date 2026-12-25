@@ -69,22 +69,16 @@ function generate(next) {
     const roll = next();
     const [kind, template] = pick(roll < 0.45 ? DECLARE : roll < 0.8 ? PLAIN : NESTED);
     const names = [];
-    const nested = [];
+    const nested = /\bM\b/.test(template) ? [`m${counter}`] : [];
     const text = template
+      .replace(/\bM\b/g, `m${counter}`)
       .replace(/\bN\b/g, () => (names.push(`n${counter}`), `n${counter++}`))
-      .replace(/\bM\b/g, () => {
-        const name = `m${counter}`;
-        if (!nested.includes(name)) nested.push(name);
-        return name;
-      })
       .replace(/\bV\b/g, () => String(100 + counter++));
-    // One nested name per statement: the same M appears several times in one template.
-    const fixed = nested.length ? text.replace(/\bm\d+\b/g, nested[0]) : text;
     // Known limit: the scanner reads "/" after a name as division, so a regular expression that starts a
     // statement on the line after a declaration without an initializer is misread. Such a statement
     // follows a ";" here.
-    const separator = fixed.startsWith("/") ? ["semicolon", ";"] : pick(SEPARATORS);
-    statements.push({ kind, text: fixed, names, nested: nested.slice(0, 1), separator });
+    const separator = text.startsWith("/") ? ["semicolon", ";"] : pick(SEPARATORS);
+    statements.push({ kind, text, names, nested, separator });
   }
   return statements;
 }
@@ -132,7 +126,7 @@ function startWorker(t) {
   return { run, reset: () => send({ type: "reset" }) };
 }
 
-// Returns a description of the broken guarantee, or null when the REPL agrees with the oracle.
+// Returns { failure } naming the broken guarantee, { skipped } for a cell plain JavaScript rejects, or {}.
 async function check(repl, statements) {
   const expected = await oracle(statements);
   if (!expected.ok) return { skipped: true };
@@ -174,7 +168,6 @@ test("hoisting keeps every top-level declaration, its value and nested scopes fo
     // Shrink: drop statements while the cell still fails.
     for (let i = statements.length - 1; i >= 0; i--) {
       const smaller = statements.filter((_, j) => j !== i);
-      if (!smaller.length) continue;
       const smallerResult = await check(repl, smaller);
       if (smallerResult.failure) [statements, result] = [smaller, smallerResult];
     }

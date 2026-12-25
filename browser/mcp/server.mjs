@@ -421,7 +421,6 @@ async function answer(line) {
     return;
   }
   if (!message || typeof message !== "object") return;
-  // Notifications need no reply.
   if (message.id === undefined) {
     if (message.method === "notifications/cancelled") cancelCall(message.params?.requestId);
     return;

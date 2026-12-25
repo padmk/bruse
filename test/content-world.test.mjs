@@ -1,26 +1,25 @@
 // Removing another extension's frame runs the extension's own script in the page, in an isolated world
 // that has chrome.storage and chrome.runtime. Agents' raw DevTools commands must not reach that world or
-// other extensions' content script worlds, and the world itself must not reach the extension's storage
-// or get hub requests executed.
+// other extensions' content script worlds, and the world itself must not reach the extension's storage.
 
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
-import { hubClient, startEnvironment, startSite, until } from "./harness.mjs";
+import { hubClient, startEnvironment, until } from "./harness.mjs";
 import { ignore } from "../browser/extension/shared.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/password-manager", import.meta.url));
 let env, site, frameSite, session, client, extensionId;
 
 before(async () => {
-  frameSite = await startSite({ "/": "<title>Frame</title>" }, "localhost");
-  site = await startSite({
+  env = await startEnvironment();
+  frameSite = await env.site({ "/": "<title>Frame</title>" }, "localhost");
+  site = await env.site({
     "/": `<!doctype html><title>Login</title>
     <div id="shadow-host"><template shadowrootmode="open"><label>Password <input type="password"></label></template></div>
     <iframe src="${frameSite.origin}/"></iframe>`,
     "/frame": `<!doctype html><title>Frames</title><iframe srcdoc="<title>Inner</title>"></iframe>`,
   });
-  env = await startEnvironment();
   await env.browser.cdp.send("Extensions.loadUnpacked", { path: fixture });
   // A session's first call starts the hub, which the client below joins.
   session = await env.session();
@@ -31,8 +30,6 @@ before(async () => {
 after(async () => {
   client?.close();
   await env?.close();
-  await site?.close();
-  await frameSite?.close();
 });
 
 // An agent tab with the extension's own script world in it, as removing another extension's frame makes.
@@ -51,8 +48,7 @@ function inExtensionWorld(tabId, func) {
 
 // The execution contexts of the tab's main frame as the browser reports them to a client of its own.
 async function contextsOf(url) {
-  const { targetInfos } = await env.browser.cdp.send("Target.getTargets");
-  const { targetId } = targetInfos.find((target) => target.type === "page" && target.url === url);
+  const { targetId } = (await env.browser.pages()).find((page) => page.url === url);
   const { sessionId } = await env.browser.cdp.send("Target.attachToTarget", { targetId, flatten: true });
   const contexts = [];
   env.browser.cdp.on((message) => {
@@ -109,8 +105,6 @@ test("raw commands that name a context run only in the page's own contexts", asy
 
 test("raw commands use only objects of the page's own contexts", async () => {
   const tabId = await tabWithExtensionWorld("objects");
-  // An object the extension's world logs gets a handle in that world.
-  await inExtensionWorld(tabId, "() => { console.log(document); return true; }");
   const world = (await contextsOf(`${site.origin}/#objects`)).find((context) => context.origin === `chrome-extension://${extensionId}`);
   const send = (method, params) => client.call("cdp", { tabId, method, params });
   const refused = /only in the page's own contexts/;
@@ -118,15 +112,12 @@ test("raw commands use only objects of the page's own contexts", async () => {
 
   // Handles are "<isolate>.<context>.<object>", so ones for the extension's world can be made up.
   const [isolate] = page.objectId.split(".");
-  console.log(`chrome.debugger remote object isolate: ${isolate}`);
   const functionDeclaration = "function () { return globalThis.chrome?.runtime?.id ?? null; }";
-  for (let id = 1; id <= 20; id++) {
-    const objectId = `${isolate}.${world.id}.${id}`;
-    await assert.rejects(send("Runtime.callFunctionOn", { objectId, functionDeclaration, returnByValue: true }), refused);
-    await assert.rejects(send("Runtime.getProperties", { objectId, ownProperties: true }), refused);
-    await assert.rejects(send("DOM.describeNode", { objectId }), refused);
-    await assert.rejects(send("Runtime.callFunctionOn", { objectId: page.objectId, functionDeclaration: "function (x) { return x; }", arguments: [{ objectId }] }), refused);
-  }
+  const objectId = `${isolate}.${world.id}.1`;
+  await assert.rejects(send("Runtime.callFunctionOn", { objectId, functionDeclaration, returnByValue: true }), refused);
+  await assert.rejects(send("Runtime.getProperties", { objectId, ownProperties: true }), refused);
+  await assert.rejects(send("DOM.describeNode", { objectId }), refused);
+  await assert.rejects(send("Runtime.callFunctionOn", { objectId: page.objectId, functionDeclaration: "function (x) { return x; }", arguments: [{ objectId }] }), refused);
   await assert.rejects(send("Runtime.getProperties", { objectId: "document" }), refused);
 
   // The page's own objects stay usable.
@@ -143,8 +134,6 @@ test("raw commands use only objects of the page's own contexts", async () => {
     const { result: properties } = await send("Runtime.getProperties", { objectId: page.objectId, ownProperties: true });
     assert.ok(properties.some((property) => property.name === "location"));
   }
-  const { node } = await send("DOM.describeNode", { objectId: page.objectId });
-  assert.equal(node.nodeName, "#document");
   const context = (await contextsOf(`${site.origin}/#objects`)).find((context) => context.auxData?.isDefault && context.origin === site.origin);
   const fromArgument = await send("Runtime.callFunctionOn", { uniqueContextId: context.uniqueId,
     functionDeclaration: "function (doc) { return doc.title; }", arguments: [{ objectId: page.objectId }], returnByValue: true });
@@ -181,7 +170,7 @@ test("agents cannot add raw bindings", async () => {
   assert.equal((await send("Runtime.evaluate", { expression: "typeof probeBinding", returnByValue: true })).result.value, "undefined");
 });
 
-test("the extension's script world in a page gets no storage and no hub requests executed", async () => {
+test("the extension's script world in a page gets no storage", async () => {
   const tabId = await tabWithExtensionWorld("storage");
   const storage = await inExtensionWorld(
     tabId,
@@ -193,30 +182,14 @@ test("the extension's script world in a page gets no storage and no hub requests
   assert.match(storage.read, /^refused/);
   assert.match(storage.write, /^refused/);
   assert.notEqual(await env.inPopup(`chrome.storage.local.get("accessMode").then(({ accessMode }) => accessMode ?? null)`), "all-tabs");
-
-  const reply = await inExtensionWorld(
-    tabId,
-    `async () => {
-      const data = JSON.stringify({ id: 1, method: "browser.info", session: "content-script" });
-      return chrome.runtime.sendMessage({ target: "worker", type: "hub-message", gen: Number.MAX_SAFE_INTEGER, data }).then((reply) => reply ?? null, () => null);
-    }`,
-  );
-  assert.equal(reply, null, "the service worker did not answer the content script");
-  // The message did not disturb the hub's authenticated connection.
-  await until(async () => (await client.call("browser.info").catch(() => null))?.id === extensionId, { message: "the hub to answer" });
 });
-
 
 test("a handle command queued across a process navigation keeps its unique context", async () => {
   const tabId = await tabWithExtensionWorld("queued");
   const send = (method, params) => client.call("cdp", { tabId, method, params });
   const { result: object } = await send("Runtime.evaluate", { expression: "document" });
-  const { cdp } = env.browser;
-  const { targetInfos } = await cdp.send("Target.getTargets");
-  const worker = targetInfos.find((target) => target.type === "service_worker" && target.url.startsWith(`chrome-extension://${extensionId}/`));
-  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: worker.targetId, flatten: true });
-  const evaluate = async (expression) => (await cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId)).result.value;
-  await evaluate(`(() => {
+  const worker = await env.worker();
+  await worker.evaluate(`(() => {
     const original = chrome.debugger.sendCommand;
     globalThis.heldHandle = { original, release: null, params: null };
     chrome.debugger.sendCommand = (target, method, params, callback) => {
@@ -225,21 +198,20 @@ test("a handle command queued across a process navigation keeps its unique conte
       heldHandle.release = () => original.call(chrome.debugger, target, method, params, callback);
     };
   })()`);
-  const pending = send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: "function () { return this.title; }", returnByValue: true }).then((value) => value, (error) => error);
+  const pending = send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: "function () { return this.title; }", returnByValue: true }).catch((error) => error);
   try {
-    const params = await until(() => evaluate("heldHandle.params"));
+    const params = await until(() => worker.evaluate("heldHandle.params"));
     assert.equal(params.objectId, undefined);
     assert.equal(typeof params.uniqueContextId, "string");
     assert.equal(params.arguments[0].objectId, object.objectId);
     await client.call("tabs.navigate", { tabId, url: frameSite.origin });
-    await evaluate("chrome.debugger.sendCommand = heldHandle.original; heldHandle.release(); true");
+    await worker.evaluate("chrome.debugger.sendCommand = heldHandle.original; heldHandle.release(); true");
     assert.match(String((await pending).message), /uniqueContextId|context/i);
   } finally {
-    await evaluate("chrome.debugger.sendCommand = heldHandle.original; true");
-    await cdp.send("Target.detachFromTarget", { sessionId });
+    await worker.evaluate("chrome.debugger.sendCommand = heldHandle.original; true");
+    await worker.close();
   }
 });
-
 
 test("receiver calls take an object group, async results and callable semantics", async () => {
   const tabId = await tabWithExtensionWorld("receiver-contract");

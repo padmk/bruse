@@ -33,7 +33,7 @@ const positions = new WeakMap();
 
 /** @param {number[]} range */
 const between = ([low, high]) => low + Math.random() * (high - low);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
 
 /**

@@ -3,12 +3,12 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { hubClient, startEnvironment, startSite, until } from "./harness.mjs";
-import { ignore } from "../browser/extension/shared.js";
+import { hubClient, startEnvironment, until } from "./harness.mjs";
 
 let env, client, site;
 before(async () => {
-  site = await startSite({
+  env = await startEnvironment();
+  site = await env.site({
     "/": "<title>one</title>one",
     "/two": "<title>two</title>two",
     // Commits at once and loads for a while.
@@ -17,17 +17,14 @@ before(async () => {
       setTimeout(() => res.end("slow"), 1500);
     },
   });
-  env = await startEnvironment();
   // A session's first call starts the hub, which the client below joins.
   const session = await env.session();
   await session.js("await cua.getState();");
   client = await hubClient(env.port, env.stateDir);
-  await until(() => client.call("browser.info").catch(() => null), { message: "the extension to connect" });
 });
 after(async () => {
   client?.close();
   await env?.close();
-  await site?.close();
 });
 
 test("about: addresses other than about:blank and about:srcdoc are refused", async () => {
@@ -77,7 +74,6 @@ test("raw Network and Page commands pass only by name", async () => {
   assert.equal((await client.call("cdp", { tabId, method: "Runtime.evaluate", params: { expression: "1 + 1", returnByValue: true } })).result.value, 2);
   await assert.rejects(client.call("cdp", { tabId, method: "Runtime.evaluate", params: [] }), /takes its parameters as an object/);
   await assert.rejects(client.call("cdp", { tabId, method: "Storage.getCookies", params: {} }), refused);
-  await client.call("tabs.close", { tabId }).catch(ignore("cleanup: the environment closes its browser anyway"));
 });
 
 const evaluate = async (tabId, expression) => (await client.call("cdp", { tabId, method: "Runtime.evaluate", params: { expression, returnByValue: true } })).result.value;
@@ -85,8 +81,7 @@ const evaluate = async (tabId, expression) => (await client.call("cdp", { tabId,
 async function userTab(url) {
   const { targetId } = await env.browser.cdp.send("Target.createTarget", { url });
   const { sessionId } = await env.browser.cdp.send("Target.attachToTarget", { targetId, flatten: true });
-  const tab = await until(() => env.inPopup(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === ${JSON.stringify(url)}) ?? null)`), { message: `${url} in the tabs API` });
-  return { tabId: tab.id, sessionId };
+  return { tabId: (await env.tabOf(url)).id, sessionId };
 }
 const tabUrl = (tabId) => env.inPopup(`chrome.tabs.get(${tabId}).then((tab) => tab.url)`);
 
@@ -114,14 +109,9 @@ test("Page.reload passes without a script for the next page only", async () => {
 });
 
 test("blob addresses pass only for web, file and origin-less pages", async () => {
-  const { cdp, extensionId } = env.browser;
-  const { targetId } = await cdp.send("Target.createTarget", { url: `chrome-extension://${extensionId}/popup.html` });
+  const popup = await env.browser.openPopup();
   try {
-    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-    const extensionBlob = await until(
-      async () => (await cdp.send("Runtime.evaluate", { expression: `location.protocol === "chrome-extension:" && URL.createObjectURL(new Blob(["x"], { type: "text/html" }))`, returnByValue: true }, sessionId)).result.value,
-      { message: "a blob of the extension's page" },
-    );
+    const extensionBlob = await popup.evaluate(`URL.createObjectURL(new Blob(["x"], { type: "text/html" }))`);
     const refused = /only blob addresses of web and file pages/;
     await assert.rejects(client.call("tabs.create", { url: extensionBlob }), refused);
     await assert.rejects(client.call("tabs.create", { url: "blob:chrome://settings/x" }), refused);
@@ -131,7 +121,7 @@ test("blob addresses pass only for web, file and origin-less pages", async () =>
     await env.share(shared.tabId);
     await assert.rejects(client.call("page.state", { tabId: shared.tabId }), refused);
   } finally {
-    await cdp.send("Target.closeTarget", { targetId });
+    await env.browser.cdp.send("Target.closeTarget", { targetId: popup.targetId });
   }
   const { id: tabId } = await client.call("tabs.create", { url: site.origin });
   const webBlob = await evaluate(tabId, `URL.createObjectURL(new Blob(["<title>web blob</title>"], { type: "text/html" }))`);
@@ -200,7 +190,7 @@ test("a share stopped while the tab loads keeps the loaded page's title and addr
   const { tabId } = await userTab(`${site.origin}/?unshared`);
   await env.share(tabId);
   const result = client.call("tabs.navigate", { tabId, url: `${site.origin}/slow` });
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await until(async () => (await tabUrl(tabId)) === `${site.origin}/slow`, { message: "the page to start loading" });
   await env.share(tabId, false);
   await assert.rejects(result, (/** @type {Error} */ error) => {
     assert.match(error.message, /not one of this session's tabs/);

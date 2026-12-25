@@ -171,6 +171,10 @@ extension that shows a menu frame the way password managers do.
 Brave looks for native hosts in its user data directory, as Chrome for Testing does: the pairing tests
 pass with `BRUSE_TEST_CHROME` set to Brave 156 on macOS.
 
+Installed Google Chrome ignores `--load-extension`. To try the extension there, start it with a temporary
+profile, `--remote-debugging-pipe` and `--enable-unsafe-extension-debugging`, and load the extension with
+`Extensions.loadUnpacked`. It reads native hosts from `<user-data-dir>/NativeMessagingHosts`.
+
 ## Benchmarks
 
 `bench/` compares Bruse with Claude in Chrome on local task pages; see [bench/README.md](../bench/README.md).
@@ -180,9 +184,8 @@ proposal for a REPL with restricted permissions, which that test is meant to jud
 
 ## Releasing
 
-If GitHub cannot assign a runner or pull a service image, the recovery workflow retries
-the affected jobs once while the branch or tag still points to the same commit.
-Test failures and runs that started publishing require inspection.
+If GitHub cannot assign a runner, the recovery workflow retries the affected jobs once while
+the branch or tag still points to the same commit. Test failures and runs that started publishing require inspection.
 
 1. Move the `Unreleased` entries of `CHANGELOG.md` under a `## X.Y.Z` heading, set `X.Y.Z` as the
    `version` in `browser/extension/manifest.json` and `package.json`, and commit.
@@ -248,136 +251,7 @@ uses isolate ID zero for untrusted inspector sessions. It is present in
 [V8 15.8](https://chromium.googlesource.com/v8/v8/+/refs/branch-heads/15.8/src/inspector/injected-script.cc)
 but absent from the inspected
 [15.7 branch head](https://chromium.googlesource.com/v8/v8/+/refs/branch-heads/15.7/src/inspector/injected-script.cc).
-Chrome's [8127 branch DEPS](https://chromium.googlesource.com/chromium/src/+/refs/branch-heads/8127/DEPS)
-pins V8 b17064889ef49a632dd09bead566cf50887886bf, whose session implementation includes this change;
-[chrome/VERSION](https://chromium.googlesource.com/chromium/src/+/refs/branch-heads/8127/chrome/VERSION)
-identifies it as milestone 158.
-[Chromiumdash's milestone 158 schedule](https://chromiumdash.appspot.com/fetch_milestone_schedule?mstone=158)
-queried on 2026-10-30 gives early stable 2026-11-04 and stable 2026-11-17. These are scheduled dates,
-not confirmation of a completed rollout; backports to other milestones were not established.
 
 Chrome for Testing 158.0.8127.2 on macOS reports zero-isolate handles through `chrome.debugger`.
 The content-world test holds a receiver command after validation, navigates across processes, then
 releases it and checks that its old unique context fails. See SECURITY.md for the raw handle API limits.
-
-### Verification on 2026-10-30
-
-- macOS: two runs of actions, isolation, native pairing, sessions and downloads passed 42/42 each.
-  One full suite passed 103/103 after bounding file concurrency; a later loaded repeat passed 91/103,
-  with initial extension-connection failures and subsequent dependent assertions. The gate script passed.
-- Chrome for Testing 158.0.8127.2: actions, content-world and smoke passed 18/18; the final content-world
-  regressions passed 7/7, including zero-isolate handles and the queued cross-process receiver command.
-- Linux arm64, disposable Playwright v1.64.1 container, Chrome for Testing 156.0.8078.4: the six affected
-  files passed 49/49 once. Repeated runs exposed the creation/end test ordering assumption and a
-  cross-origin click that sometimes had no effect. Waiting for the effect did not repair the click;
-  the cause remains unresolved. Popup ownership and blank-attachment checks passed in these runs.
-- A shared tab was closed by an agent's evaluated `window.close()`; the API ownership guards and
-  Browser/Target refusals passed. This script-closure limitation is documented in SECURITY.md.
-- Installed Chrome 156.0.8078.74, temporary profile, extension loaded with `Extensions.loadUnpacked` over
-  `--remote-debugging-pipe` because `--load-extension` has no effect there. Chrome reads hosts from
-  `<user-data-dir>/NativeMessagingHosts`: without the manifest there it reports "host not found". With a
-  copy of the manifest setup wrote, the pinned extension ID got a valid secret from the host and another
-  ID was refused as forbidden. The default profile's directory is the one setup writes; it was not driven
-  directly, so the user's profile stays untouched. The user's Brave was not used.
-- The saved-pairing test checks the reloaded build rather than accepting a pre-reload connection.
-  Window tests wait for chrome.tabs, and creation/end tests accept either ordering while checking cleanup.
-  The original saved-pairing failure and the intermittent popup/download reports were not reproduced
-  independently. File-concurrency limits do not guarantee passing tests on an overloaded host.
-
-### Cross-origin input investigation on 2026-10-30
-
-The actions file was repeated ten times in the Linux arm64 Playwright v1.64.1 container with Chrome
-for Testing 156.0.8078.4, two files at a time alongside four bounded CPU workers. Three repetitions
-failed only the cross-origin click assertion. Temporary capture listeners recorded pointerdown,
-pointerup and click on the parent document's iframe element at (65.64, 253.5), with no pointer events
-in the child. The child button's center mapped to that point: its rectangle was (8, 29, 95.28, 21),
-inside an iframe whose content started at (10, 214). This establishes incorrect input routing despite
-successful DOM hit tests, rather than a delayed button effect. Stale compositor routing is the inferred
-browser mechanism; compositor internals were not instrumented.
-
-Element-targeted cross-origin clicks probe delivery with trusted mouse movement before pressing.
-Only moves are retried, with fresh geometry and hit tests each time; after 3 seconds without a
-confirmed move the click goes ahead, because a page's own listeners can hide delivered moves. The same
-path serves locator and numbered clicks; forced clicks skip the probe.
-Ten repetitions with the fix passed all 100 tests under the same container load. The existing
-cross-origin test also checks that both click styles increment a counter exactly once.
-
-Ten macOS cold-start probes with sixteen bounded CPU workers all authenticated successfully, taking
-435 to 981 ms from the first MCP browser call. The locally selected Chrome for Testing was
-153.0.8010.12. A separate ten-file actions repetition had six failing files: five initial 30-second
-cell timeouts and one later Runtime timeout, followed by dependent assertions. Its sixteen CPU
-workers expired after four minutes, so later repetitions did not retain the same artificial load.
-These are not reproductions of the reported initial extension-connection error. Reconnect backoff,
-challenge handling and native-host startup remain unproven causes; no authentication changes were made.
-The post-fix loaded macOS full suite passed 94/103 with no skipped tests. Its nine failures were in
-orphan cleanup, password-manager handling, debugger reattachment, pause, replacement and sessions;
-the reported errors were cell or Runtime timeouts and dependent assertions, with no initial
-extension-connection error. The gate script passed. Those timeouts remain unresolved, so this is
-not a clean full-suite verification.
-
-### Loaded macOS verification on 2026-10-31
-
-Full-suite repetitions used Chrome for Testing 153.0.8010.12, four concurrent files and sixteen
-test-owned CPU workers. Each worker had a forty-minute limit and was stopped when its three-run
-batch finished. Shared activity changed substantially during the runs, so identical worker counts
-do not establish identical host conditions. The one-minute load at baseline run boundaries ranged
-from 93 to 148; a separate initial attempt observed load above 240.
-
-The initial ordinary runner attempt stalled after reporting results and browser cleanup. It was
-stopped and is excluded from the comparison. The bounded repetitions used:
-
-```sh
-node --test --test-force-exit --test-timeout=300000 --test-reporter=tap --test-concurrency=4 test/*.test.mjs
-```
-
-The runner options do not change the extension's authentication, browser command or MCP cell budgets.
-TAP records the actual error and stack when a test fails. There were 107 baseline tests; the pairing
-regression adds one test. Skips depend on browser capabilities.
-
-Two post-fix repetitions exited with truncated piped TAP output, so they are excluded from the
-count comparison. Replacement repetitions write stdout/stderr directly to an opened log file rather
-than through a pipe. One other piped post-fix repetition had a complete summary: 66 passed, 42 failed,
-none skipped. Chrome for Testing renderer helpers sometimes outlived their browser parent and profile
-cleanup. Helpers were stopped only when their exact profile appeared in this task's Trash records;
-no process using another profile was stopped. Host load exceeded 700 during the post-fix batch.
-These changing conditions prevent a controlled estimate of the fix's effect on full-suite reliability.
-
-First failures must be distinguished from assertions after them:
-
-| Path | First observed failure | Interpretation |
-| --- | --- | --- |
-| Actions | `The page did not respond within 8 s (Runtime.callFunctionOn)` in the overlay test; another run first failed with `Input.insertText` | Product command deadline, visible to a user; late completion was not established. Later Runtime errors and missing REPL bindings are not separate proof of a cause. |
-| Orphan cleanup | `The browser extension did not connect.` in the first test | Product's 8-second connection wait. The next test's undefined client's `kill` is dependent on the failed setup. Native spawn time and worker wake were not measured. |
-| Content world | `cdp: no hub reply within 30 s` when checking a removed context | Harness deadline; the product hub allows at least 90 seconds. Later `page.state` failures and direct `Runtime.evaluate: no CDP reply within 30 s` occurred in that file. A reply shortly after the deadline was not established. |
-| Guard | `tabs.navigate: no hub reply within 30 s` | Harness deadline, with late completion unproven. |
-| Downloads | `Execution timed out after 30000 ms` opening a tab | Product cell budget; the reset explains missing variables in subsequent cells. This does not prove incorrect download assignment. |
-| Password manager, pause, replacement, sessions and smoke | `Execution timed out after 30000 ms` during initial tab creation or reading | Product cell budget, also observable outside tests. Subsequent missing bindings or incomplete session setup are dependent failures. |
-
-An independently reproduced product race affected reconnects: a native reply from a disconnected
-connection wrote its expected hub proof into the replacement connection's state. Completing the
-replacement's native reply first and the old reply second made the valid replacement fail authentication.
-The expected proof is scoped to its connection and obsolete answers are discarded. The browser
-regression holds both native replies, releases them in that order, waits for their HMAC operations,
-then authenticates and successfully requests `browser.info`. The one-challenge-per-connection rule
-and the 500 ms retry interval are unchanged. This establishes the race and its correction, not that
-it caused the loaded suite's first connection failure.
-
-The remaining failures are unresolved. They cannot be classified as environmental-only from these
-runs. Service-worker wake latency, native host spawn latency, and eventual completion of timed-out
-hub or Runtime operations remain unproven; no timeout was increased.
-
-### Installed Chrome full flow on 2026-10-31
-
-A throwaway script outside the repository ran the real extension code in headless installed Google
-Chrome 156.0.8078.74, before and after the pairing fix. It used `--remote-debugging-pipe`,
-`--enable-unsafe-extension-debugging` and `Extensions.loadUnpacked`, with `--use-mock-keychain` and
-`--disable-features=MacAppCodeSignClone`. A browser copy changed only the hub port to a free port,
-explicitly rejecting 47615. Setup wrote the test-owned native manifest and launcher into the temporary
-profile, pinning a temporary state directory. The manifest admitted the real pinned extension ID.
-
-Through MCP stdio, the extension authenticated to that isolated hub, created a tab on a local HTTP
-page, clicked its button with a locator and read back the changed button text. Both runs passed.
-The script sent `Browser.close`, waited for Chrome to exit and moved its profile, browser copy and
-state directory to Trash. It did not drive the user's profile, use the installed hub/state, or change
-real client registrations. This proves the isolated full flow in that installed Chrome build; it does
-not verify the user's existing profile or other browser products.

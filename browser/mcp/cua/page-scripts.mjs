@@ -355,8 +355,7 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
     const ids = el.getAttribute("aria-labelledby");
     if (ids) return ids.split(/\\s+/).map((id) => { const ref = el.getRootNode().getElementById?.(id) ?? el.ownerDocument.getElementById(id); return ref ? textOf(ref) : ""; }).join(" ");
     if (el.getAttribute("aria-label")) return el.getAttribute("aria-label");
-    const labels = el.labels ? [...el.labels].map(textOf).join(" ") : "";
-    return labels;
+    return el.labels ? [...el.labels].map(textOf).join(" ") : "";
   };
   // An icon-only control (an image or a labeled SVG and no text) is named by its icons' text alternatives.
   const iconName = (el) =>

@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { hubClient, startEnvironment, startSite, until } from "./harness.mjs";
+import { hubClient, startEnvironment, until } from "./harness.mjs";
 import { ignore } from "../browser/extension/shared.js";
 
 const GRACE_MS = 2_000;
@@ -13,7 +13,7 @@ let accepted = 0;
 
 before(async () => {
   env = await startEnvironment({ absentSessionGraceMs: GRACE_MS });
-  site = await startSite({
+  site = await env.site({
     "/": "<title>Page</title><button>Press</button>",
     "/accepted": (_req, res) => {
       accepted++;
@@ -27,32 +27,18 @@ before(async () => {
 
 after(async () => {
   await env?.close();
-  await site?.close();
 });
 
 // Opens the extension's popup page as a tab and clicks its button, the way the user does.
-async function clickPopupButton() {
-  const { cdp } = env.browser;
-  const { targetId } = await cdp.send("Target.createTarget", { url: `chrome-extension://${env.browser.extensionId}/popup.html` });
-  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-  const read = async (expression) => (await cdp.send("Runtime.evaluate", { expression, returnByValue: true }, sessionId)).result.value;
-  const before = await until(() => read("document.getElementById('toggle-label')?.textContent"), { message: "popup to render" });
-  await read("document.getElementById('toggle').click()");
-  const status = await until(
-    async () => {
-      const text = await read("document.getElementById('toggle-label').textContent");
-      return text !== before && text;
-    },
-    { message: "popup status to change" },
-  );
-  await cdp.send("Target.closeTarget", { targetId });
-  return status;
-}
+const clickPopupButton = () =>
+  env.inPopup(`import("./popup.js").then(async () => {
+    const label = document.getElementById("toggle-label"), before = label.textContent;
+    document.getElementById("toggle").click();
+    while (label.textContent === before) await new Promise((resolve) => setTimeout(resolve, 10));
+    return label.textContent;
+  })`);
 
-async function agentTabAttached(url) {
-  const { targetInfos } = await env.browser.cdp.send("Target.getTargets");
-  return targetInfos.find((target) => target.url === url)?.attached;
-}
+const agentTabAttached = async (url) => (await env.browser.pages()).find((page) => page.url === url)?.attached;
 
 test("pausing refuses agent requests and detaches from tabs until resumed", async () => {
   const url = `${site.origin}/`;
@@ -101,7 +87,10 @@ test("a session ended for its absence while paused that reconnects before the re
   }))`);
   const back = await hubClient(env.port, env.stateDir, { sessionId: first.sessionId });
   t.after(() => back.close());
-  await sleep(1_000);
+  // Forgotten at the reconnect, not only passed over at the resume: a left entry would announce tabs to
+  // close and could end the session when the service worker next starts.
+  const recorded = `chrome.storage.local.get("agentState").then(({ agentState }) => [...(agentState.pausedEnds ?? []), ...(agentState.absentEnds ?? [])].includes(${JSON.stringify(first.sessionId)}))`;
+  await until(async () => !(await env.inPopup(recorded)), { message: "the recorded end to be forgotten" });
   await setPaused(false);
   await sleep(1_500);
   assert.equal(await present(url), true, "the reconnected session's tab stays open after resume");
@@ -110,7 +99,7 @@ test("a session ended for its absence while paused that reconnects before the re
 // Holds the first call of chrome.storage.local[method] by the extension's end of a session
 // (endSessionNow) for which `holds`, an expression of the call's arguments `args`, is true, until
 // `release()`; so that the user and the hub can act while the extension ends a session.
-const holdSessionEnd = (method, holds) => env.holdCall(`chrome.storage.local.${method}`, `(${holds}) && stack.includes("endSessionNow")`, { timeoutMs: GRACE_MS + 15_000 });
+const holdSessionEnd = (t, method, holds) => env.holdCall(`chrome.storage.local.${method}`, `(${holds}) && stack.includes("endSessionNow")`, { t, timeoutMs: GRACE_MS + 15_000 });
 
 test("a session whose end is under way when the user pauses keeps its tabs until the user resumes", async (t) => {
   const client = await hubClient(env.port, env.stateDir);
@@ -118,8 +107,7 @@ test("a session whose end is under way when the user pauses keeps its tabs until
   const url = `${site.origin}/?pause-during-end`;
   const tab = await client.call("tabs.create", { url });
   // Holds the write that forgets this session's tab, the last step before the extension closes it.
-  const hold = await holdSessionEnd("set", `args[0].agentState && !args[0].agentState.tabs[${tab.id}]`);
-  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
+  const hold = await holdSessionEnd(t, "set", `args[0].agentState && !args[0].agentState.tabs[${tab.id}]`);
   const ending = client.call("session.end");
   await hold.held();
   await setPaused(true);
@@ -138,17 +126,13 @@ test("a tab that the agent is closing when the user pauses stays open", async (t
   const url = `${site.origin}/?close-during-pause`;
   const tab = await client.call("tabs.create", { url });
   // Holds the check of the session's ownership, after the request passed the check for a pause.
-  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "agentState" && stack.includes("tabs.close")`);
-  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
-  const closing = client.call("tabs.close", { tabId: tab.id }).then(
-    () => null,
-    (error) => error,
-  );
+  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "agentState" && stack.includes("tabs.close")`, { t });
+  const refused = assert.rejects(client.call("tabs.close", { tabId: tab.id }), /paused/);
   await hold.held();
   await setPaused(true);
   t.after(() => setPaused(false));
   await hold.release();
-  assert.match(String((await closing)?.message), /paused/);
+  await refused;
   await sleep(500);
   assert.equal(await present(url), true, "the tab stays open while paused");
   assert.equal(await agentTabAttached(url), false, "no debugger stays attached while paused");
@@ -160,17 +144,15 @@ test("a tab that the agent is closing when the user pauses gets no answer to a d
   const url = `${site.origin}/?dialog-during-pause`;
   const tab = await client.call("tabs.create", { url });
   // Holds the removal, after the close passed its last check.
-  const hold = await env.holdCall("chrome.tabs.remove", `args[0] === ${tab.id}`);
-  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
+  const hold = await env.holdCall("chrome.tabs.remove", `args[0] === ${tab.id}`, { t });
   const closing = client.call("tabs.close", { tabId: tab.id }).catch(ignore("the test looks at the dialog, not at how the close ends"));
   await hold.held();
   await setPaused(true);
   t.after(() => setPaused(false));
   // The page asks for a confirmation while its tab is being closed; accepting it would act on the page.
   const { cdp } = env.browser;
-  const { targetInfos } = await cdp.send("Target.getTargets");
-  const target = targetInfos.find((info) => info.url === url);
-  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+  const { targetId } = (await env.browser.pages()).find((page) => page.url === url);
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   await cdp.send("Runtime.evaluate", { expression: `setTimeout(() => confirm("Delete?") && fetch("/accepted"), 0)` }, sessionId);
   await sleep(1_000);
   assert.equal(accepted, 0, "the dialog was accepted while agents were paused");
@@ -191,8 +173,7 @@ test("a session ended for its absence while paused that is reported live as the 
     agentState: { ...agentState, pausedEnds: [...(agentState.pausedEnds ?? []), ${JSON.stringify(first.sessionId)}], absentEnds: [${JSON.stringify(first.sessionId)}] },
   }))`);
   // Holds the read with which the resume starts ending the session.
-  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "agentState" && stack.includes("endPausedEnds")`);
-  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
+  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "agentState" && stack.includes("endPausedEnds")`, { t });
   await setPaused(false);
   await hold.held();
   const back = await hubClient(env.port, env.stateDir, { sessionId: first.sessionId });
@@ -207,15 +188,11 @@ test("pausing ends a download wait in progress", async (t) => {
   const client = await hubClient(env.port, env.stateDir);
   t.after(() => client.close());
   const tab = await client.call("tabs.create", { url: `${site.origin}/?download-wait` });
-  // The outcome is caught at once, since the wait fails while the test is still pausing.
-  const waiting = client.call("downloads.wait", { tabId: tab.id, timeoutMs: 10_000 }).then(
-    () => null,
-    (error) => error,
-  );
+  const refused = assert.rejects(client.call("downloads.wait", { tabId: tab.id, timeoutMs: 10_000 }), /paused/);
   await sleep(500);
   await setPaused(true);
   t.after(() => setPaused(false));
-  assert.match(String((await waiting)?.message), /paused/);
+  await refused;
 });
 
 test("extension.reload is refused while paused", async (t) => {
@@ -252,8 +229,7 @@ test("a session that reconnects while its end for its absence is under way and t
   await next.js("await cua.getState();");
   const killed = nextHub;
   nextHub = next;
-  const hold = await holdSessionEnd("get", `args[0] === "agentState"`);
-  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
+  const hold = await holdSessionEnd(t, "get", `args[0] === "agentState"`);
   // The next session becomes the hub and reports only itself, so the first one is absent.
   killed.kill();
   // The grace period passes while agents run, so the extension starts ending the session.
@@ -279,8 +255,7 @@ test("a session reported live again while its end for its absence is saved keeps
   const next = await env.session();
   await next.js("await cua.getState();");
   // Holds the write that forgets the session's tab, after the end checked for a newer report.
-  const hold = await holdSessionEnd("set", `args[0].agentState && !args[0].agentState.tabs[${tab.id}]`);
-  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
+  const hold = await holdSessionEnd(t, "set", `args[0].agentState && !args[0].agentState.tabs[${tab.id}]`);
   // The next session becomes the hub and reports only itself, so the first one is absent.
   nextHub.kill();
   await hold.held();

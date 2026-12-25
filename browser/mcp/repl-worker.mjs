@@ -8,17 +8,16 @@ import { Repl } from "./repl.mjs";
 if (!threadPort) throw new Error("repl-worker.mjs runs in a worker thread that server.mjs starts");
 const parentPort = threadPort;
 
-/** @type {Repl | undefined} */
-let repl;
+const repl = new Repl();
 
 // Agent code can leave promises unhandled (an un-awaited call that later fails) or throw from a timer
 // callback; neither may end the worker, and the agent hears of it with the next output.
 process.on("unhandledRejection", (reason) => {
-  repl?.noteStrayError(reason);
+  repl.noteStrayError(reason);
   process.stderr.write(`[browser-control] Unhandled rejection: ${reason instanceof Error ? reason.stack : reason}\n`);
 });
 process.on("uncaughtException", (error) => {
-  repl?.noteStrayError(error);
+  repl.noteStrayError(error);
   process.stderr.write(`[browser-control] Uncaught exception in REPL code: ${error?.stack ?? error}\n`);
 });
 
@@ -27,8 +26,6 @@ process.removeAllListeners("warning");
 process.on("warning", (warning) => {
   if (warning.name !== "ExperimentalWarning") process.stderr.write(`${warning.stack ?? warning}\n`);
 });
-
-repl = new Repl();
 
 parentPort.on("message", (message) => {
   if (message.type === "run") {

@@ -39,12 +39,8 @@ const BLOB_ORIGIN_SCHEMES = new Set(["http:", "https:", "file:"]);
 // extension, so only absolute ones pass.
 /** @param {string} url */
 export function checkPageUrl(url) {
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error(`${name} lets agents open only absolute web addresses, not ${JSON.stringify(url)}`);
-  }
+  if (!URL.canParse(url)) throw new Error(`${name} lets agents open only absolute web addresses, not ${JSON.stringify(url)}`);
+  const parsed = new URL(url);
   const scheme = parsed.protocol;
   if (!AGENT_SCHEMES.has(scheme)) throw new Error(`${name} does not let agents open or use ${scheme} pages`);
   // The browser turns other about: addresses, such as about:settings, into its internal pages.
@@ -53,13 +49,7 @@ export function checkPageUrl(url) {
     // The parsed path, without the whitespace and tabs the browser drops too.
     const inner = parsed.pathname;
     if (inner.startsWith("null/")) return;
-    let innerScheme = null;
-    try {
-      innerScheme = new URL(inner).protocol;
-    } catch {
-      // Not an origin the browser makes; refused below.
-    }
-    if (!innerScheme || !BLOB_ORIGIN_SCHEMES.has(innerScheme)) throw new Error(`${name} lets agents open only blob addresses of web and file pages, not ${JSON.stringify(url)}`);
+    if (!URL.canParse(inner) || !BLOB_ORIGIN_SCHEMES.has(new URL(inner).protocol)) throw new Error(`${name} lets agents open only blob addresses of web and file pages, not ${JSON.stringify(url)}`);
   }
 }
 

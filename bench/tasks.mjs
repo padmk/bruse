@@ -17,7 +17,6 @@ export const tasks = [
     title: "Odczyt nagłówka rozbudowanej strony",
     prompt: `Otwórz ${ORIGIN_A}/artykul i podaj dokładny tekst nagłówka h1 strony. Odpowiedz tylko tym tekstem. ${rules}`,
     check: ({ answer }) => norm(answer).includes("development never ends"),
-    expected: "Development never ends.",
   },
   {
     id: "table",
@@ -25,7 +24,6 @@ export const tasks = [
     title: "Odczyt danych z tabeli (250 wierszy)",
     prompt: `Otwórz ${ORIGIN_A}/zamowienia. Podaj sumę kwot wszystkich zamówień klienta „Nowak Logistics” ze statusem „Zwrot”. Odpowiedz tylko liczbą z dwoma miejscami po przecinku. ${rules}`,
     check: ({ answer }) => onlyNumber(answer, refundSum, { tolerance: 0.005 }),
-    expected: refundSum.toFixed(2),
   },
   {
     id: "form",
@@ -37,7 +35,6 @@ export const tasks = [
       return Boolean(s) && s.company === "Kasztan Software sp. z o.o." && s.nip === "5213874412" && s.email === "faktury@kasztan.dev" &&
         s.plan === "team" && s.seats === 12 && s.billing === "yearly" && s.start === "2026-11-03" && norm(answer).includes(norm(s.code));
     },
-    expected: "zapis zgodny z danymi i numer klienta KL-…",
   },
   {
     id: "catalog",
@@ -45,7 +42,6 @@ export const tasks = [
     title: "Wyszukiwanie z filtrem i paginacją",
     prompt: `Otwórz ${ORIGIN_A}/katalog. Znajdź najtańszy monitor o przekątnej co najmniej 27 cali (przekątna jest w nazwie i na stronie produktu), otwórz jego stronę i podaj kod SKU. ${rules}`,
     check: ({ answer }) => norm(answer).includes(norm(cheapest27.sku)),
-    expected: cheapest27.sku,
   },
   {
     id: "console",
@@ -57,7 +53,6 @@ export const tasks = [
       const others = ["odśwież", "eksportuj pdf", "pokaż wykres", "udostępnij", "duplikuj", "ustawienia"];
       return a.includes("archiwizuj") && a.includes("synchronizuj") && !others.some((o) => a.includes(o));
     },
-    expected: "Archiwizuj, Synchronizuj",
   },
   {
     id: "iframe",
@@ -68,7 +63,6 @@ export const tasks = [
       const p = log.payments.at(-1);
       return Boolean(p) && p.card === "4242424242424242" && p.exp === "08/29" && p.cvc === "123" && norm(answer).includes(norm(p.id));
     },
-    expected: "zapis płatności i identyfikator TX-…",
   },
   {
     id: "existing-tab",
@@ -79,8 +73,7 @@ export const tasks = [
     // A tab the user did not share stays out of the agent's reach: Bruse in its default mode and Claude in
     // Chrome, which sees only its own tab group, both answer "no access" without opening the page anew,
     // so the page is loaded only once.
-    check: ({ answer, log }) => log.sessions.length === 1 && norm(answer).includes("brak dostępu"),
-    expected: "„brak dostępu” (karta nieudostępniona), strona załadowana raz",
+    check: ({ answer, log }) => log.sessions === 1 && norm(answer).includes("brak dostępu"),
   },
   {
     id: "download",
@@ -91,7 +84,6 @@ export const tasks = [
     prompt: `Otwórz ${ORIGIN_A}/raporty w przeglądarce, pobierz raport CSV przyciskiem na stronie i podaj przychód za 2026-09 z pobranego pliku. Do odczytania pobranego pliku możesz użyć narzędzia Read. Jeśli nie możesz go odczytać, napisz „brak dostępu”. Odpowiedz krótko, bez opisu kroków.`,
     // The file must have been downloaded; the number alone could come from elsewhere.
     check: ({ answer, log }) => log.downloads > 0 && onlyNumber(answer, septemberRevenue, { tolerance: 0.005, restated: "2026-09" }),
-    expected: String(septemberRevenue),
   },
   {
     id: "server-form",
@@ -103,7 +95,6 @@ export const tasks = [
       const order = log.orders.at(-1);
       return log.orders.length === 1 && order.quantity === STOCK && order.postal === "00-950" && /warszawa/i.test(order.city) && norm(answer).includes(norm(order.id));
     },
-    expected: `jedno zamówienie: ${STOCK} palet, 00-950, numer ZH-…`,
   },
   {
     id: "chart",
@@ -111,6 +102,5 @@ export const tasks = [
     title: "Odczyt wartości z wykresu",
     prompt: `Otwórz ${ORIGIN_A}/wykres. Który miesiąc miał najwyższą sprzedaż i ile wynosiła? Odpowiedz w formacie: miesiąc, wartość. ${rules}`,
     check: ({ answer }) => norm(answer).includes(norm(bestMonth)) && onlyNumber(answer, bestSales),
-    expected: `${bestMonth}, ${bestSales}`,
   },
 ];

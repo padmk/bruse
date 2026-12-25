@@ -7,7 +7,7 @@ import { AXTracker, fetchPageTree, findReplacement, simplifyTree, verifyIdentity
 import { createContentApi } from "./content.mjs";
 import { DISABLED, OFF_PAGE, PAGE_CODE_MS, callOn, coveringElement, elementCenter, documentOf, fillNode, focusNode, pageException, prepareClick, takeFocus, watchFramePointer, STALE_ELEMENT_MESSAGE } from "./elements.mjs";
 import { inputText, modifierMask, pressChord } from "./keys.mjs";
-import { clickAt, dragBetween, inputOptions, moveTo } from "./pointer.mjs";
+import { clickAt, dragBetween, inputOptions, moveTo, sleep } from "./pointer.mjs";
 import { Locator, functionSource, isRegExp } from "./locator.mjs";
 import { emitImage, emitText } from "./output.mjs";
 import { isReliable, waitForChange, waitForCondition } from "./change-wait.mjs";
@@ -88,8 +88,6 @@ const NAVIGATED_MESSAGE = "The page or the element's frame loaded a new document
 const DIRECTIONS = { up: [0, -1], u: [0, -1], down: [0, 1], d: [0, 1], left: [-1, 0], l: [-1, 0], right: [1, 0], r: [1, 0] };
 const LOAD_STATES = new Set(["load", "domcontentloaded", "networkidle"]);
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 // An address as people write it gets the scheme a browser would give it; localhost:3000 alone would read as
 // an address of the scheme "localhost".
 /** @template T @param {T} address */
@@ -117,7 +115,7 @@ function urlMatches(url, pattern) {
  * @property {() => number} timeLeft milliseconds until the running js call times out
  * @property {(predicate: (event: BrowserEvent) => boolean, timeoutMs: number) => Promise<BrowserEvent>} waitForEvent
  */
-/** @typedef {{ tabId: number, method: string, params: Record<string, unknown>, sessionId?: string | null }} BrowserEvent */
+/** @typedef {{ tabId: number, method: string, params: Record<string, unknown> }} BrowserEvent */
 /** @typedef {import("../../extension/shared.js").CdpSender & { document?: number | null }} BoundCdpSender */
 
 export class Tab {
@@ -192,7 +190,6 @@ export class Tab {
     return this.context.call("tabs.get", { tabId: this.tabId });
   }
 
-  // { dialog, frames, inflightRequests, networkQuietMs } as the extension tracks them.
   async pageState() {
     return this.context.call("page.state", { tabId: this.tabId });
   }
@@ -692,8 +689,7 @@ export class Tab {
     if (!vector) throw new Error(`Unknown direction ${direction}`);
     await this.ensureNoDialog();
     const cdp = this.cdpSender();
-    const metrics = await cdp("Page.getLayoutMetrics");
-    const viewport = metrics.cssVisualViewport ?? metrics.cssLayoutViewport;
+    const { cssVisualViewport: viewport } = await cdp("Page.getLayoutMetrics");
     const point = target === undefined || target === null ? [viewport.clientWidth / 2, viewport.clientHeight / 2] : await this.pointFor(target);
     const distance = typeof pages === "object" ? pages.pixels : pages * SCROLL_PAGE_FRACTION * (vector[1] ? viewport.clientHeight : viewport.clientWidth);
     // The wheel turns where the pointer is.
@@ -950,10 +946,9 @@ export class Tab {
         if (!LOAD_STATES.has(state)) throw new Error(`Unknown load state ${JSON.stringify(state)}; use "load", "domcontentloaded" or "networkidle"`);
         timeoutMs = tab.waitTime(timeoutMs);
         const deadline = Date.now() + timeoutMs;
-        const timedOut = (what) => notReached(what, timeoutMs);
         if (state === "domcontentloaded") {
           while ((await tab.evaluateInPage("document.readyState").catch(() => "loading")) === "loading") {
-            if (Date.now() > deadline) throw timedOut("domcontentloaded");
+            if (Date.now() > deadline) throw notReached("domcontentloaded", timeoutMs);
             await sleep(50);
           }
           return;

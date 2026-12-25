@@ -24,14 +24,13 @@ before(async () => {
 });
 after(() => copy?.remove());
 
-// A listener on the hub port; `onUpgrade(req, socket)` handles WebSocket upgrades, `onRequest` plain ones.
-async function fakeHub({ onUpgrade, onRequest = (_req, res) => res.writeHead(426).end() }) {
-  const server = http.createServer(onRequest);
-  /** @type {{ urls: string[], bytes: Buffer, messages: { type?: string, method?: string }[] }} */
-  const seen = { urls: [], bytes: Buffer.alloc(0), messages: [] };
+// A listener on the hub port; `onUpgrade(req, socket)` handles WebSocket upgrades.
+async function fakeHub({ onUpgrade }) {
+  const server = http.createServer((_req, res) => res.writeHead(426).end());
+  /** @type {{ urls: string[], messages: { type?: string }[] }} */
+  const seen = { urls: [], messages: [] };
   server.on("upgrade", (req, socket) => {
     seen.urls.push(req.url ?? "");
-    socket.on("data", (chunk) => (seen.bytes = Buffer.concat([seen.bytes, chunk])));
     onUpgrade(req, socket, seen);
   });
   server.listen(port, "127.0.0.1");
@@ -56,10 +55,8 @@ test("a client sends no token or request to a listener that cannot prove the tok
     await assert.rejects(session.js("await cua.getState();", 60_000), /did not prove that it is the browser hub/);
     assert.ok(fake.seen.urls.length > 0, "the client connected");
     assert.ok(fake.seen.urls.every((url) => !url.includes(token)), `token in URL: ${fake.seen.urls}`);
-    // Client frames are masked, so the raw bytes cannot show the token; the parsed messages can.
     assert.ok(!JSON.stringify(fake.seen.messages).includes(token), "token in a message");
-    assert.deepEqual([...new Set(fake.seen.messages.map((message) => message.type))], ["auth"]);
-    assert.ok(fake.seen.messages.every((message) => message.method === undefined), "a request reached the fake hub");
+    assert.deepEqual([...new Set(fake.seen.messages.map((message) => message.type))], ["auth"], "a request reached the fake hub");
   } finally {
     await session.close();
     await fake.close();

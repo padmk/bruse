@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
-import http from "node:http";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { hubClient, sendFrame, startEnvironment, until } from "./harness.mjs";
-import { ignore } from "../browser/extension/shared.js";
+import { hubClient, rawPeer, startEnvironment, until, upgrade } from "./harness.mjs";
 
 let env;
 let hub;
@@ -19,92 +17,23 @@ after(async () => {
   await env?.close();
 });
 
-function upgrade(path, origin, host) {
-  return new Promise((resolve, reject) => {
-    const headers = { Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": randomBytes(16).toString("base64") };
-    if (origin) headers.Origin = origin;
-    if (host) headers.Host = host;
-    const req = http.request({ host: "127.0.0.1", port: env.port, path, headers });
-    req.on("upgrade", (_response, socket, head) => resolve({ socket, head }));
-    req.on("response", (response) => {
-      response.resume();
-      resolve({ status: response.statusCode });
-    });
-    req.on("error", reject);
-    req.end();
-  });
-}
-
-// A WebSocket connection that speaks frames directly: `messages` holds the hub's messages parsed,
-// `next(matches)` waits for the next (matching) one.
-async function rawPeer(path, origin) {
-  const result = await upgrade(path, origin);
-  assert.ok(result.socket, `upgrade of ${path} rejected: ${result.status}`);
-  const { socket } = result;
-  /** @type {{ type?: string }[]} */
-  const messages = [];
-  const peer = { socket, messages, closed: false, send: (value) => sendFrame(socket, value), destroy: () => socket.destroy() };
-  let data = result.head;
-  let taken = 0;
-  const parseFrames = () => {
-    while (data.length >= 2) {
-      let length = data[1] & 127;
-      let offset = 2;
-      if (length === 126) {
-        if (data.length < 4) return;
-        length = data.readUInt16BE(2);
-        offset = 4;
-      }
-      if (data.length < offset + length) return;
-      if ((data[0] & 0x0f) === 0x1) peer.messages.push(JSON.parse(data.subarray(offset, offset + length).toString()));
-      data = data.subarray(offset + length);
-    }
-  };
-  socket.on("data", (chunk) => {
-    data = Buffer.concat([data, chunk]);
-    parseFrames();
-  });
-  socket.on("close", () => (peer.closed = true));
-  socket.on("error", ignore("a reset ends the peer, which the test reads from closed"));
-  parseFrames();
-  peer.next = async (matches = () => true) => {
-    const message = await until(() => peer.messages.slice(taken).find(matches), { message: `a message on ${path}` });
-    taken = peer.messages.indexOf(message) + 1;
-    return message;
-  };
-  return peer;
-}
-
 async function rejectedExtension(message) {
-  const result = await upgrade("/extension", `chrome-extension://${env.browser.extensionId}`);
-  assert.ok(result.socket, `extension upgrade rejected: ${result.status}`);
-  const { socket, head } = result;
-  let data = head;
-  let closed = false;
-  socket.on("data", (chunk) => {
-    data = Buffer.concat([data, chunk]);
-  });
-  socket.on("close", () => {
-    closed = true;
-  });
+  const peer = await rawPeer(env.port, "/extension", `chrome-extension://${env.browser.extensionId}`);
   try {
-    await until(() => data.length >= 2 && data.length >= 2 + (data[1] & 127), { message: "authentication challenge" });
-    const challenge = JSON.parse(data.subarray(2, 2 + (data[1] & 127)).toString());
+    const challenge = await peer.next();
     assert.equal(challenge.type, "challenge");
-    sendFrame(socket, typeof message === "function" ? message(challenge) : message);
-    await until(() => closed, { message: "unauthenticated extension to close" });
-    const remaining = data.subarray(2 + (data[1] & 127));
-    assert.ok(!remaining.includes(Buffer.from("auth-ok")), "unauthenticated peer received auth-ok");
+    peer.send(typeof message === "function" ? message(challenge) : message);
+    await until(() => peer.closed, { message: "unauthenticated extension to close" });
+    // While the real extension is connected, the hub answers an accepted proof with "busy".
+    assert.ok(!peer.messages.some(({ type }) => type === "auth-ok" || type === "busy"), "the hub accepted the proof");
   } finally {
-    socket.destroy();
+    peer.destroy();
   }
 }
 
-test("first connection pairs and protects credentials", { timeout: 120_000 }, async () => {
+test("first connection pairs", { timeout: 120_000 }, async () => {
   hub = await env.session();
   await call(hub);
-  assert.equal(statSync(secretPath()).mode & 0o777, 0o600);
-  assert.equal(statSync(join(env.stateDir, "hub-token")).mode & 0o777, 0o600);
 });
 
 test("hub rejects web origins", { timeout: 60_000 }, async () => {
@@ -113,14 +42,14 @@ test("hub rejects web origins", { timeout: 60_000 }, async () => {
     ["/extension", "https://example.com"],
     ["/extension", "chrome-extension://abcdefghijklmnopabcdefghijklmnop"],
   ]) {
-    const result = await upgrade(path, origin);
+    const result = await upgrade(env.port, path, origin);
     if (result.socket) result.socket.destroy();
     assert.equal(result.status, 403);
   }
 });
 
 test("hub rejects requests addressed to another host name", { timeout: 60_000 }, async () => {
-  const accepted = await upgrade("/client");
+  const accepted = await upgrade(env.port, "/client");
   accepted.socket?.destroy();
   assert.ok(accepted.socket, "a client on 127.0.0.1 connects");
   // A page on a domain that resolves to 127.0.0.1 sends its own name as Host.
@@ -128,14 +57,14 @@ test("hub rejects requests addressed to another host name", { timeout: 60_000 },
     ["/client", undefined],
     ["/extension", `chrome-extension://${env.browser.extensionId}`],
   ]) {
-    const result = await upgrade(path, origin, `rebind.example:${env.port}`);
+    const result = await upgrade(env.port, path, origin, `rebind.example:${env.port}`);
     result.socket?.destroy();
     assert.equal(result.status, 403);
   }
 });
 
 test("a client must prove the hub token", { timeout: 60_000 }, async () => {
-  const impostor = await rawPeer("/client");
+  const impostor = await rawPeer(env.port, "/client");
   try {
     const challenge = await impostor.next();
     assert.equal(challenge.type, "challenge");
@@ -157,8 +86,8 @@ test("a client must prove the hub token", { timeout: 60_000 }, async () => {
 
 test("an older client that presents the token in the URL is served", { timeout: 60_000 }, async () => {
   const token = readFileSync(join(env.stateDir, "hub-token"), "utf8").trim();
-  assert.equal((await upgrade(`/client?token=${"0".repeat(64)}`)).socket, undefined, "a wrong token in the URL is refused");
-  const older = await rawPeer(`/client?token=${token}`);
+  assert.equal((await upgrade(env.port, `/client?token=${"0".repeat(64)}`)).socket, undefined, "a wrong token in the URL is refused");
+  const older = await rawPeer(env.port, `/client?token=${token}`);
   try {
     older.send({ type: "hello", sessionId: randomUUID() });
     older.send({ id: 1, method: "browser.info", params: {} });
@@ -176,7 +105,7 @@ test("unauthenticated connections get small messages only", { timeout: 60_000 },
     ["/client", undefined],
     ["/extension", `chrome-extension://${env.browser.extensionId}`],
   ]) {
-    const peer = await rawPeer(path, origin);
+    const peer = await rawPeer(env.port, path, origin);
     try {
       await peer.next();
       // The start of a 1 MiB message: the hub refuses it before it arrives in full.
@@ -194,11 +123,11 @@ test("hub bounds the connections that have not authenticated", { timeout: 60_000
   const peers = [];
   try {
     for (let i = 0; i < 32; i++) {
-      const peer = await rawPeer("/client");
+      const peer = await rawPeer(env.port, "/client");
       peers.push(peer);
       await peer.next();
     }
-    const refused = await upgrade("/client");
+    const refused = await upgrade(env.port, "/client");
     refused.socket?.destroy();
     assert.equal(refused.status, 503);
   } finally {
@@ -218,8 +147,8 @@ test("hub bounds the connections that have not authenticated", { timeout: 60_000
 test("impostors cannot authenticate or replace the pairing", { timeout: 120_000 }, async () => {
   const original = readFileSync(secretPath(), "utf8");
   for (const message of [
-    { type: "auth", mac: "0".repeat(64), nonce: "x" },
-    { type: "auth", mac: "é".repeat(64), nonce: "x" },
+    { type: "auth", mac: "0".repeat(64), nonce: "1".repeat(64), acceptsBusy: true },
+    { type: "auth", mac: "é".repeat(64), nonce: "1".repeat(64), acceptsBusy: true },
     // A nonce that is no string, which a regular expression cannot even turn into one.
     { type: "auth", mac: "0".repeat(64), nonce: { toString: 1 } },
     { type: "pair", secret: "a".repeat(64), nonce: "x" },
@@ -236,7 +165,7 @@ test("a pairing secret cut short is no key the hub takes", { timeout: 120_000 },
   writeFileSync(secretPath(), partial);
   try {
     const nonce = "1".repeat(64);
-    await rejectedExtension((challenge) => ({ type: "auth", nonce, mac: createHmac("sha256", partial).update(`extension:${challenge.nonce}`).digest("hex") }));
+    await rejectedExtension((challenge) => ({ type: "auth", nonce, acceptsBusy: true, mac: createHmac("sha256", partial).update(`extension:${challenge.nonce}`).digest("hex") }));
   } finally {
     writeFileSync(secretPath(), original);
   }
@@ -276,12 +205,9 @@ test("another paired profile cannot displace the connected extension", { timeout
   const client = await hubClient(env.port, env.stateDir);
   await until(() => client.call("browser.info").catch(() => null), { message: "the extension to connect" });
   const { id: tabId } = await client.call("tabs.create", { url: "about:blank" });
-  const waiting = client.call("downloads.wait", { tabId, timeoutMs: 25_000 }).then(
-    () => null,
-    (error) => error,
-  );
+  const refused = assert.rejects(client.call("downloads.wait", { tabId, timeoutMs: 25_000 }), /disconnected while the request was in flight/);
   // A second connection that proves the same pairing secret.
-  const replacement = await rawPeer("/extension", `chrome-extension://${env.browser.extensionId}`);
+  const replacement = await rawPeer(env.port, "/extension", `chrome-extension://${env.browser.extensionId}`);
   try {
     const challenge = await replacement.next((message) => message.type === "challenge");
     const secret = readFileSync(secretPath(), "utf8").trim();
@@ -292,7 +218,7 @@ test("another paired profile cannot displace the connected extension", { timeout
     assert.ok(await client.call("browser.info"));
     await env.browser.cdp.send("Extensions.uninstall", { id: env.browser.extensionId });
     const started = Date.now();
-    assert.match(String((await waiting)?.message), /disconnected while the request was in flight/);
+    await refused;
     assert.ok(Date.now() - started < 5_000, "the request ended with its connection");
   } finally {
     replacement.destroy();

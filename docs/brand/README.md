@@ -8,11 +8,11 @@ The pink hat identifies the crew working behind the browser tabs. Keep the tilt 
 
 | Expression | When it appears | What the user can check |
 | --- | --- | --- |
-| Smile | The local hub is connected | **Connected** in the header |
+| Smile | The hub is connected, or no agent session has started yet | **Connected** or **Idle** in the header |
 | Looking to the side | An agent owns an open tab | The expression indicates ownership. The agent may be idle. |
-| Waving | A tab needs a person | **Waiting for you**, the reason, the site and the tab action |
+| Waving | A tab needs a person, or another browser or profile holds the connection | **Waiting for you**, the reason, the site and the tab action, or **Waiting** in the header |
 | Eyes closed | The user has paused agents | **Paused** and **Resume agents** |
-| Surprised | No authenticated hub is connected | **Offline** and a hint to start an agent session |
+| Surprised | Pairing failed | **Pairing failed** and the command to run |
 
 Pause takes priority. Pending requests stay visible during a pause. The toolbar uses the small icon with a numeric badge for requests or a pause mark. Never rely on colour or the expression alone.
 

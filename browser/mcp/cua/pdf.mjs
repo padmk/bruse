@@ -57,11 +57,6 @@ export async function printPdf(tab, options) {
     }
     throw error;
   });
-  if (typeof data !== "string") throw new Error("The browser did not return PDF data");
   checkPdfSize(data);
-  const bytes = Buffer.from(data, "base64");
-  if (bytes.toString("ascii", 0, 5) !== "%PDF-" || !bytes.subarray(-32).toString("ascii").trimEnd().endsWith("%%EOF")) {
-    throw new Error("The browser did not return a complete PDF");
-  }
-  return new Uint8Array(bytes);
+  return new Uint8Array(Buffer.from(data, "base64"));
 }

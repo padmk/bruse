@@ -6,16 +6,15 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isDevelopmentFile } from "./lib.mjs";
+import { isDevelopmentFile, moveToTrash } from "./lib.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { name, version, homepage_url: homepage } = JSON.parse(readFileSync(join(root, "browser", "extension", "manifest.json"), "utf8"));
 const bundleName = `${name}-${version}`;
 const stage = join(tmpdir(), `package-${process.pid}`, bundleName);
-const skip = (path) => !isDevelopmentFile(path) && !path.endsWith("icon-source.png");
 
 mkdirSync(stage, { recursive: true });
-cpSync(join(root, "browser"), join(stage, "browser"), { recursive: true, filter: skip });
+cpSync(join(root, "browser"), join(stage, "browser"), { recursive: true, filter: (path) => !isDevelopmentFile(path) });
 // Every installer module except this build script, so a module that the installer starts to import
 // is never left out.
 for (const file of readdirSync(join(root, "installer"))) if (file.endsWith(".mjs") && file !== "package.mjs") cpSync(join(root, "installer", file), join(stage, "installer", file));
@@ -39,6 +38,6 @@ writeFileSync(join(stage, "CLAUDE.md"), "@AGENTS.md\n");
 const dist = join(root, "dist");
 mkdirSync(dist, { recursive: true });
 const zip = join(dist, `${bundleName}.zip`);
-if (existsSync(zip)) execFileSync("osascript", ["-e", `tell application "Finder" to delete (POSIX file ${JSON.stringify(zip)} as alias)`]);
+if (existsSync(zip)) moveToTrash(zip);
 execFileSync("ditto", ["-c", "-k", "--norsrc", "--noextattr", "--noqtn", "--keepParent", stage, zip]);
 console.log(zip);

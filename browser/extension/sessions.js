@@ -9,7 +9,7 @@ import { isKeptMark as isKept, loadAgentState as load, saveAgentState as save, u
 import { anyoneMayAccess } from "./access.js";
 import { closeTab, detach, forgetEmulation, onAgentPress, onCdpEvent, sinceAgentInput } from "./cdp.js";
 import { PAUSED_ERROR, isPaused, onPausedChange } from "./pause.js";
-import { AGENT_INPUT_WINDOW_MS, FRONT_INPUT_WINDOW_MS, ignore, logFailure } from "./shared.js";
+import { AGENT_INPUT_WINDOW_MS, FRONT_INPUT_WINDOW_MS, errorMessage, ignore, logFailure } from "./shared.js";
 
 /** @typedef {import("./agent-state.js").AgentState} AgentState */
 /** @typedef {import("./shared.js").AgentTabEntry} AgentTabEntry */
@@ -20,21 +20,6 @@ import { AGENT_INPUT_WINDOW_MS, FRONT_INPUT_WINDOW_MS, ignore, logFailure } from
 
 const GROUP_TITLE = chrome.runtime.getManifest().name;
 const GROUP_COLOR = "grey";
-
-/** @param {unknown} error */
-function errorMessage(error) {
-  return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * The list as a non-empty tuple, or null when it is empty, for the tab APIs that take one.
- * @template T
- * @param {T[]} list
- * @returns {[T, ...T[]] | null}
- */
-function nonEmpty(list) {
-  return list.length ? [list[0], ...list.slice(1)] : null;
-}
 
 // Read-modify-write operations on the state run one at a time so concurrent requests do not
 // overwrite each other's changes.
@@ -190,8 +175,7 @@ export function agentOpenerChain(tabId) {
 // A tab that turned into a download closes at once; its download is matched to it a moment later (see
 // downloads.js), so its openers stay known for a while. Tab IDs are not reused.
 const REMOVED_TAB_MEMORY_MS = 10_000;
-// The session each tab opened from an agent's input was given, kept for a while after the tab closes:
-// a popup that turns into a download closes before its download is matched (see downloads.js).
+// The session each tab opened from an agent's input was given, kept as long.
 /** @type {Map<number, string>} */
 const openedFor = new Map(); // tab id -> session id
 
@@ -250,7 +234,7 @@ async function recordOpenedTab({ sourceTabId, tabId, url }) {
   if (clicked && newTabClicks.get(sourceTabId) === clicked) newTabClicks.delete(sourceTabId);
   const byAgent = recentInput && Boolean(reported ?? clicked);
   // The session recorded with the page's report; an opening it could not attribute has no owner.
-  const reportedSession = (reported ?? clicked)?.sessionId ?? null;
+  const sessionId = (reported ?? clicked)?.sessionId ?? null;
   if (byAgent) {
     agentAncestorsOf.set(tabId, [sourceTabId, ...agentOpenerChain(sourceTabId)].slice(0, 8));
     openedAt.set(tabId, clickedAt);
@@ -261,7 +245,6 @@ async function recordOpenedTab({ sourceTabId, tabId, url }) {
         const state = await load();
         const open = await chrome.tabs.get(tabId).then(() => true, () => false);
         if (!open) openedAt.delete(tabId);
-        const sessionId = reportedSession;
         if (!sessionId || state.tabs[tabId]) {
           if (!open) forgetRemovedTabLater(tabId);
           return null;
@@ -464,7 +447,6 @@ async function agentGroup(windowId, state) {
 // forgotten at once, so it may open tabs again.
 const MAX_ENDED_SESSIONS = 200;
 /** @typedef {"explicit" | "absent"} EndCause */
-// The keys are session IDs as requests carry them: null for a request from a client that named no session.
 /** @type {Map<string | null, EndCause>} */
 const endedSessions = new Map(); // session id -> cause
 /** @type {Map<string | null, number>} */
@@ -562,17 +544,6 @@ async function closeTabs(tabIds, check) {
     }
   }
   return { closed, open, error, refusedForPause };
-}
-
-/**
- * createAgentTabs for one tab, which `create()` resolves with.
- * @param {string | null} sessionId
- * @param {() => Promise<chrome.tabs.Tab>} create
- * @returns {Promise<chrome.tabs.Tab>}
- */
-export async function createAgentTab(sessionId, create) {
-  const [tab] = await createAgentTabs(sessionId, async () => [await create()]);
-  return tab;
 }
 
 /**
@@ -674,9 +645,7 @@ export function endSession(sessionId) {
  */
 async function endSessionNow(sessionId, cause, superseded = () => false) {
   rememberEnded(sessionId, cause);
-  const forget = () => {
-    if (endedSessions.get(sessionId) === cause) endedSessions.delete(sessionId);
-  };
+  const forget = () => endedSessions.delete(sessionId);
   const state = await load();
   // A tab the user took is kept like a marked one.
   /** @type {Set<number>} */
@@ -765,8 +734,7 @@ async function endSessionNow(sessionId, cause, superseded = () => false) {
     if (groupId === undefined) continue;
     const members = (await chrome.tabs.query({ groupId })).flatMap((tab) => (tab.id === undefined ? [] : [tab.id]));
     if (members.some((id) => live.has(id))) continue;
-    const strays = nonEmpty(members.filter((id) => !toClose.includes(id)));
-    if (strays) await chrome.tabs.ungroup(strays).catch(ignore("strays that closed or left the group need no ungrouping"));
+    await Promise.all(members.map((id) => chrome.tabs.ungroup(id).catch(ignore("a stray that closed or left the group needs no ungrouping"))));
   }
   if (open.length) {
     throw new Error(

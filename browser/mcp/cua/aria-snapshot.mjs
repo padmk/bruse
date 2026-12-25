@@ -6,7 +6,6 @@ import { clip, property, simplifyTree } from "./ax-tree.mjs";
 const MAX_LINES = 5000;
 // Chrome's internal roles mapped to ARIA roles; roles in FLATTENED only pass their children through.
 const ROLES = {
-  StaticText: "text",
   Iframe: "iframe",
   IframePresentational: "iframe",
   image: "img",

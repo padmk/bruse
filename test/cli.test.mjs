@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, readFileSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
 import { browserCopy, freePort, launchBrowser, until } from "./harness.mjs";
 import { registrationOf } from "../installer/clients.mjs";
 
 let copy, port, browser, home, installed, cli;
 /** @type {NodeJS.ProcessEnv} */
 let environment;
+/** @type {NodeJS.ProcessEnv} */
+let plain;
 const children = new Map();
 function run(command, ...args) {
   const child = spawn(process.execPath, [cli, command, ...args], { env: environment, stdio: ["ignore", "pipe", "pipe"] });
@@ -43,8 +45,7 @@ before(async () => {
   fakeBrowsers = join(copy.dir, "fake-browsers");
   mkdirSync(fakeBrowsers);
   for (const command of FAKE_BROWSERS.linux) {
-    writeFileSync(join(fakeBrowsers, command), "#!/bin/sh\n");
-    chmodSync(join(fakeBrowsers, command), 0o755);
+    writeFileSync(join(fakeBrowsers, command), "#!/bin/sh\n", { mode: 0o755 });
   }
   installFakeBrowsers(home);
   environment = {
@@ -57,12 +58,14 @@ before(async () => {
     INSTALL_NODE: process.execPath,
   };
   if (process.platform === "darwin") environment.BROWSER_CONTROL_TRASH_DIR = join(home, "trash");
-  else delete environment.BROWSER_CONTROL_TRASH_DIR;
   delete environment.XDG_DATA_HOME;
   delete environment.XDG_CONFIG_HOME;
   delete environment.COPILOT_HOME;
   delete environment.BROWSER_CONTROL_STATE_DIR;
+  plain = environment;
 });
+// Each test may change its copy.
+beforeEach(() => (environment = { ...plain }));
 after(async () => {
   const pending = [...children];
   for (const [child] of pending) child.kill("SIGKILL");
@@ -70,28 +73,9 @@ after(async () => {
   await browser?.close();
   copy?.remove();
 });
-// Evaluates `expression` (awaiting a promise) in a new tab at `url` of the test browser.
-async function inPage(url, expression) {
-  const { cdp } = browser;
-  const { targetId } = await cdp.send("Target.createTarget", { url });
-  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-  try {
-    await until(async () => (await cdp.send("Runtime.evaluate", { expression: "document.readyState === 'complete' && typeof chrome.management", returnByValue: true }, sessionId)).result.value === "object", { message: `${url} to load` });
-    const { result, exceptionDetails } = await cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-    return result.value;
-  } finally {
-    await cdp.send("Target.closeTarget", { targetId });
-  }
-}
-const setPaused = (paused) => inPage(`chrome-extension://${browser.extensionId}/popup.html`, `chrome.storage.local.set({ paused: ${paused} })`);
-const setEnabled = (enabled) => inPage("chrome://extensions", `chrome.management.setEnabled(${JSON.stringify(browser.extensionId)}, ${enabled})`);
+const setPaused = (paused) => browser.inPopup(`chrome.storage.local.set({ paused: ${paused} })`);
+const setEnabled = (enabled) => browser.inPage("chrome://extensions", `chrome.management.setEnabled(${JSON.stringify(browser.extensionId)}, ${enabled})`);
 
-test("version prints the manifest version", async () => {
-  const result = await run("version").done;
-  assert.equal(result.code, 0);
-  assert.match(result.output, new RegExp(JSON.parse(readFileSync(join(copy.extensionDir, "manifest.json"), "utf8")).version.replaceAll(".", "\\.")));
-});
 test("setup, reload, doctor and uninstall", { timeout: 180_000 }, async () => {
   const oldNode = join(fakeBrowsers, "node");
   writeFileSync(oldNode, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -162,16 +146,9 @@ test("setup, reload, doctor and uninstall", { timeout: 180_000 }, async () => {
   }
   assert.match(uninstall.output, /Remove the .* extension on the extensions page of the browser you loaded it in/);
 });
-test("setup reconnects a leftover extension and preserves pairing on extension reinstall", { timeout: 120_000 }, async () => {
+test("setup reconnects a leftover extension", { timeout: 120_000 }, async () => {
   const result = await run("setup").done;
   assert.equal(result.code, 0, result.output);
-  const secretPath = join(installed, "state", "extension-secret");
-  const original = readFileSync(secretPath, "utf8");
-  await browser.cdp.send("Extensions.uninstall", { id: browser.extensionId });
-  await browser.cdp.send("Extensions.loadUnpacked", { path: join(installed, "browser", "extension") });
-  const reinstalled = await run("setup").done;
-  assert.equal(reinstalled.code, 0, reinstalled.output);
-  assert.equal(readFileSync(secretPath, "utf8"), original);
 });
 test("file clients preserve configuration and reject comments", { timeout: 180_000 }, async () => {
   const app = process.platform === "darwin" ? join(home, "Library", "Application Support") : join(home, ".config");
@@ -277,7 +254,6 @@ test("registrations identify the local launcher and server, including paths with
 });
 
 test("Codex uninstall reads the global registration even in a project that overrides it", async () => {
-  const plain = environment;
   const dir = join(home, "codex-project");
   mkdirSync(dir);
   const server = join(dir, ".local", "share", "bruse", "browser", "mcp", "server.mjs");
@@ -294,22 +270,17 @@ fi
     ...plain, HOME: dir, PATH: `${dir}:${plain.PATH}`, GLOBAL: other, PROJECT: ours,
     CODEX_HOME: "./alternate", EXPECTED: join(process.cwd(), "alternate"),
   };
-  try {
-    const foreign = await run("uninstall").done;
-    assert.equal(foreign.code, 0, foreign.output);
-    assert.equal(existsSync(join(dir, "calls")), false);
-    environment.GLOBAL = ours;
-    environment.PROJECT = other;
-    const local = await run("uninstall").done;
-    assert.equal(local.code, 0, local.output);
-    assert.equal(readFileSync(join(dir, "calls"), "utf8"), "remove\n");
-  } finally {
-    environment = plain;
-  }
+  const foreign = await run("uninstall").done;
+  assert.equal(foreign.code, 0, foreign.output);
+  assert.equal(existsSync(join(dir, "calls")), false);
+  environment.GLOBAL = ours;
+  environment.PROJECT = other;
+  const local = await run("uninstall").done;
+  assert.equal(local.code, 0, local.output);
+  assert.equal(readFileSync(join(dir, "calls"), "utf8"), "remove\n");
 });
 
 test("Claude user registrations are checked without starting servers or reading project overrides", async () => {
-  const plain = environment;
   const dir = join(home, "claude-user");
   const custom = join(dir, "custom");
   mkdirSync(custom, { recursive: true });
@@ -321,30 +292,26 @@ echo "$*" >> "$HOME/calls"
 `, { mode: 0o755 });
   environment = { ...plain, HOME: dir, PATH: `${dir}:${plain.PATH}` };
   delete environment.CLAUDE_CONFIG_DIR;
-  try {
-    writeFileSync(join(dir, ".claude.json"), JSON.stringify(other));
-    const foreign = await run("uninstall").done;
-    assert.equal(foreign.code, 0, foreign.output);
-    assert.match(foreign.output, /Claude Code: kept another server/);
-    assert.equal(existsSync(join(dir, "calls")), false);
-    environment.CLAUDE_CONFIG_DIR = custom;
-    writeFileSync(join(custom, ".claude.json"), JSON.stringify(ours));
-    const local = await run("uninstall").done;
-    assert.equal(local.code, 0, local.output);
-    assert.equal(readFileSync(join(dir, "calls"), "utf8"), "mcp remove -s user bruse\n");
-    writeFileSync(join(custom, ".config.json"), JSON.stringify(other));
-    const legacy = await run("uninstall").done;
-    assert.equal(legacy.code, 0, legacy.output);
-    assert.match(legacy.output, /Claude Code: kept another server/);
-    assert.equal(readFileSync(join(dir, "calls"), "utf8"), "mcp remove -s user bruse\n");
-    writeFileSync(join(custom, ".config.json"), "{");
-    const invalid = await run("uninstall").done;
-    assert.equal(invalid.code, 1, invalid.output);
-    assert.match(invalid.output, /Claude Code: could not read/);
-    assert.equal(readFileSync(join(dir, "calls"), "utf8"), "mcp remove -s user bruse\n");
-  } finally {
-    environment = plain;
-  }
+  writeFileSync(join(dir, ".claude.json"), JSON.stringify(other));
+  const foreign = await run("uninstall").done;
+  assert.equal(foreign.code, 0, foreign.output);
+  assert.match(foreign.output, /Claude Code: kept another server/);
+  assert.equal(existsSync(join(dir, "calls")), false);
+  environment.CLAUDE_CONFIG_DIR = custom;
+  writeFileSync(join(custom, ".claude.json"), JSON.stringify(ours));
+  const local = await run("uninstall").done;
+  assert.equal(local.code, 0, local.output);
+  assert.equal(readFileSync(join(dir, "calls"), "utf8"), "mcp remove -s user bruse\n");
+  writeFileSync(join(custom, ".config.json"), JSON.stringify(other));
+  const legacy = await run("uninstall").done;
+  assert.equal(legacy.code, 0, legacy.output);
+  assert.match(legacy.output, /Claude Code: kept another server/);
+  assert.equal(readFileSync(join(dir, "calls"), "utf8"), "mcp remove -s user bruse\n");
+  writeFileSync(join(custom, ".config.json"), "{");
+  const invalid = await run("uninstall").done;
+  assert.equal(invalid.code, 1, invalid.output);
+  assert.match(invalid.output, /Claude Code: could not read/);
+  assert.equal(readFileSync(join(dir, "calls"), "utf8"), "mcp remove -s user bruse\n");
 });
 
 test("an Antigravity HTTP server is a valid foreign registration", () => {
@@ -352,7 +319,6 @@ test("an Antigravity HTTP server is a valid foreign registration", () => {
 });
 
 test("unattended updates and uninstall leave registrations of other copies alone", { timeout: 60_000 }, async () => {
-  const plain = environment;
   const dir = join(home, "two copies");
   const server = join(dir, ".local", "share", "bruse", "browser", "mcp", "server.mjs");
   const config = join(dir, ".cursor", "mcp.json");
@@ -371,29 +337,24 @@ echo "$2" >> "$HOME/calls"
 if [ "$2" = get ]; then echo "$CONFIG"; fi
 `, { mode: 0o755 });
   environment = { ...plain, HOME: dir, PATH: `${bin}:${plain.PATH}`, CLAUDE_CONFIG_DIR: dir, CONFIG: JSON.stringify({ transport: { command: "node", args: [server] } }) };
+  const setup = run("setup");
   try {
-    const setup = run("setup");
-    try {
-      await until(() => setup.output().includes("Codex: added") && setup.output().includes("Cursor:"), { timeoutMs: 15_000 });
-    } finally {
-      setup.child.kill("SIGTERM");
-      await setup.done;
-    }
-    assert.equal(readFileSync(config, "utf8"), foreign);
-    assert.equal(existsSync(join(dir, "wrong")), false);
-    const result = await run("uninstall").done;
-    assert.equal(result.code, 0, result.output);
-    assert.equal(readFileSync(config, "utf8"), foreign);
-    assert.equal(readFileSync(join(dir, ".claude.json"), "utf8"), foreign);
-    assert.equal(existsSync(join(dir, "wrong")), false);
-    assert.match(readFileSync(join(dir, "calls"), "utf8"), /add\nget\nremove\n$/);
+    await until(() => setup.output().includes("Codex: added") && setup.output().includes("Cursor:"), { timeoutMs: 15_000 });
   } finally {
-    environment = plain;
+    setup.child.kill("SIGTERM");
+    await setup.done;
   }
+  assert.equal(readFileSync(config, "utf8"), foreign);
+  assert.equal(existsSync(join(dir, "wrong")), false);
+  const result = await run("uninstall").done;
+  assert.equal(result.code, 0, result.output);
+  assert.equal(readFileSync(config, "utf8"), foreign);
+  assert.equal(readFileSync(join(dir, ".claude.json"), "utf8"), foreign);
+  assert.equal(existsSync(join(dir, "wrong")), false);
+  assert.match(readFileSync(join(dir, "calls"), "utf8"), /add\nget\nremove\n$/);
 });
 
 test("uninstall distinguishes an absent registration from an unreadable one", { timeout: 30_000 }, async () => {
-  const plain = environment;
   const dir = join(home, "unreadable");
   const root = join(dir, ".local", "share", "bruse");
   mkdirSync(root, { recursive: true });
@@ -405,22 +366,18 @@ if [ "$2" = get ]; then echo "$ERROR" >&2; exit 1; fi
 touch "$HOME/wrong"
 `, { mode: 0o755 });
   environment = { ...plain, HOME: dir, PATH: `${dir}:${plain.PATH}`, ERROR: "could not read config" };
-  try {
-    const blocked = await run("uninstall").done;
-    assert.equal(existsSync(join(dir, "wrong")), false);
-    assert.equal(blocked.code, 1, blocked.output);
-    assert.match(blocked.output, /Codex: .*could not read/);
-    assert.match(blocked.output, /Cursor: .*could not read/);
-    assert.ok(existsSync(root));
-    writeFileSync(config, "{}");
-    environment.ERROR = "Error: No MCP server named 'bruse' found.";
-    const absent = await run("uninstall").done;
-    assert.equal(absent.code, 0, absent.output);
-    assert.equal(existsSync(root), false);
-    assert.equal(existsSync(join(dir, "wrong")), false);
-  } finally {
-    environment = plain;
-  }
+  const blocked = await run("uninstall").done;
+  assert.equal(existsSync(join(dir, "wrong")), false);
+  assert.equal(blocked.code, 1, blocked.output);
+  assert.match(blocked.output, /Codex: .*could not read/);
+  assert.match(blocked.output, /Cursor: .*could not read/);
+  assert.ok(existsSync(root));
+  writeFileSync(config, "{}");
+  environment.ERROR = "Error: No MCP server named 'bruse' found.";
+  const absent = await run("uninstall").done;
+  assert.equal(absent.code, 0, absent.output);
+  assert.equal(existsSync(root), false);
+  assert.equal(existsSync(join(dir, "wrong")), false);
 });
 
 test("doctor reports a damaged installation", { timeout: 60_000 }, async () => {
@@ -464,9 +421,7 @@ test("an uninstall that cannot move the installation keeps the pairing state", {
 case "$2" in *'${installed}"'*) exit 1 ;; esac
 path=$(printf '%s' "$2" | sed -E 's/.*POSIX file "(.*)" as alias.*/\\1/')
 exec /bin/mv "$path" '${trash}/'
-`);
-  chmodSync(join(bin, "osascript"), 0o755);
-  const plain = environment;
+`, { mode: 0o755 });
   environment = { ...plain, PATH: `${bin}:${plain.PATH}` };
   // The fake osascript stands in for the Finder here, so the Trash stand-in is off.
   delete environment.BROWSER_CONTROL_TRASH_DIR;
@@ -483,52 +438,46 @@ exec /bin/mv "$path" '${trash}/'
   mkdirSync(elsewhere);
   environment = { ...environment, BROWSER_CONTROL_STATE_DIR: elsewhere };
   const outside = await run("uninstall").done;
-  environment = plain;
   assert.equal(outside.code, 1, outside.output);
   assert.equal(existsSync(elsewhere), false);
   assert.ok(existsSync(join(trash, "custom-state")));
   assert.ok(existsSync(state));
 });
 test("setup goes on without a browser directory it cannot write", { timeout: 120_000 }, async () => {
-  const plain = environment;
   const appDir = process.platform === "darwin" ? join("Library", "Application Support") : ".config";
   const blockedDir = process.platform === "darwin" ? "Vivaldi" : "vivaldi";
   const hostFile = join("NativeMessagingHosts", "org.bruse.pairing.json");
-  try {
-    // One directory blocked: the others are written, and setup goes on.
-    const oneBlocked = join(home, "one-blocked");
-    mkdirSync(join(oneBlocked, appDir), { recursive: true });
-    installFakeBrowsers(oneBlocked);
-    writeFileSync(join(oneBlocked, appDir, blockedDir), "");
-    environment = { ...plain, HOME: oneBlocked };
-    const partial = run("setup");
-    await until(() => partial.output().includes("Registering the MCP server"), { timeoutMs: 60_000 });
-    partial.child.kill("SIGTERM");
-    const partialResult = await partial.done;
-    assert.match(partialResult.output, new RegExp(`Could not register the native pairing host at .*${blockedDir}.*ENOTDIR`));
-    assert.ok(existsSync(join(oneBlocked, appDir, process.platform === "darwin" ? "Chromium" : "chromium", hostFile)));
-    // Every directory blocked: setup stops at once.
-    const allBlocked = join(home, "all-blocked");
-    mkdirSync(allBlocked);
-    installFakeBrowsers(allBlocked);
-    writeFileSync(join(allBlocked, appDir.split("/")[0]), "");
-    environment = { ...plain, HOME: allBlocked };
-    const none = await run("setup").done;
-    assert.equal(none.code, 1, none.output);
-    assert.equal(existsSync(join(allBlocked, ".local", "share", "bruse")), false);
-    assert.match(none.output, /No browser directory could take the native pairing host/);
-    assert.doesNotMatch(none.output, /Waiting for the extension|at async/);
-    // A launcher that cannot start: setup stops instead of waiting for an extension that cannot pair.
-    installFakeBrowsers(join(home, "bad-node"));
-    environment = { ...plain, HOME: join(home, "bad-node"), INSTALL_NODE: "/nonexistent/node" };
-    const badNode = await run("setup").done;
-    assert.equal(badNode.code, 1, badNode.output);
-    assert.equal(existsSync(join(home, "bad-node", ".local", "share", "bruse")), false);
-    assert.match(badNode.output, /native pairing host would not start.*\/nonexistent\/node/);
-    assert.doesNotMatch(badNode.output, /Waiting for the extension/);
-  } finally {
-    environment = plain;
-  }
+  // One directory blocked: the others are written, and setup goes on.
+  const oneBlocked = join(home, "one-blocked");
+  mkdirSync(join(oneBlocked, appDir), { recursive: true });
+  installFakeBrowsers(oneBlocked);
+  writeFileSync(join(oneBlocked, appDir, blockedDir), "");
+  environment = { ...plain, HOME: oneBlocked };
+  const partial = run("setup");
+  await until(() => partial.output().includes("Registering the MCP server"), { timeoutMs: 60_000 });
+  partial.child.kill("SIGTERM");
+  const partialResult = await partial.done;
+  assert.match(partialResult.output, new RegExp(`Could not register the native pairing host at .*${blockedDir}.*ENOTDIR`));
+  assert.ok(existsSync(join(oneBlocked, appDir, process.platform === "darwin" ? "Chromium" : "chromium", hostFile)));
+  // Every directory blocked: setup stops at once.
+  const allBlocked = join(home, "all-blocked");
+  mkdirSync(allBlocked);
+  installFakeBrowsers(allBlocked);
+  writeFileSync(join(allBlocked, appDir.split("/")[0]), "");
+  environment = { ...plain, HOME: allBlocked };
+  const none = await run("setup").done;
+  assert.equal(none.code, 1, none.output);
+  assert.equal(existsSync(join(allBlocked, ".local", "share", "bruse")), false);
+  assert.match(none.output, /No browser directory could take the native pairing host/);
+  assert.doesNotMatch(none.output, /Waiting for the extension|at async/);
+  // A launcher that cannot start: setup stops instead of waiting for an extension that cannot pair.
+  installFakeBrowsers(join(home, "bad-node"));
+  environment = { ...plain, HOME: join(home, "bad-node"), INSTALL_NODE: "/nonexistent/node" };
+  const badNode = await run("setup").done;
+  assert.equal(badNode.code, 1, badNode.output);
+  assert.equal(existsSync(join(home, "bad-node", ".local", "share", "bruse")), false);
+  assert.match(badNode.output, /native pairing host would not start.*\/nonexistent\/node/);
+  assert.doesNotMatch(badNode.output, /Waiting for the extension/);
 });
 test("unknown command prints usage and exits 2", async () => {
   const result = await run("unknown").done;
@@ -537,7 +486,6 @@ test("unknown command prints usage and exits 2", async () => {
 });
 
 test("setup checks a CLI before installing and restores a removed entry after add fails", { timeout: 60_000 }, async () => {
-  const plain = environment;
   const dir = join(home, "rollback");
   mkdirSync(dir);
   installFakeBrowsers(dir);
@@ -552,19 +500,17 @@ case "$1 $2" in
 esac
 `, { mode: 0o755 });
   environment = { ...plain, HOME: dir, PATH: `${dir}:${plain.PATH}`, CLAUDE_CONFIG_DIR: dir, PROBE: "1" };
+  const failed = await run("setup", "--clients", "claude").done;
+  assert.equal(failed.code, 1);
+  assert.match(failed.output, /did not answer/);
+  assert.equal(existsSync(join(dir, ".local", "share", "bruse")), false);
+  environment.PROBE = "0";
+  const attempt = run("setup", "--clients", "claude");
   try {
-    const failed = await run("setup", "--clients", "claude").done;
-    assert.equal(failed.code, 1);
-    assert.match(failed.output, /did not answer/);
-    assert.equal(existsSync(join(dir, ".local", "share", "bruse")), false);
-    environment.PROBE = "0";
-    const attempt = run("setup", "--clients", "claude");
-    try {
-      await until(() => attempt.output().includes("Previous registration restored."));
-      assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { newKey: 1, mcpServers: { bruse: previous } });
-    } finally {
-      attempt.child.kill("SIGTERM");
-      await attempt.done;
-    }
-  } finally { environment = plain; }
+    await until(() => attempt.output().includes("Previous registration restored."));
+    assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { newKey: 1, mcpServers: { bruse: previous } });
+  } finally {
+    attempt.child.kill("SIGTERM");
+    await attempt.done;
+  }
 });

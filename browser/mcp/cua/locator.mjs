@@ -3,7 +3,7 @@
 
 import { verifyIdentity } from "./ax-tree.mjs";
 import { DOCUMENT_ID, PAGE_CODE_MS, callOn, fillNode, focusNode, pageException, takeFocus } from "./elements.mjs";
-import { dragBetween, inputOptions, moveTo } from "./pointer.mjs";
+import { dragBetween, inputOptions, moveTo, sleep } from "./pointer.mjs";
 import { inputText, pressChord, typeCharacter } from "./keys.mjs";
 import { CHECKED_STATE, FIELD_STATE, LOCATOR_ENGINE, SELECT_OPTIONS } from "./page-scripts.mjs";
 import { ignore } from "../../extension/shared.js";
@@ -29,13 +29,10 @@ export function functionSource(fn, parameters) {
   return `function (${parameters}) { return (${source}); }`;
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 /** @typedef {string | RegExp} TextMatcher */
 /** @typedef {{ exact?: boolean }} ExactOptions */
 /** @typedef {{ timeout?: number, timeoutMs?: number }} TimeoutOptions */
-/** @typedef {TimeoutOptions & { timeout?: number }} ActionOptions */
-/** @typedef {ActionOptions & { delay?: number, noWaitAfter?: boolean }} KeyOptions */
+/** @typedef {TimeoutOptions & { delay?: number, noWaitAfter?: boolean }} KeyOptions */
 
 function actionTimeout(options, extra = "") {
   inputOptions(options, ("timeoutMs timeout " + extra).trim());
@@ -191,34 +188,28 @@ export class Locator {
     }
   }
 
-  // Backend node IDs matched by `steps` in a scope. Handles live in one object group released at the end.
-  async matchIn(scope, steps) {
-    const cdp = this.tab.cdpSender(scope.sessionId);
+  // Runs the engine as runEngine does and returns the entries of the array `consume` makes: an element as
+  // { backendNodeId, … }, a primitive as it is. Handles live in one object group released at the end.
+  async runForNodes(scope, steps, consume) {
     const objectGroup = `locator-${Math.random().toString(36).slice(2)}`;
     try {
-      const { deepSerializedValue } = await this.runEngine(scope, steps, "(elements) => elements", null, {
-        objectGroup,
-        serializationOptions: { serialization: "deep", additionalParameters: { maxNodeDepth: 0 } },
-      });
-      return deepSerializedValue.value.map((node) => node.value.backendNodeId);
+      const { deepSerializedValue } = await this.runEngine(scope, steps, consume, null, { objectGroup, serializationOptions: { serialization: "deep", additionalParameters: { maxNodeDepth: 0 } } });
+      return deepSerializedValue.value.map((item) => item.value);
     } finally {
-      cdp("Runtime.releaseObjectGroup", { objectGroup }).catch(ignore("the group goes with its page when the page is gone"));
+      this.tab.cdpSender(scope.sessionId)("Runtime.releaseObjectGroup", { objectGroup }).catch(ignore("the group goes with its page when the page is gone"));
     }
+  }
+
+  // Backend node IDs matched by `steps` in a scope.
+  async matchIn(scope, steps) {
+    return (await this.runForNodes(scope, steps, "(elements) => elements")).map((node) => node.backendNodeId);
   }
 
   // The single element matched by `steps` in a scope, as { count, id, document }: its backend node ID and
   // document (see DOCUMENT_ID) when exactly one element matches. All come from one run in the page.
   async matchOneIn(scope, steps) {
-    const cdp = this.tab.cdpSender(scope.sessionId);
-    const objectGroup = `locator-${Math.random().toString(36).slice(2)}`;
-    try {
-      const consume = `(elements) => (elements.length === 1 ? [1, ${DOCUMENT_ID}(elements[0]), elements[0]] : [elements.length])`;
-      const { deepSerializedValue } = await this.runEngine(scope, steps, consume, null, { objectGroup, serializationOptions: { serialization: "deep", additionalParameters: { maxNodeDepth: 0 } } });
-      const [count, document, node] = deepSerializedValue.value.map((item) => item.value);
-      return { count, id: node?.backendNodeId ?? null, document: document ?? null };
-    } finally {
-      cdp("Runtime.releaseObjectGroup", { objectGroup }).catch(ignore("the group goes with its page when the page is gone"));
-    }
+    const [count, document, node] = await this.runForNodes(scope, steps, `(elements) => (elements.length === 1 ? [1, ${DOCUMENT_ID}(elements[0]), elements[0]] : [elements.length])`);
+    return { count, id: node?.backendNodeId ?? null, document: document ?? null };
   }
 
   // Waits for exactly one match and returns { id, sessionId, cdp }.
@@ -361,14 +352,14 @@ export class Locator {
     return this.click({ ...options, clickCount: 2 });
   }
 
-  /** @param {ActionOptions} [options] */
+  /** @param {TimeoutOptions} [options] */
   async hover(options = {}) {
     const { id, sessionId, cdp } = await this.resolveOne({ timeoutMs: actionTimeout(options) });
     await moveTo(this.tab, await this.tab.nodePoint(id, sessionId, undefined, cdp));
     await this.tab.afterInput();
   }
 
-  /** @param {Locator} target @param {ActionOptions} [options] */
+  /** @param {Locator} target @param {TimeoutOptions} [options] */
   async dragTo(target, options = {}) {
     const timeoutMs = actionTimeout(options);
     const [from, to] = [await this.resolveOne({ timeoutMs }), await target.resolveOne({ timeoutMs })];
@@ -377,7 +368,7 @@ export class Locator {
     await this.tab.afterInput();
   }
 
-  /** @param {string} value @param {ActionOptions} [options] */
+  /** @param {string} value @param {TimeoutOptions} [options] */
   async fill(value, options = {}) {
     const { id, cdp } = await this.resolveOne({ timeoutMs: actionTimeout(options) });
     await fillNode(cdp, this.tab.cdpSender(), id, value);
@@ -392,7 +383,7 @@ export class Locator {
     await this.tab.afterInput();
   }
 
-  /** @param {string} text @param {ActionOptions & { delay?: number }} [options] */
+  /** @param {string} text @param {TimeoutOptions & { delay?: number }} [options] */
   async pressSequentially(text, options = {}) {
     text = inputText(text);
     const { id, cdp } = await this.resolveOne({ timeoutMs: actionTimeout(options, "delay") });
@@ -425,7 +416,7 @@ export class Locator {
     return (await this.readOne(CHECKED_STATE, [], options)) === true;
   }
 
-  /** @param {boolean} checked @param {ActionOptions & { force?: boolean, fast?: boolean, trial?: boolean }} [options] */
+  /** @param {boolean} checked @param {TimeoutOptions & { force?: boolean, fast?: boolean, trial?: boolean }} [options] */
   async setChecked(checked, options = {}) {
     const timeoutMs = actionTimeout(options, "force fast trial");
     const { force, fast, trial } = options;
@@ -446,7 +437,7 @@ export class Locator {
     return this.setChecked(false, options);
   }
 
-  /** @param {unknown} values @param {ActionOptions} [options] */
+  /** @param {unknown} values @param {TimeoutOptions} [options] */
   async selectOption(values, options = {}) {
     const timeoutMs = actionTimeout(options);
     const { id, cdp } = await this.resolveOne({ timeoutMs });
@@ -454,7 +445,7 @@ export class Locator {
     await this.tab.afterInput();
   }
 
-  /** @param {string | string[]} files @param {ActionOptions} [options] */
+  /** @param {string | string[]} files @param {TimeoutOptions} [options] */
   async setInputFiles(files, options = {}) {
     const timeoutMs = actionTimeout(options);
     const { id, cdp } = await this.resolveOne({ timeoutMs });

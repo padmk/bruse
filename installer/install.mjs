@@ -3,8 +3,8 @@
 // step (Load unpacked), and waits until the extension connects and pairs. An extension that is already
 // connected needs a reload only if its code differs.
 
-import { hostManifestPath, installPairingHost, installedPairingHosts, pairingHostProblems } from "./native-host.mjs";
-import { installedBrowserDataDirs, supportedBrowserNames } from "./browsers.mjs";
+import { hostManifestPath, installPairingHost, installedPairingHosts, pairingHostProblems, shellQuote } from "./native-host.mjs";
+import { installedBrowser, installedBrowserDataDirs, supportedBrowserNames } from "./browsers.mjs";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { accessSync, constants, statSync, cpSync, existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
@@ -12,10 +12,10 @@ import { readFile } from "node:fs/promises";
 import { platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { STATE_DIR, HUB_VERSION_MISMATCH, PORT, UPDATE_SOURCE_FILE } from "../browser/mcp/config.mjs";
+import { STATE_DIR, HUB_VERSION_MISMATCH, UPDATE_SOURCE_FILE } from "../browser/mcp/config.mjs";
 import { protectBackups, runClient } from "./clients.mjs";
-import { MIN_NODE_MAJOR, FORMER_CLIENT_IDS, agentClients, clientId, installedBrowser, showPage, extensionDir, fail, failureReason, installRoot, installed, isDevelopmentFile, manifest, note, onPath, problemMessage, product, requireNode, serverPath, source, step, moveToTrash } from "./lib.mjs";
-import { ignore } from "../browser/extension/shared.js";
+import { MIN_NODE_MAJOR, FORMER_CLIENT_IDS, agentClients, clientId, showPage, extensionDir, fail, failureReason, installRoot, installed, isDevelopmentFile, manifest, note, onPath, problemMessage, product, requireNode, serverPath, source, step, moveToTrash, trashWithNote } from "./lib.mjs";
+import { HUB_PORT, ignore } from "../browser/extension/shared.js";
 
 const PAIR_WAIT_MS = 10 * 60_000;
 const PAIR_HINT_MS = 45_000;
@@ -67,9 +67,6 @@ export function installFiles({ rename = renameSync, trash = moveToTrash } = {}) 
   }
   note(installed);
 }
-
-// Single quotes keep the shell from expanding `$` and backquotes in a path.
-const shellQuote = (path) => `'${path.replace(/'/g, "'\\''")}'`;
 
 // Moves a leftover staged copy to the Trash; a failure here must not hide the error that left it.
 function discard(path) {
@@ -231,13 +228,7 @@ async function registerPairingHost(dataDirs) {
   const { written, failed } = await installPairingHost({ browserDir: installed, node: nodePath(), dataDirs }).catch((error) => fail(`Could not set up the native pairing host: ${error.message}`));
   for (const { path, reason } of failed) note(`Could not register the native pairing host at ${path}: ${reason}`);
   for (const host of installedPairingHosts(installed)) {
-    if (dataDirs.includes(host.dataDir)) continue;
-    try {
-      moveToTrash(host.path);
-      note(`Moved ${host.path} to the Trash: its browser is not installed`);
-    } catch (error) {
-      note(`Could not move ${host.path} to the Trash: ${error.message}`);
-    }
+    if (!dataDirs.includes(host.dataDir)) trashWithNote(host.path, ": its browser is not installed");
   }
   if (!written.length) fail("No browser directory could take the native pairing host (see above), so the extension could not pair. Fix these directories and run setup again.");
   const [problem] = pairingHostProblems(installed, written);
@@ -247,7 +238,6 @@ async function registerPairingHost(dataDirs) {
 // An extension of a version before native pairing that never paired cannot connect, and setup cannot reload it.
 const RELOAD_HINT = "If the extension is already loaded, click Reload on it on the extensions page.";
 
-// Wait for the native-paired extension to authenticate.
 async function waitForExtension(callBrowser) {
   step("Waiting for the extension to connect");
   const started = Date.now();
@@ -298,7 +288,7 @@ async function reloadExtension(callBrowser, connected, build) {
   fail(
     info.version === manifest.version
       ? `The connected extension runs other code than ${extensionDir}, though its version is ${manifest.version}. It is probably loaded from another folder: remove it on the extensions page and load ${extensionDir}.`
-      : `The connected extension is version ${info.version ?? "unknown"}, not ${manifest.version}. It is probably loaded from another folder: remove it on the extensions page and load ${extensionDir}.`,
+      : `The connected extension is version ${info.version}, not ${manifest.version}. It is probably loaded from another folder: remove it on the extensions page and load ${extensionDir}.`,
   );
 }
 
@@ -311,7 +301,7 @@ export function requireReady(info) {
 
 // The process listening on the hub port and its command line, when the system can tell.
 function portHolder() {
-  const lsof = spawnSync("lsof", ["-nP", "-t", `-iTCP:${PORT}`, "-sTCP:LISTEN"], { encoding: "utf8" });
+  const lsof = spawnSync("lsof", ["-nP", "-t", `-iTCP:${HUB_PORT}`, "-sTCP:LISTEN"], { encoding: "utf8" });
   const pid = lsof.stdout?.trim().split("\n")[0];
   if (!pid) return null;
   return { pid, command: spawnSync("ps", ["-o", "command=", "-p", pid], { encoding: "utf8" }).stdout?.trim() ?? "" };
@@ -320,8 +310,8 @@ function portHolder() {
 function portTaken(error) {
   const holder = portHolder();
   // Such a server outlives an uninstall, which takes the token it could prove itself with.
-  if (holder?.command.includes(join("mcp", "server.mjs"))) return `An agent session started earlier still holds 127.0.0.1:${PORT} with its ${product} server (process ${holder.pid}), and setup cannot verify it (${error.message}). Restart or end the agent sessions that use ${product}, then run setup again. Do not load the extension before that.`;
-  return `No ${product} hub that knows the hub token answers on 127.0.0.1:${PORT} (${error.message}). Find the program with \`lsof -nP -iTCP:${PORT} -sTCP:LISTEN\`, stop it and run setup again.`;
+  if (holder?.command.includes(join("mcp", "server.mjs"))) return `An agent session started earlier still holds 127.0.0.1:${HUB_PORT} with its ${product} server (process ${holder.pid}), and setup cannot verify it (${error.message}). Restart or end the agent sessions that use ${product}, then run setup again. Do not load the extension before that.`;
+  return `No ${product} hub that knows the hub token answers on 127.0.0.1:${HUB_PORT} (${error.message}). Find the program with \`lsof -nP -iTCP:${HUB_PORT} -sTCP:LISTEN\`, stop it and run setup again.`;
 }
 
 // The version stays the same between releases, so the extension must also report this copy's code

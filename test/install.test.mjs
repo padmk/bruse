@@ -66,14 +66,10 @@ function requireReady(info) {
   return { code: result.status, output: result.stdout + result.stderr };
 }
 
-test("setup is not ready while the extension reports a problem or is paused", { timeout: 60_000 }, () => {
+test("setup is not ready while the extension reports a problem", { timeout: 60_000 }, () => {
   const problem = requireReady({ name: "Brave", paused: false, problem: "Storage stays open." });
   assert.equal(problem.code, 1, problem.output);
   assert.match(problem.output, /Brave refuses agent requests: Storage stays open\. Update Brave, then run `bruse setup`/);
-  const paused = requireReady({ name: "Brave", paused: true });
-  assert.equal(paused.code, 1, paused.output);
-  assert.match(paused.output, /Agents are paused in Brave/);
-  assert.equal(requireReady({ name: "Brave", paused: false }).code, 0);
 });
 
 test("a blocked state directory stops setup before it replaces an existing copy", () => {

@@ -7,7 +7,7 @@ import { once } from "node:events";
 import net from "node:net";
 import { after, before, test } from "node:test";
 import { acceptUpgrade } from "../browser/mcp/websocket.mjs";
-import { listeningPort, until } from "./harness.mjs";
+import { frame, listeningPort, until } from "./harness.mjs";
 import { ignore } from "../browser/extension/shared.js";
 
 /** @type {net.Server} */
@@ -29,16 +29,6 @@ before(async () => {
 });
 after(() => new Promise((resolve) => server.close(resolve)));
 
-// A masked client frame with `opcode` and `payload`, final unless `fin` is false; `rsv` sets reserved bits.
-function frame(opcode, payload, { fin = true, rsv = 0 } = {}) {
-  const mask = randomBytes(4);
-  const out = Buffer.alloc(6 + payload.length);
-  out[0] = (fin ? 0x80 : 0) | rsv | opcode;
-  out[1] = 0x80 | payload.length;
-  mask.copy(out, 2);
-  for (let i = 0; i < payload.length; i++) out[6 + i] = payload[i] ^ mask[i % 4];
-  return out;
-}
 const text = (value) => Buffer.from(value);
 
 // Sends `frames` on a new connection, then a final "end" message, and returns what the peer saw.
@@ -78,9 +68,24 @@ test("broken framing closes the connection", async () => {
     "a binary frame": [frame(0x2, text("a"))],
     "a reserved opcode": [frame(0x3, text("a"))],
     "a reserved bit": [frame(0x1, text("a"), { rsv: 0x40 })],
+    "a ping over 125 bytes": [frame(0x9, randomBytes(126))],
   })) {
     const seen = await exchange(frames);
     assert.equal(seen.closed, true, name);
     assert.deepEqual(seen.messages, [], name);
+  }
+});
+
+test("a ping of 125 bytes gets its pong", async () => {
+  const payload = randomBytes(125);
+  const socket = net.connect(listeningPort(server), "127.0.0.1");
+  let data = Buffer.alloc(0);
+  socket.on("data", (/** @type {Buffer} */ chunk) => (data = Buffer.concat([data, chunk])));
+  try {
+    await once(socket, "connect");
+    socket.write(frame(0x9, payload));
+    await until(() => data.includes(Buffer.concat([Buffer.from([0x8a, 125]), payload])), { timeoutMs: 3_000, message: "the pong" });
+  } finally {
+    socket.destroy();
   }
 });

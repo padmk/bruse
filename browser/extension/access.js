@@ -165,9 +165,8 @@ export async function mayRearrange(sessionId, tabId) {
  * @returns {Promise<boolean>}
  */
 export async function anyoneMayAccess(tabId) {
-  if ((await accessMode()) === ALL_TABS) return true;
-  if ((await sharedTabs()).has(tabId)) return true;
-  return Boolean(await tabOwner(tabId));
+  const audience = await audienceOf(tabId);
+  return audience === null || audience.length > 0;
 }
 
 // The sessions that may use the tab now, for routing the tab's events: null for every session (all tabs
@@ -286,7 +285,8 @@ export async function requireAgentEffect(request, { reach = [], rearrange = [], 
   });
 }
 
-// A request that closes, discards, pins, moves or groups the tab is refused early when the session may not.
+// Refuses a request that closes, discards, pins, moves or groups the tab when the session may not: asked early,
+// and again right before the tab goes (see closeTab).
 /**
  * @param {AgentRequest} request
  * @param {number} tabId

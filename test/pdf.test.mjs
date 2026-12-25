@@ -1,23 +1,22 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { lastJson, startEnvironment, startSite, until } from "./harness.mjs";
+import { lastJson, startEnvironment, until } from "./harness.mjs";
 import { checkPdfSize } from "../browser/extension/shared.js";
 
 let env, site, session;
 before(async () => {
-  site = await startSite({
+  env = await startEnvironment();
+  site = await env.site({
     "/": `<title>Report</title><p>First page</p><p style="break-before:page">Second page</p>
       <button onclick="confirm('Printing not supported')">Dialog</button>
       <script>window.prints = 0; addEventListener("beforeprint", () => window.prints++)</script>`,
     "/shared": "<title>Shared report</title>Shared document",
   });
-  env = await startEnvironment();
   session = await env.session();
   await session.js(`const report = await cua.createBrowserTab("1", "${site.origin}/");`);
 });
 after(async () => {
   await env?.close();
-  await site?.close();
 });
 
 test("tab.pdf returns a complete in-memory PDF with A4 pages by default", async () => {
@@ -77,8 +76,7 @@ test("printing refuses an open dialog and leaves it for the agent", async () => 
 for (const [command, code] of [["Page.printToPDF", "shared.pdf()"], ["Page.captureScreenshot", "shared.screenshot()"]]) {
   test(`a completed ${command} is withheld if the user stopped sharing`, async () => {
     const url = site.origin + "/shared?" + command;
-    await env.browser.cdp.send("Target.createTarget", { url });
-    const id = await until(() => env.inPopup(`chrome.tabs.query({}).then(tabs => tabs.find(t => t.url === "${url}")?.id)`));
+    const { id } = await env.userTab(url);
     await env.share(id);
     await session.js(`const shared = await cua.getTab("${id}")`);
     const worker = await env.worker();

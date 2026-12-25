@@ -16,7 +16,6 @@ export const tasks = [
     hosts: ["wikipedia.org"],
     prompt: `Otwórz https://pl.wikipedia.org, użyj wyszukiwarki na stronie, aby znaleźć artykuł o rzece Wiśle, i podaj jej długość w kilometrach według infoboksu. Odpowiedz tylko liczbą. ${rules}`,
     check: ({ answer }) => onlyNumber(answer, 1022),
-    expected: "1022",
   },
   {
     id: "github-files",
@@ -25,7 +24,6 @@ export const tasks = [
     hosts: ["github.com"],
     prompt: `Otwórz https://github.com/padmk/bruse/tree/v0.17.0/browser/extension i policz pliki z rozszerzeniem .js bezpośrednio w tym katalogu (bez podkatalogów). Odpowiedz tylko liczbą. ${rules}`,
     check: ({ answer }) => onlyNumber(answer, 8),
-    expected: "8",
   },
   {
     id: "github-release",
@@ -34,7 +32,6 @@ export const tasks = [
     hosts: ["github.com"],
     prompt: `Na stronie https://github.com/nodejs/node/releases znajdź wydanie v22.0.0 i podaj datę jego publikacji w formacie RRRR-MM-DD. ${rules}`,
     check: ({ answer }) => /2024-04-24/.test(answer) && (answer.match(/\d{4}-\d{2}-\d{2}/g) ?? []).length === 1,
-    expected: "2024-04-24",
   },
   {
     id: "python-docs",
@@ -47,7 +44,6 @@ export const tasks = [
       const tokens = tokensIn(answer);
       return tokens.length > 0 && tokens.every((token) => token === "3.12");
     },
-    expected: "3.12",
   },
   {
     id: "books-pages",
@@ -56,7 +52,6 @@ export const tasks = [
     hosts: ["toscrape.com"],
     prompt: `Otwórz https://books.toscrape.com i przejdź do kategorii Mystery. Policz, ile książek w tej kategorii (na wszystkich stronach) ma ocenę pięciu gwiazdek. Odpowiedz tylko liczbą. ${rules}`,
     check: ({ answer }) => onlyNumber(answer, 5),
-    expected: "5",
   },
   {
     id: "spa-todos",
@@ -67,6 +62,5 @@ export const tasks = [
     // The app keeps its list in memory, so every run starts from an empty list. The answer is graded; the
     // transcript shows whether the agent did the steps.
     check: ({ answer }) => onlyNumber(answer, 2) && norm(answer).includes("mleko") && norm(answer).includes("masło") && !norm(answer).includes("chleb"),
-    expected: "2; Mleko, Masło",
   },
 ];

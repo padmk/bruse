@@ -346,7 +346,7 @@ export class Repl {
     const result = () => ({ content: output.length ? limitText(output) : [{ type: "text", text: "" }], isError, timedOut });
     // Stopped or reset meanwhile: what the REPL holds for its next call is not this one's.
     if (this.items !== output) return result();
-    const notifications = [...(await session.takeNotifications(replyBy)), ...this.strayErrors.splice(0)];
+    const notifications = [...(await session.takeNotifications()), ...this.strayErrors.splice(0)];
     if (notifications.length) this.pushText(`Notifications:\n${notifications.map((n) => `- ${n}`).join("\n")}`, output);
     if (this.items === output) {
       this.items = null;

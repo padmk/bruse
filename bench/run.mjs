@@ -119,6 +119,10 @@ const osa = (script) => {
   try { return execFileSync("osascript", ["-e", script], { encoding: "utf8", timeout: 5000 }).trim(); } catch { return ""; }
 };
 const activeTabUrl = () => osa(`tell application "${browserApp}" to get URL of active tab of front window`);
+if (!activeTabUrl()) {
+  console.error(`Could not read the active tab of ${browserApp}. Open a window in it, and allow this terminal to control it in System Settings > Privacy & Security > Automation.`);
+  process.exit(2);
+}
 const frontApp = () => {
   try { return execFileSync("lsappinfo", ["info", "-only", "name", execFileSync("lsappinfo", ["front"], { encoding: "utf8" }).trim()], { encoding: "utf8" }).match(/"([^"]+)"/)?.[1] ?? ""; } catch { return ""; }
 };
@@ -253,7 +257,7 @@ function runCodex(tool, task, transcriptPath) {
         code, wallMs: Date.now() - started, stderr: err.slice(-500),
         result: {
           result: answer || err.slice(-300), num_turns: turns, is_error: failed || code !== 0, total_cost_usd: null,
-          usage: { input_tokens: usage.input_tokens, output_tokens: usage.output_tokens + usage.reasoning_output_tokens, cached_input_tokens: usage.cached_input_tokens },
+          usage: { input_tokens: usage.input_tokens, output_tokens: usage.output_tokens, cached_input_tokens: usage.cached_input_tokens },
         },
       });
     });
@@ -274,9 +278,11 @@ async function runOne(task, tool, rep) {
   const startTab = activeTabUrl();
   const startFront = frontApp();
   const seenTabs = new Set();
+  let probes = 0;
   let browserCameForward = false;
   const probe = setInterval(() => {
     const url = activeTabUrl();
+    if (url) probes++;
     // Only benchmark pages are recorded; the user's own tab switches stay out of the results.
     if (url && url !== startTab && [":47901/", ":47902/", ...hosts].some((h) => url.includes(h))) seenTabs.add(url.replace(/[?#].*$/, ""));
     if (startFront !== browserApp && frontApp() === browserApp) browserCameForward = true;
@@ -285,14 +291,14 @@ async function runOne(task, tool, rep) {
   const run = agent === "codex" ? await runCodex(tool, task, transcript) : await runClaude(tool, task, transcript);
   clearInterval(probe);
   // A run cut short by the account's usage limit is kept, marked, and ends the benchmark.
-  if (/hit your (session|usage) limit|usage limit reached|usage limit/i.test(`${run.result.result ?? ""} ${run.stderr ?? ""}`)) {
+  if (/hit your session limit|usage limit/i.test(`${run.result.result ?? ""} ${run.stderr ?? ""}`)) {
     fs.appendFileSync(path.join(outDir, "runs.jsonl"), JSON.stringify({ task: task.id, suite, kind: task.kind, tool, rep, ok: false, interrupted: "usage-limit", model, effort, revision, wallMs: run.wallMs }) + "\n");
     console.log(`usage limit reached during ${task.id}/${tool} #${rep}; recorded as interrupted, stopping`);
     throw new Error("usage-limit");
   }
   const log = await api("/api/log");
   const answer = run.result.result ?? "";
-  const answerOk = (() => { try { return task.check({ answer, log, tool }); } catch { return false; } })();
+  const answerOk = (() => { try { return task.check({ answer, log }); } catch { return false; } })();
   // A right answer counts only when the browser tool produced it.
   const seen = run.transcript;
   const failure = !answerOk ? "answer" : !seen ? null : seen.extensionMissing ? "extension-missing" : seen.nodeAccess.length ? "left-browser" : seen.browserCalls === 0 ? "no-browser-call" : null;
@@ -305,12 +311,12 @@ async function runOne(task, tool, rep) {
     // Claude reports cached input apart from input_tokens; Codex counts it inside input_tokens.
     inputTokens: (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0),
     cachedInputTokens: usage.cached_input_tokens ?? usage.cache_read_input_tokens, outputTokens: usage.output_tokens, isError: run.result.is_error ?? run.code !== 0,
-    activeTabChanged: seenTabs.size > 0, activeTabs: [...seenTabs], browserCameForward, startFront,
+    activeTabChanged: probes ? seenTabs.size > 0 : null, activeTabs: [...seenTabs], browserCameForward, startFront,
     answerOk, failure, browserCalls: seen?.browserCalls, toolMs: seen?.toolMs, slowestToolMs: seen?.slowestToolMs, nodeAccess: seen?.nodeAccess, extensionMissing: seen?.extensionMissing,
   };
   fs.appendFileSync(path.join(outDir, "runs.jsonl"), JSON.stringify(record) + "\n");
   trashDownloads();
-  console.log(`${task.id.padEnd(13)} ${tool.padEnd(7)} #${rep} ${ok ? "ok  " : failure && failure !== "answer" ? failure : "FAIL"} ${(run.wallMs / 1000).toFixed(1)}s turns=${record.turns} in=${record.inputTokens} out=${record.outputTokens} $${(record.costUsd ?? 0).toFixed(3)} tab=${record.activeTabChanged ? "taken" : "kept"}`);
+  console.log(`${task.id.padEnd(13)} ${tool.padEnd(7)} #${rep} ${ok ? "ok  " : failure && failure !== "answer" ? failure : "FAIL"} ${(run.wallMs / 1000).toFixed(1)}s turns=${record.turns} in=${record.inputTokens} out=${record.outputTokens} $${(record.costUsd ?? 0).toFixed(3)} tab=${record.activeTabChanged === null ? "unknown" : record.activeTabChanged ? "taken" : "kept"}`);
   closeBenchTabs();
   closeTabs(listTabs().filter((t) => !tabsBefore.has(t.id) && hosts.some((h) => t.url.includes(h))).map((t) => t.id));
 }

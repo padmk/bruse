@@ -56,7 +56,7 @@ jobs:
           for job in jobs["jobs"]:
               if job["conclusion"] == "skipped":
                   continue
-              if job["name"] in ("publish", "tap", "deploy", "release") and job["steps"]:
+              if job["name"] in ("publish", "tap") and job["steps"]:
                   skip("Publication may have started")
               if job["conclusion"] == "success":
                   continue
@@ -65,12 +65,8 @@ jobs:
               notes = json.loads(api(f"check-runs/{job['id']}/annotations"))
               unassigned = (not job["runner_id"] and not job["steps"] and
                             any(n["message"].startswith("The job was not acquired by Runner of type hosted") for n in notes))
-              # Service container pulls happen before checkout or project code.
-              failed = [s["name"] for s in job["steps"] if s["conclusion"] == "failure"]
-              pull = (failed == ["Initialize containers"] and
-                      any("Docker pull failed" in n["message"] for n in notes))
-              if not (unassigned or pull):
-                  skip("Not a runner assignment or service image pull failure")
+              if not unassigned:
+                  skip("Not a runner assignment failure")
               missed.append(job["id"])
 
           if not missed:

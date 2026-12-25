@@ -6,30 +6,21 @@ import { ALL_TABS, accessMode, anyoneMayAccess, audienceOf, bothAudiences, endSh
 import { attachedTabIds, cdp, closeTab, consoleLogs, detach, hasNoPage, networkRequests, onCdpEvent, openDialog, pinnedError, restingTabIds, setDebugGate, tabState } from "./cdp.js";
 import { waitForDownload } from "./downloads.js";
 import { PAUSED_ERROR, isPaused } from "./pause.js";
-import { agentTabs, createAgentTab, createAgentTabs, endSession, noteRearranged, onTabOpened, openingSession, setLiveSessions, tabsNotMoved } from "./sessions.js";
+import { agentTabs, createAgentTabs, endSession, noteRearranged, onTabOpened, openingSession, setLiveSessions, tabsNotMoved } from "./sessions.js";
 import { finishHandoff, markTab, nameTab, requestHandoff } from "./tab-metadata.js";
 import { tabsOpenedByWindowCreate } from "./created-tabs.js";
 import { checkPageUrl, checkRequest, checkTab } from "./guard.js";
 import { CANCELLED_ERROR, beginRequest, cancelSessionRequests } from "./requests.js";
 import { markHubAuthenticated, reconnectHub, sendToHub, startHubConnection } from "./hub-connection.js";
 import { isRecord } from "./record.js";
-import { LOAD_PAGE_HINT, PAIRING_HOST, MANAGEMENT_METHODS, actsOn, extensionBuild, ignore, isPressInput, isSessionId, logFailure, methodRules } from "./shared.js";
+import { LOAD_PAGE_HINT, PAIRING_HOST, MANAGEMENT_METHODS, actsOn, errorMessage, extensionBuild, ignore, isSessionId, logFailure, methodRules } from "./shared.js";
 
 /** @typedef {import("./shared.js").LoadEnd} LoadEnd */
 /** @typedef {import("./shared.js").Method} Method */
 /** @template {Method} M @typedef {import("./shared.js").Params<M>} Params */
 /** @template {Method} M @typedef {import("./shared.js").Result<M>} Result */
 /** @typedef {import("./shared.js").TabInfo} TabInfo */
-// One agent request: the session the hub says it comes from (null for a request without one) and its
-// cancellation (see requests.js).
 /** @typedef {import("./requests.js").AgentRequest} AgentRequest */
-
-// The message of an error or rejection reason of any kind.
-/** @param {unknown} error */
-function errorText(error) {
-  const message = isRecord(error) ? error.message : undefined;
-  return typeof message === "string" ? message : String(error);
-}
 
 // Content scripts that this extension runs in pages (see cdp.js) get no access to its storage, which
 // holds the access setting, the shares and the hub secret. Session storage starts out this way. Agent
@@ -40,7 +31,7 @@ const storageRestriction = Promise.all([
 ]).then(
   () => null,
   (error) =>
-    `${chrome.runtime.getManifest().name} could not keep web pages' content scripts out of its storage (${errorText(error)}), so it runs no agent requests. Ask the user to update the browser and reload the extension.`,
+    `${chrome.runtime.getManifest().name} could not keep web pages' content scripts out of its storage (${errorMessage(error)}), so it runs no agent requests. Ask the user to update the browser and reload the extension.`,
 );
 
 const LOAD_TIMEOUT_MS = 20_000;
@@ -57,7 +48,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   return true;
 });
 // CDP events the MCP server reacts to; the rest stay inside the extension.
-const FORWARDED_EVENTS = new Set(["Page.javascriptDialogOpening", "Page.javascriptDialogClosed", "Page.fileChooserOpened", "Page.windowOpen"]);
+const FORWARDED_EVENTS = new Set(["Page.javascriptDialogOpening", "Page.fileChooserOpened", "Page.windowOpen"]);
 
 /** @param {chrome.tabs.Tab} tab @returns {TabInfo} */
 function tabInfo(tab) {
@@ -290,9 +281,6 @@ function browserName() {
 // The fingerprint of the code this extension runs (see shared.js), computed once per worker start.
 const build = extensionBuild((file) => fetch(chrome.runtime.getURL(file)).then((response) => response.text())).catch(() => ({ hash: null }));
 
-// Raw DevTools commands that end a tab's page, which only a tab's owner may do (see requireOwnTab).
-const TAB_ENDING_CDP = new Set(["Page.close", "Page.crash"]);
-
 // Each handler gets the request's parameters and the request itself (`request.session` is the agent
 // session the hub says it comes from). Tab methods check access first (see access.js). A handler that
 // prepares its action with awaits checks again with requireAgentEffect right before the action takes effect, since the user may
@@ -302,7 +290,6 @@ const TAB_ENDING_CDP = new Set(["Page.close", "Page.crash"]);
 /** @type {{ [M in Method]: (params: Params<M>, request: AgentRequest) => Result<M> | Promise<Result<M>> }} */
 const handlers = {
   "browser.info": async (_, { session }) => {
-    const mode = await accessMode();
     const { hidden } = await visibleTabs(session, await chrome.tabs.query({}));
     const problem = await storageRestriction;
     return {
@@ -312,7 +299,7 @@ const handlers = {
       build: (await build).hash,
       id: chrome.runtime.id,
       paused: await isPaused(),
-      access: { mode, hiddenTabs: hidden },
+      access: { hiddenTabs: hidden },
       ...(problem ? { problem } : {}),
     };
   },
@@ -337,7 +324,8 @@ const handlers = {
   },
 
   "tabs.create": async ({ url }, request) => {
-    const tabId = idOf(await createAgentTab(request.session, () => openBackgroundTab(url ?? "about:blank", () => requireAgentEffect(request))));
+    const [created] = await createAgentTabs(request.session, async () => [await openBackgroundTab(url ?? "about:blank", () => requireAgentEffect(request))]);
+    const tabId = idOf(created);
     // Attached first, so that a dialog the page opens while loading ends the wait and can be answered, and the
     // page's requests are known from the start.
     if (url) await cdp(tabId, "Network.enable", {}, undefined, undefined, request).catch(ignore("a page the debugger cannot attach to loads as it is"));
@@ -395,7 +383,7 @@ const handlers = {
   "tabs.waitForLoad": ({ tabId, timeoutMs, usable }, request) => waitForLoad(tabId, timeoutMs, request, { usable: Boolean(usable) }),
 
   "tabs.close": async ({ tabId }, request) => {
-    await closeTab(tabId, { check: closeCheck(request, tabId) });
+    await closeTab(tabId, { check: () => requireOwnTab(request, tabId) });
     return null;
   },
 
@@ -409,14 +397,15 @@ const handlers = {
 
   cdp: async ({ tabId, method, params, sessionId, timeoutMs }, request) => {
     if (params !== undefined && !isRecord(params)) throw new Error(`${method} takes its parameters as an object`);
-    // The debugger gate asks again as the command is sent (see setDebugGate below).
-    const ends = TAB_ENDING_CDP.has(method);
-    if (ends) await requireOwnTab(request, tabId);
     // Page.close closes the tab, so it closes it as every close does (see closeTab), which a pinned tab refuses.
     if (method === "Page.close") {
-      await closeTab(tabId, { check: closeCheck(request, tabId) });
+      await closeTab(tabId, { check: () => requireOwnTab(request, tabId) });
       return {};
     }
+    // A crash ends the tab's page, which only the tab's owner may do. The debugger gate asks again as the
+    // command is sent (see setDebugGate below).
+    const ends = method === "Page.crash";
+    if (ends) await requireOwnTab(request, tabId);
     if (method === "Page.navigateToHistoryEntry") await historyEntry(tabId, params?.entryId, sessionId, request);
     if (method === "Page.navigate" && !sessionId) {
       const withinBlankPage = await navigateWithinBlankPage(tabId, params, request);
@@ -652,10 +641,6 @@ async function refusePinned(tabIds) {
   }
 }
 
-// The check an agent's close of one tab passes right before the tab goes (see closeTab).
-/** @param {AgentRequest} request @param {number} tabId @returns {() => Promise<void>} */
-const closeCheck = (request, tabId) => () => requireAgentEffect(request, { rearrange: [tabId] });
-
 // A management call that this module carries out itself instead of the browser method of its name. The
 // arguments are those checkManagementArguments, withDefaults and managementNeeds have passed; `gate` is
 // the call's check, which it passes right before its action takes effect.
@@ -663,12 +648,11 @@ const closeCheck = (request, tabId) => () => requireAgentEffect(request, { rearr
 
 // Management calls that close tabs close each one with closeTab, so that a page asking whether to leave
 // does not keep its tab open. Each tab is checked on its own as it goes, so the tabs of the same call that
-// close first do not count against it. These, and the methods below, get the request, the call's
-// arguments and `gate`, the call's check, which they pass right before their action takes effect.
+// close first do not count against it.
 /** @type {Partial<Record<string, OwnManagementCall>>} */
 const CLOSING_METHODS = {
   "tabs.remove": async (request, args) => {
-    await Promise.all(tabIdsOf("remove", args).map((tabId) => closeTab(tabId, { check: closeCheck(request, tabId) })));
+    await Promise.all(tabIdsOf("remove", args).map((tabId) => closeTab(tabId, { check: () => requireOwnTab(request, tabId) })));
   },
   // A window goes with its last tab. A window that holds a tab the user pinned is refused whole, before
   // any of its tabs close; closeTab still refuses a tab pinned while the others close.
@@ -886,10 +870,6 @@ function hex(bytes) {
   return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function randomHex(length = 32) {
-  return hex(crypto.getRandomValues(new Uint8Array(length)));
-}
-
 /** @param {string} secret @param {string} message */
 async function hmac(secret, message) {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -902,7 +882,7 @@ async function hmac(secret, message) {
 // communicating with the native messaging host." (output that is not a native message).
 /** @param {unknown} error @returns {keyof typeof import("./shared.js").PAIRING_FAILURES} */
 function pairingFailure(error) {
-  const message = errorText(error);
+  const message = errorMessage(error);
   if (/not found/i.test(message)) return "host-missing";
   if (/forbidden/i.test(message)) return "host-forbidden";
   return "host-failed";
@@ -926,12 +906,12 @@ async function answerChallenge(nonce, connection) {
       await chrome.storage.local.remove("pendingHubSecret");
     } catch (error) {
       if (!hubSecret) {
-        console.warn(`Native pairing unavailable: ${errorText(error)}`);
+        console.warn(`Native pairing unavailable: ${errorMessage(error)}`);
         return { type: "pairing-failed", reason: pairingFailure(error) };
       }
     }
   }
-  const ownNonce = randomHex();
+  const ownNonce = hex(crypto.getRandomValues(new Uint8Array(32)));
   connection.expectedBusyMac = await hmac(hubSecret, `busy:${ownNonce}`);
   connection.expectedHubMac = await hmac(hubSecret, `hub:${ownNonce}`);
   return { type: "auth", acceptsBusy: true, mac: await hmac(hubSecret, `extension:${nonce}`), nonce: ownNonce };
@@ -1047,7 +1027,7 @@ async function runRequest(id, method, message, request) {
     // guard.js and the checks above read the fields they depend on as unknown.
     return JSON.stringify({ id, result: (await run(method, /** @type {Params<Method>} */ (params), request)) ?? null });
   } catch (error) {
-    return JSON.stringify({ id, error: errorText(error) });
+    return JSON.stringify({ id, error: errorMessage(error) });
   }
 }
 
@@ -1076,14 +1056,14 @@ async function openingAudience(tabId, initiator) {
   return initiator ? [initiator] : [];
 }
 
-onCdpEvent((tabId, method, params, sessionId) => {
+onCdpEvent((...[tabId, method, params]) => {
   if (!FORWARDED_EVENTS.has(method)) return;
   if (method === "Page.windowOpen") {
     // The initiator is read at once, before any input that arrives while the audience is worked out.
     const audience = openingAudience(tabId, openingSession(tabId));
-    sendEvent({ tabId, method, params, sessionId }, () => audience);
+    sendEvent({ tabId, method, params }, () => audience);
   } else {
-    sendEvent({ tabId, method, params, sessionId }, () => audienceOf(tabId));
+    sendEvent({ tabId, method, params }, () => audienceOf(tabId));
   }
 });
 
@@ -1104,7 +1084,6 @@ chrome.debugger
   .catch(logFailure("Detaching debugger sessions from before the restart"));
 
 startHubConnection({
-  // A new connection, or none: its hub has yet to authenticate.
   opened: resetHub,
   closed: (gen) => {
     if (gen < hub.gen) return;
@@ -1113,10 +1092,5 @@ startHubConnection({
     else if (hub.challenged && !hub.busy && !pairingStatus.startsWith("host-")) updateConnection(false, "failed");
     resetHub(gen);
   },
-  message: (gen, text) =>
-    handle(gen, text).catch((error) => {
-      // The hub gets no answer and drops the connection after its authentication deadline.
-      console.error("Hub message failed:", error);
-      return null;
-    }),
+  message: handle,
 });

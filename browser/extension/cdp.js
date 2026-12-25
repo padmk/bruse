@@ -6,7 +6,7 @@
 import { PAUSED_ERROR, isPaused, onPausedChange, setPaused } from "./pause.js";
 import { FrameSessions } from "./frame-sessions.js";
 import { requireNotCancelled } from "./requests.js";
-import { LOAD_PAGE_HINT, PASSWORD_MANAGER_ELEMENTS, checkPdfSize, ignore, isNewTabClick, isPressInput, logFailure, unresponsivePageError } from "./shared.js";
+import { LOAD_PAGE_HINT, PASSWORD_MANAGER_ELEMENTS, checkPdfSize, errorMessage, ignore, isNewTabClick, isPressInput, logFailure, unresponsivePageError } from "./shared.js";
 
 /** @typedef {import("./shared.js").PageDialog} PageDialog */
 /** @typedef {import("./shared.js").FrameInfo} FrameInfo */
@@ -165,7 +165,6 @@ async function leave(tabId, session) {
 const eventListeners = new Set();
 const frameSessions = new FrameSessions();
 
-// Returns a function that removes the listener.
 /**
  * @param {CdpEventListener} listener
  * @returns {() => void}
@@ -364,7 +363,6 @@ function rawSend(tabId, method, params = {}, sessionId, timeoutMs) {
 /** @type {Map<number, Promise<DebuggerSession>>} tabId -> the first attach while it is in flight */
 const attaching = new Map();
 
-// The tab each frame session was attached in.
 chrome.tabs.onRemoved.addListener((tabId) => {
   frameSessions.forgetTab(tabId);
   resting.delete(tabId);
@@ -756,19 +754,12 @@ async function withDebuggerAccess(tabId, task, caller) {
         continue;
       }
       if (removals.length >= FOREIGN_FRAME_RETRIES) throw new Error(foreignFrameFailure(message, removals));
-      // Removing frames changes the page, so the caller's access is checked again after the failed attempt.
-      await requireDebugAccess(tabId, caller);
       const removal = await removeForeignExtensionFrames(tabId, caller);
       if (detached && !removal.removed) throw error;
       removals.push(removal);
       await detach(tabId);
     }
   }
-}
-
-/** @param {unknown} error */
-function errorMessage(error) {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** @param {string} message @param {FrameRemoval[]} removals */
@@ -963,7 +954,6 @@ function requirePageContext(session, method, params = {}, sessionId) {
   if (method === "Runtime.addBinding") {
     throw new Error("Agents may not send Runtime.addBinding: it names its context only by numeric ID or by name, which can reach isolated worlds such as extensions' content scripts");
   }
-  if (!params || typeof params !== "object") return params;
   /** @param {unknown} id */
   const uniqueId = (id) => (id === undefined ? undefined : session.pageContexts.get(`${sessionId ?? "main"}:${id}`));
   const numericKey = UNIQUE_CONTEXT_OF.get(method);
@@ -1036,7 +1026,7 @@ async function sendChecked(tabId, session, method, params, sessionId, timeoutMs,
     const [, action, setting] = /^Emulation\.(set|clear|reset)(\w+)$/.exec(method) ?? [];
     if (setting && !sessionId) {
       // Chrome keeps the scale after Emulation.resetPageScaleFactor, so what takes it back is remembered.
-      const made = action === "set" ? params ?? {} : action === "reset" ? SETTING_RESETS.get(setting)?.[1] : undefined;
+      const made = action === "set" ? params : action === "reset" ? SETTING_RESETS.get(setting)?.[1] : undefined;
       if (made) session.overrides.set(`Emulation.set${setting}`, { params: made, sessionId: "session" in caller ? caller.session : null });
       else session.overrides.delete(`Emulation.set${setting}`);
     }
@@ -1082,7 +1072,6 @@ function sendUnlessCrashed(tabId, session, method, params, sessionId, timeoutMs)
  * @returns {Promise<unknown>}
  */
 async function executeWithDialog(tabId, session, method, params, sessionId, timeoutMs) {
-  requireNoDialog(session, method);
   const isInput = method.startsWith("Input.");
   // While a dialog is open the page handles no input; further events of the same action are skipped.
   if (isInput && session.dialog) return {};

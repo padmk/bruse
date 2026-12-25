@@ -63,7 +63,8 @@ Both parts are needed: the server cannot reach tabs, and the extension cannot ac
    retrieves its pairing secret through the native host, never through the hub port. If the extension
    was already connected, setup opens nothing and reloads it only if its version or code differs.
 5. **Tell the user to start a new agent session.** MCP servers load at session start. In the new session,
-   the `js` tool of the `bruse` server works; its first call returns the API documentation.
+   the `js` tool of the `bruse` server works; its first call returns a short guide to the API, and
+   `cua.help(topic)` gives the rest.
 
 ## Other MCP clients
 

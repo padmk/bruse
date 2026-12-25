@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lastJson, startEnvironment, startSite } from "./harness.mjs";
+import { elementNumber, startEnvironment } from "./harness.mjs";
 
 async function focusPassedOn({ run, json, page, number }) {
   const fields = (first) => page(`${first}<input id=b value=kept>`).then(() => run(`await get("#a").evaluate(el=>{el.onfocus=()=>setTimeout(()=>document.querySelector("#b").focus(),0)})`));
@@ -67,25 +67,21 @@ async function frameAndNavigationChecks(t, { run, json, page, number, site, chil
 }
 
 test("input stays on the requested target", async (t) => {
-  const child = await startSite({ "/": '<button onclick="this.textContent=\'Clicked\'">Child</button><input>' });
-  const site = await startSite({
+  const env = await startEnvironment();
+  const child = await env.site({ "/": '<button onclick="this.textContent=\'Clicked\'">Child</button><input>' });
+  const site = await env.site({
     "/": "<!doctype html><title>Targets</title>",
     "/same-frame": '<button onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">SameChild</button>',
     "/nav-on-hover": '<button style="position:fixed;left:40px;top:40px;width:160px;height:60px" onmousemove="location=\'/nav-dest\'">Go</button>',
     "/nav-dest": '<button style="position:fixed;left:40px;top:40px;width:160px;height:60px" onclick="window.wrong=true">Go</button>',
   });
-  const env = await startEnvironment();
   try {
     const session = await env.session();
     const run = (code) => session.js(code);
-    const json = async (code) => lastJson(await run(`nodeRepl.write(JSON.stringify(await (${code})))`));
+    const json = (code) => session.json(code);
     const page = (html) => run(`await p.evaluate(html => document.body.innerHTML = html, ${JSON.stringify(html)})`);
     const tree = () => run("await tab.getAXState({disableDiffing:true})");
-    const number = async (name) => {
-      const line = (await tree()).split("\n").find(s => s.includes(name));
-      assert.ok(line, name);
-      return Number(line.match(/\d+/)[0]);
-    };
+    const number = async (name) => elementNumber(await tree(), name);
     await run(`const tab=await cua.createBrowserTab("1","${site.origin}"); const p=tab.playwright, get=s=>p.locator(s)`);
 
     await t.test("a cross-origin frame on the same site checks its owner", async () => {
@@ -283,7 +279,5 @@ test("input stays on the requested target", async (t) => {
     await frameAndNavigationChecks(t, { run, json, page, number, site, child });
   } finally {
     await env.close();
-    await site.close();
-    await child.close();
   }
 });

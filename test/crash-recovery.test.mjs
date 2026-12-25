@@ -17,16 +17,14 @@ after(async () => {
 });
 
 // Crashes the renderer process of the extension's pages and service worker, through an extension page
-// opened in a tab, which shares that process. Returns the crashed tab's target: closing it is an event
-// that would wake the worker, so the caller closes it only after the extension came back.
+// opened in a tab, which shares that process. The crashed tab stays open: closing it is an event that
+// would wake the worker.
 async function crashExtensionProcess() {
   const { cdp, extensionId } = env.browser;
   const worker = await env.worker();
   await worker.evaluate("globalThis.beforeCrash = true");
   await worker.close();
-  const { targetId } = await cdp.send("Target.createTarget", { url: `chrome-extension://${extensionId}/popup.html` });
-  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-  await until(async () => (await cdp.send("Runtime.evaluate", { expression: 'location.protocol === "chrome-extension:" && document.readyState === "complete"', returnByValue: true }, sessionId)).result.value === true, { message: "the extension page to load" });
+  const { sessionId } = await env.browser.openPopup();
   await cdp.send("Page.crash", {}, sessionId).catch(ignore("the crash ends the target before it can answer"));
   // The service worker ended with the process: one that runs now (the browser may start it again for
   // an event at once) started after the crash.
@@ -45,23 +43,17 @@ async function crashExtensionProcess() {
       return false;
     }
   }, { message: "the extension's service worker to end with its process" });
-  return targetId;
 }
 
 test("the extension reconnects by itself after its process crashes", async () => {
   const session = await env.session();
   await session.js(`await cua.getState();`);
 
-  const crashedTab = await crashExtensionProcess();
-  try {
-    // The browser starts the service worker again on its next alarm, scheduled every 30 s.
-    const reconnected = await until(() => session.js(`await cua.getState(); nodeRepl.write("connected");`).catch(() => ""), {
-      timeoutMs: 75_000,
-      intervalMs: 1_000,
-      message: "the extension to reconnect",
-    });
-    assert.match(reconnected, /connected/);
-  } finally {
-    await env.browser.cdp.send("Target.closeTarget", { targetId: crashedTab }).catch(ignore("the crashed tab may be gone already"));
-  }
+  await crashExtensionProcess();
+  // The browser starts the service worker again on its next alarm, scheduled every 30 s.
+  await until(() => session.js(`await cua.getState(); nodeRepl.write("connected");`).catch(() => ""), {
+    timeoutMs: 75_000,
+    intervalMs: 1_000,
+    message: "the extension to reconnect",
+  });
 });
