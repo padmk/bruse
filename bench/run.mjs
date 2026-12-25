@@ -115,6 +115,14 @@ const toolFlags = {
   chrome: ["--chrome", "--mcp-config", path.join(workDir, "none.json")],
 };
 
+// Claude Code runs as after a fresh installation: without the user's own instructions, skills, plugins and
+// connectors, which cost one tool more than the other, and without the variables of a session that starts
+// this runner. The account's sign-in stays.
+const claudeEnv = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE|ANTHROPIC|MCP)/.test(key))),
+  ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+};
+
 const osa = (script) => {
   try { return execFileSync("osascript", ["-e", script], { encoding: "utf8", timeout: 5000 }).trim(); } catch { return ""; }
 };
@@ -176,9 +184,9 @@ const api = async (p, init) => (suite === "local" ? (await fetch(`${ORIGIN_A}${p
 function runClaude(tool, task, transcriptPath) {
   return new Promise((resolve) => {
     const deny = task.allowFileTools ? denied.replace("Read,Glob,", "") : denied;
-    const argv = ["-p", task.prompt, "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--dangerously-skip-permissions", "--disallowedTools", deny, ...toolFlags[tool]];
+    const argv = ["-p", task.prompt, "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--setting-sources", "project", "--dangerously-skip-permissions", "--disallowedTools", deny, ...toolFlags[tool]];
     const started = Date.now();
-    const child = spawn("claude", argv, { cwd: workDir, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("claude", argv, { cwd: workDir, env: claudeEnv, stdio: ["ignore", "pipe", "pipe"] });
     let out = "", err = "", pending = "";
     // Each line with the time it arrived: the events carry no time, and the gaps show where time went.
     const lines = [];

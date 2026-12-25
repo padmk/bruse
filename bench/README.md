@@ -3,7 +3,9 @@
 Compares Bruse with Claude in Chrome on the same tasks: Claude Code in print mode (`claude -p`), the same
 model, effort and prompts, and only the browser tool differs. Bash, WebFetch, Read and the other file
 tools are denied, so the browser is the only way to the answer; the download task allows Read and Glob,
-which Claude Code normally has, to open the downloaded file.
+which Claude Code normally has, to open the downloaded file. Claude Code runs without the user's own
+instructions, skills, plugins and connectors (runs before 2026-12-25 still had them), so that they do not
+slow one tool down more than the other.
 
 - `server.mjs`: deterministic task pages on two origins (`127.0.0.1:47901` and, for the cross-origin
   payment frame, `localhost:47902`). Form submissions, payments and page sessions are kept in memory and
