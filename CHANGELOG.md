@@ -28,6 +28,7 @@
 - The popup can share every page agents may use, now also blank, `data:` and `blob:` pages.
 - A tab opened from a shared tab goes into the "Bruse" group also in a window that has none yet.
 - `tab.dev.logs()` shows `null` and `undefined`, and a redirected request has its status.
+- **Agents ask you in the conversation, not in the toolbar.** When an agent needs you to sign in or to complete a verification, it says so where you talk to it, you do the step in the tab and answer there. The number on the toolbar icon, the "Waiting for you" list in the popup and its **Done** button are gone, and with them `tab.requestHandoff()` and `tab.handoffStatus()`; `tab.markHandoff()` keeps the tab open. Agents are also told to open the address in a tab of their own before they ask you to share one.
 
 ## 0.31.0
 

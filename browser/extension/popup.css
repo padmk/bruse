@@ -12,7 +12,6 @@
   --inverse: light-dark(#fff7df, #470819);
   --line: light-dark(#e2d0cb, #503a40);
   --hover: light-dark(#faeee5, #37262b);
-  --notice: light-dark(#ffe8e5, #43242c);
   --alert: light-dark(#962941, #ff9ca6);
   --ready: light-dark(#137050, #78d5a5);
   --gap: 8px;
@@ -130,22 +129,6 @@ li button:focus-visible { outline-offset: -2px; }
 #hint:empty { display: none; }
 #share:focus-visible { outline-offset: -3px; }
 
-#handoffs {
-  margin-top: var(--pad);
-  background: var(--notice);
-  padding: 12px;
-  border-radius: var(--radius);
-}
-
-#waiting { display: flex; align-items: center; gap: var(--gap); color: var(--alert); }
-#count { font-variant-numeric: tabular-nums; }
-#count::before { content: "("; }
-#count::after { content: ")"; }
-#requests li { font-weight: 600; }
-#requests small { display: block; font-weight: 400; overflow-wrap: anywhere; }
-#requests button { background: var(--surface); }
-#requests button:enabled:hover { color: var(--inverse); background: var(--accent); }
-
 #share { border: 1px solid var(--line); color: var(--brand); }
 #share:disabled svg, #sharing:has(#shared:empty) h2 { display: none; }
 #share:not([hidden]) + h2 { margin-top: var(--pad); }
@@ -205,7 +188,6 @@ input[role="switch"]:checked::after { transform: translateX(14px); }
 @media (max-width: 275px) {
   :root { --pad: 12px; }
   .brand { flex-wrap: wrap; }
-  #requests li { align-items: start; flex-direction: column; }
 }
 
 @media (forced-colors: active) {

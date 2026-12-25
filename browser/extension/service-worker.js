@@ -7,7 +7,7 @@ import { attachedTabIds, cdp, closeTab, consoleLogs, detach, hasNoPage, networkR
 import { waitForDownload } from "./downloads.js";
 import { PAUSED_ERROR, isPaused } from "./pause.js";
 import { agentTabs, createAgentTabs, endSession, noteRearranged, onTabOpened, openingSession, setLiveSessions, tabsNotMoved } from "./sessions.js";
-import { finishHandoff, markTab, nameTab, requestHandoff } from "./tab-metadata.js";
+import { markTab, nameTab } from "./tab-metadata.js";
 import { tabsOpenedByWindowCreate } from "./created-tabs.js";
 import { checkPageUrl, checkRequest, checkTab } from "./guard.js";
 import { CANCELLED_ERROR, beginRequest, cancelSessionRequests } from "./requests.js";
@@ -39,14 +39,6 @@ const LOAD_TIMEOUT_MS = 20_000;
 const USABLE_AFTER_MS = 1_000;
 const USABLE_CHECK_MS = 250;
 
-// Only the extension's own popup can acknowledge a request. This does not
-// change permissions, resume paused agents or signal approval of an action.
-chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("popup.html")) return false;
-  if (!isRecord(message) || message.type !== "handoff.done" || typeof message.tabId !== "number" || typeof message.id !== "string" || typeof message.origin !== "string") return false;
-  finishHandoff(message.tabId, message.id, message.origin).then(reply, () => reply(false));
-  return true;
-});
 // CDP events the MCP server reacts to; the rest stay inside the extension.
 const FORWARDED_EVENTS = new Set(["Page.javascriptDialogOpening", "Page.fileChooserOpened", "Page.windowOpen"]);
 
@@ -387,7 +379,6 @@ const handlers = {
   },
 
   "tabs.mark": ({ tabId, mark }, request) => markTab(tabId, mark, request),
-  "tabs.handoff": ({ tabId, reason }, request) => requestHandoff(tabId, reason, request),
   "tabs.name": ({ tabId, name }, request) => nameTab(tabId, name, request),
   // The session's own tabs and their marks.
   "tabs.agent": async (_, { session }) => Object.fromEntries(Object.entries(await agentTabs()).filter(([, entry]) => entry.sessionId === session)),

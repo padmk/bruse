@@ -71,6 +71,8 @@ test("names belong to the owning session even when all agents see the same tabs"
     assert.ok(visible);
     assert.equal(visible.name, undefined);
     await assert.rejects(peer.call("tabs.name", { tabId: id, name: "other" }), /Only the session/);
+    await assert.rejects(peer.call("tabs.mark", { tabId: id, mark: null }), /Only the session/);
+    assert.equal((await peer.call("tabs.agent"))[id], undefined);
     const theirs = await peer.call("tabs.create", {url:site.origin});
     await peer.call("tabs.name", {tabId:theirs.id, name:"local"});
     assert.equal(await s.json('(await cua.getTab({name:"local"},{emit:false})).id'), String(id));
@@ -82,7 +84,7 @@ test("names belong to the owning session even when all agents see the same tabs"
   }
 });
 
-for (const action of ['setName("orders")', 'requestHandoff("login")', "markDeliverable()"]) {
+for (const action of ['setName("orders")', "markHandoff()", "markDeliverable()"]) {
   test(`a tab closed during ${action} cannot report success`, async (t) => {
     const s = await env.session();
     t.after(() => s.close());
@@ -102,13 +104,12 @@ for (const action of ['setName("orders")', 'requestHandoff("login")', "markDeliv
   });
 }
 
-test("reloading during tab cleanup frees only the closed tab's name and handoff", async (t) => {
+test("reloading during tab cleanup frees only the closed tab's name", async (t) => {
   const s = await env.session();
   t.after(() => s.close());
-  await s.js(`const order = await ${open()}; await order.setName("orders"); await order.requestHandoff("login")`);
-  await s.js(`const invoice = await ${open()}; await invoice.setName("invoice"); await invoice.requestHandoff("review")`);
+  await s.js(`const order = await ${open()}; await order.setName("orders")`);
+  await s.js(`const invoice = await ${open()}; await invoice.setName("invoice")`);
   const id = Number(await s.json("order.id"));
-  const pending = await s.json("invoice.handoffStatus()");
   const hold = await env.holdCall("chrome.storage.local.set", `args[0].agentState && !args[0].agentState.tabs[${id}]`);
   // Reload before onRemoved saves its change. The old worker and its held call disappear together.
   const peer = await hubClient(env.port, env.stateDir);
@@ -122,11 +123,7 @@ test("reloading during tab cleanup frees only the closed tab's name and handoff"
   } finally {
     if (!reloading) await hold.release();
   }
-  await until(async () => await s.json("order.handoffStatus()") === null, { message: "closed tab's handoff to be forgotten" });
-  assert.deepEqual(await s.json("invoice.handoffStatus()"), pending);
   assert.equal(await s.json('(await cua.getTab({name:"invoice"},{emit:false})).id'), await s.json("invoice.id"));
-  await s.js('await invoice.setName("orders")');
-  const worker = await env.worker();
-  t.after(() => worker.close());
-  await until(async () => await worker.evaluate("chrome.action.getBadgeText({})") === "1", { message: "only the live handoff to count" });
+  // Refused for as long as the closed tab holds the name.
+  await until(() => s.js('await invoice.setName("orders")').then(() => true, () => false), { message: "the closed tab's name to be free" });
 });

@@ -107,14 +107,6 @@ export const errorMessage = (error) => (error instanceof Error ? error.message :
  * @property {string} [error]
  */
 
-// Only fixed labels can appear in the trusted toolbar popup.
-export const HANDOFF_REASONS = Object.freeze({ login: "Sign in", verification: "Complete verification", review: "Review this page" });
-/** @typedef {keyof typeof HANDOFF_REASONS} HandoffReason */
-/** @param {unknown} reason @returns {reason is HandoffReason} */
-export function isHandoffReason(reason) {
-  return typeof reason === "string" && Object.hasOwn(HANDOFF_REASONS, reason);
-}
-/** @typedef {{ id: string, reason: HandoffReason, done: boolean }} Handoff */
 /** @param {unknown} name @returns {name is string} */
 export function isTabName(name) {
   return typeof name === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name);
@@ -122,7 +114,7 @@ export function isTabName(name) {
 /**
  * A tab of an agent session. `groupId` is the tab group Bruse or the agent last put it in, so that a tab
  * found elsewhere is one the user moved (see userTookTab in agent-state.js).
- * @typedef {{ sessionId: string | null, mark: string | null, handoff?: Handoff, name?: string, groupId?: number }} AgentTabEntry
+ * @typedef {{ sessionId: string | null, mark: string | null, name?: string, groupId?: number }} AgentTabEntry
  */
 /** @typedef {{ id: string, url?: string, title?: string, lastVisitTime?: number }} HistoryEntry */
 /** @typedef {{ path: string }} DownloadInfo */
@@ -144,7 +136,6 @@ export function isTabName(name) {
  *   "tabs.waitForLoad": { params: TabParams & { timeoutMs?: number, usable?: boolean }, result: LoadEnd },
  *   "tabs.close": { params: TabParams, result: null },
  *   "tabs.mark": { params: TabParams & { mark: string | null }, result: null },
- *   "tabs.handoff": { params: TabParams & { reason: HandoffReason }, result: Handoff },
  *   "tabs.name": { params: TabParams & { name: string | null }, result: null },
  *   "tabs.agent": { params: {}, result: Record<string, AgentTabEntry> },
  *   "session.end": { params: {}, result: { closed: number } },
@@ -221,7 +212,6 @@ export const PROTOCOL = Object.freeze({
   "tabs.waitForLoad": rules("tab", { readOnly: true }),
   "tabs.close": rules("tab"),
   "tabs.mark": rules("tab"),
-  "tabs.handoff": rules("page"),
   "tabs.name": rules("tab"),
   "tabs.agent": rules("browser", { readOnly: true }),
   "session.end": rules("browser", { pauseExempt: true }),

@@ -22,11 +22,11 @@ MCP server (hub) ◀──WebSocket 127.0.0.1:47615──▶ extension ──chr
   sessions of cross-origin frames (`frame-sessions.js` remembers which frame and tab each belongs to), and
   tracks dialogs, console output and requests. A tab idle for two minutes loses its debugger but keeps
   those records and the agent's emulation settings for the next attach. `sessions.js` keeps the tabs
-  of all agent sessions in one tab group per window. `tab-metadata.js` uses the session queue for names, marks
-  and handoff requests. Writes check that the tab still exists before and after saving. At startup
-  the worker reconciles stored entries against open tabs. Only the popup can acknowledge a pending request, with its ID and current origin.
+  of all agent sessions in one tab group per window. `tab-metadata.js` uses the session queue for names and
+  marks. Writes check that the tab still exists before and after saving. At startup
+  the worker reconciles stored entries against open tabs.
   While open, `popup.js` receives the verified connection state and pairing status over a popup-only runtime port.
-  It reads tab access, pause and handoffs from the same stores the worker uses. The [artwork guide](brand/README.md)
+  It reads tab access and pause from the same stores the worker uses. The [artwork guide](brand/README.md)
   covers the two icon masters, the popup states and how to regenerate the PNGs.
   `sessions.js` tracks tab ownership and closes unmarked tabs the user has not taken (`userTookTab` in
   `agent-state.js`: pinned, moved out of the group they were put in, or in front) when their session ends or the hub

@@ -28,7 +28,7 @@ nodeRepl.write(value)          // shows any other value; variables stay for late
   has another name than the one you read; read the page again.
 - You see your own tabs and those the user shares ("Share this tab" in the toolbar popup). Your tabs close when the session ends
   unless you call \`tab.markDeliverable()\` (a result for the user) or \`tab.markHandoff()\`. Leave the user's tabs open.
-- For a login or a human check: \`await tab.requestHandoff("login")\`, then ask the user; see \`cua.help("session")\`.
+- When you need the user (a login, a human check): \`await tab.markHandoff()\`, then ask in the conversation; see \`cua.help("session")\`.
 
 ## Safety
 
@@ -46,7 +46,6 @@ const TAB = `\`\`\`typescript
 type Vec2 = [x: number, y: number];
 type ObservationOptions = { emit?: boolean };              // emit: false returns without displaying
 type StateOptions = ObservationOptions & { disableDiffing?: boolean; interactiveOnly?: boolean };
-type Handoff = { id: string; reason: "login" | "verification" | "review"; done: boolean };
 type Baseline = { readonly width: number; readonly height: number }; // keep the original object
 type Direction = "up" | "down" | "left" | "right" | "u" | "d" | "l" | "r";
 type MouseButton = "left" | "right" | "middle" | "l" | "r" | "m";
@@ -84,15 +83,13 @@ interface Tab {
   goto(url: string): Promise<void>; back(): Promise<void>; forward(): Promise<void>; reload(): Promise<void>; close(): Promise<void>; // back and forward go one history entry, also one the browser's Back button would skip
   url(): Promise<string | undefined>; title(): Promise<string | undefined>;
   setName(name: string | null): Promise<void>; // own tab only, unique in this session until cleared with null or closed
-  requestHandoff(reason: Handoff["reason"]): Promise<Handoff>; // own tab only, keeps it open and alerts the user in the toolbar
-  handoffStatus(): Promise<Handoff | null>; // read the latest request for this tab
   pdf(options?: { format?: "A3" | "A4" | "A5" | "Letter" | "Legal"; marginMm?: number; scale?: number; pageRanges?: string; landscape?: boolean; printBackground?: boolean; preferCSSPageSize?: boolean }): Promise<Uint8Array>; // A4, 10 mm margins, 32 MiB max, no file written
   screenshotBaseline(): Promise<Baseline>; // visible viewport only
   compareScreenshot(baseline: Baseline, options?: { threshold?: number }): Promise<{ width: number; height: number; changedPixels: number; ratio: number; bounds: { x:number; y:number; width:number; height:number } | null }>; // pass non-null bounds to screenshot({clip: bounds})
   screenshot(options?: { fullPage?: boolean; clip?: { x: number; y: number; width: number; height: number } }): Promise<Uint8Array>; // not displayed
   getJsDialog(): Promise<undefined | { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; accept(text?: string): Promise<void>; dismiss(): Promise<void> }>;
   markDeliverable(): Promise<void>;   // keep this agent tab open after the session ends (a result for the user)
-  markHandoff(): Promise<void>;       // keep it open for later work (login, approval, unfinished workflow)
+  markHandoff(): Promise<void>;       // keep it open for later work or a step of the user (login, approval, unfinished workflow)
   setViewport(options: { width: number; height: number; deviceScaleFactor?: number; mobile?: boolean }): Promise<void>; // responsive testing
   resetViewport(): Promise<void>;
   content: { exportYouTubeTranscript(): Promise<string>; exportGsuite(type: "pdf" | "docx" | "md" | "txt" | "xlsx" | "csv" | "pptx"): Promise<string> }; // returns a local file path; csv holds the open sheet
@@ -145,8 +142,9 @@ const WAITING = `- A read (\`getAXState\`, \`find\`) right after an action waits
 `;
 
 const SESSION = `- By default an agent sees and uses only its own tabs (those it opened, and tabs their pages opened from its
-  input) and the tabs the user shares; \`getState()\` says how many other tabs are hidden. To work in one of
-  the user's tabs, ask the user to switch to it and click "Share this tab" in the toolbar popup.
+  input) and the tabs the user shares; \`getState()\` says how many other tabs are hidden. To work on a page the user has open,
+  open its address in a tab of your own, where the same sign-ins apply. Only when you need what that very tab
+  holds, such as a half-filled form, ask the user to switch to it and click "Share this tab" in the toolbar popup.
 - Agent tabs open in the background inside the agent tab group, which all agent sessions share. This
   session's tabs, and tabs they open (popups, even when bound with \`getTab\`), close when the session
   ends unless marked with \`markDeliverable()\` or \`markHandoff()\`; marked tabs then leave the group.
@@ -163,9 +161,10 @@ const SESSION = `- By default an agent sees and uses only its own tabs (those it
   \`import … from\` statements do not work.
 - A JavaScript dialog blocks the page; handle it with \`getJsDialog()\`. Notifications about dialogs and new
   tabs opened by the page are appended to the tool result.
-- When a step needs the user on your tab, save \`const step = await tab.requestHandoff("login")\` and stop working
-  on it. Tell the user to open the toolbar popup, choose Show tab, do the step, then reopen it and choose Done.
-  Check \`await tab.handoffStatus()\` for the same id and done, then verify the page. Done grants no permissions.
+- When a step needs the user on your tab, call \`await tab.markHandoff()\`, so that it stays open, and ask in the
+  conversation, once for everything you need: what to do and in which tab (its title and site, in the collapsed
+  "${PRODUCT_NAME}" tab group). The browser shows them nothing about it. Leave the tab alone until they answer in the conversation, then
+  read the page and go on. An answer that the step is done permits nothing else.
 `;
 
 const CHECKS = `- Element numbers come from the latest \`getAXState()\` of that tab and stay stable for the same element

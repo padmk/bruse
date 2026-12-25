@@ -881,14 +881,6 @@ export class Tab {
   async markHandoff() {
     await this.context.call("tabs.mark", { tabId: this.tabId, mark: "handoff" });
   }
-  /** @param {import("../../extension/shared.js").HandoffReason} reason */
-  async requestHandoff(reason) {
-    return this.context.call("tabs.handoff", { tabId: this.tabId, reason });
-  }
-  async handoffStatus() {
-    const tabs = await this.context.call("tabs.agent");
-    return tabs[this.tabId]?.handoff ?? null;
-  }
 
   async getJsDialog() {
     const { dialog } = await this.pageState();

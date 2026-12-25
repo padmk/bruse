@@ -196,7 +196,7 @@ export function bothAudiences(a, b) {
 /** @param {number} tabId */
 function notSharedError(tabId) {
   return new Error(
-    `Tab ${tabId} is not one of this session's tabs, and the user has not shared it. ${name} lets agents use the tabs they open and the tabs the user shares. Ask the user to switch to that tab and click "Share this tab" in the ${name} toolbar popup, then retry; or open the page in your own tab with cua.createBrowserTab.`,
+    `Tab ${tabId} is not one of this session's tabs, and the user has not shared it. ${name} lets agents use the tabs they open and the tabs the user shares. Open the page in your own tab with cua.createBrowserTab. Only if you need what that very tab holds, ask the user to switch to it and click "Share this tab" in the ${name} toolbar popup, then retry.`,
   );
 }
 

@@ -27,10 +27,9 @@ Bruse gives the agents you run full control of your browser: the code an agent s
 - tabs the user did not give the agent (not opened by its session and not shared or bound with `getTab`) being closed or changed by session cleanup;
 - the release artifacts, the installer and the Homebrew formula.
 
-The toolbar's handoff request is cooperative. Use **Pause agents** to stop access while entering
-sensitive information. Only the extension popup acknowledges a request, for its current ID and
-the active tab at the displayed origin. Acknowledgment grants no access or permission to submit
-anything. Session tab names and handoff status stay private to the owner even in all-tabs mode.
+An agent asks the user for a step, such as signing in, in the conversation, and is only instructed to leave the
+tab alone meanwhile. Use **Pause agents** to stop access while entering sensitive information. Session tab
+names stay private to the owner even in all-tabs mode.
 
 Tab isolation limits what an agent does through Bruse's browser API. It is not a sandbox: code in the `js` tool runs as your user, so an agent that sets out to get around it (for example by reading the hub token) is outside the threat model, like any program of yours.
 

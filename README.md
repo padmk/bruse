@@ -194,7 +194,7 @@ The full API is in [browser/mcp/cua/docs.mjs](browser/mcp/cua/docs.mjs).
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/popup-dark.png">
-    <img src="docs/images/popup-light.png" width="317" alt="Bruse is connected. An agent needs help signing in. The toolbar popup shows the site, a Show tab button, a shared tab and the current access scope.">
+    <img src="docs/images/popup-light.png" width="317" alt="Bruse is connected. The toolbar popup shows a button that pauses agents, a shared tab and the current access scope.">
   </picture>
 </p>
 
@@ -205,21 +205,11 @@ session brings the hub online. **Waiting** means another browser or profile is c
 how many tabs from ended sessions will close when you resume, if any.
 Open **Access** to change which tabs agents can use or to manage history and bookmark permissions.
 
-A number on the toolbar icon means an agent has asked you to sign in, complete verification or
-review a page. Open the popup, choose **Show tab**, check the address in the browser and do the step.
-Open the popup on that tab and choose **Done**. The tab stays open if the session ends.
-
-The request is a notification. Agents are instructed to wait, but still have access. Use **Pause agents**
-when you want to stop access during your step. **Done** acknowledges only the request. It leaves
-permissions and the pause switch unchanged and does not approve any further action.
-
-<details>
-<summary>Watch a 12-second demo of a sign-in request</summary>
-
-<p>Share a report, pause agents before signing in, use <b>Show tab</b> and <b>Done</b>, then resume and stop sharing. The example uses a local test page.</p>
-<p align="center"><img src="docs/images/handoff.gif" width="317" alt="A request appears in the popup. The user pauses agents, opens the requested tab and acknowledges it. Agents stay paused until the user chooses Resume agents."></p>
-
-</details>
+When an agent needs you, for example to sign in or to complete a verification, it says so in your
+conversation with it: what to do and in which tab. Do the step in that tab and answer the agent there.
+Nothing in the browser asks for your attention, and there is nothing to confirm in the popup. The tab stays
+open if the session ends. Agents are instructed to leave it alone meanwhile, but still have access. Use
+**Pause agents** when you want to stop access during your step.
 
 ## For AI agents
 
@@ -269,10 +259,8 @@ If you are an agent using Bruse: the first browser call returns a short guide wi
   to find it again after `js_reset`. Names are case-sensitive, appear only in the owning session's
   `cua.listTabs()` and expire with the tab or session. Clear a name with `await tab.setName(null)`.
   Use short descriptive identifiers without secrets.
-- **User steps.** `const step = await tab.requestHandoff("login")` returns immediately and marks
-  your tab to stay open. Other reasons are `"verification"` and `"review"`. Stop using the tab and tell
-  the user where to find it. When they return, check that `await tab.handoffStatus()` has the same
-  `id` and `done: true`, then check the page. A null result means no request is available.
+- **User steps.** `await tab.markHandoff()` keeps your tab open. Then ask in the conversation what the user
+  should do and in which tab, leave the tab alone until they answer, and check the page.
 
 ## Security and privacy
 

@@ -44,6 +44,8 @@ test("toolbar popup follows the connection, grows for Access and offers one Stop
     await wait("!document.querySelector('#share').hidden && !document.querySelector('#shared button')");
     await click("#toggle");
     await wait("document.querySelector('#mascot').dataset.mood === 'paused' && !document.querySelector('#toggle').disabled");
+    const badge = () => worker.evaluate("chrome.action.getBadgeText({})");
+    await until(async () => (await badge()) === "II", { message: "the badge of the pause" });
     await click("#toggle");
     await wait("document.querySelector('#mascot').dataset.mood === 'ready'");
     await session.close();
@@ -53,9 +55,10 @@ test("toolbar popup follows the connection, grows for Access and offers one Stop
     await wait("document.querySelector('#status').textContent === 'Connected'");
     await next.js(`const order=await cua.createBrowserTab('1','${site.origin}/')`);
     await wait("document.querySelector('#mascot').dataset.mood === 'working'");
-    await next.js('await order.requestHandoff("review")');
-    await wait("document.querySelector('#mascot').dataset.mood === 'waiting'");
-    assert.ok(await read("document.querySelector('#requests button').textContent === 'Show tab'"));
+    // What an agent needs from the user it says in the conversation: the toolbar asks for nothing.
+    await next.js("await order.markHandoff()");
+    assert.equal(await badge(), "");
+    assert.equal(await read("document.querySelector('#mascot').dataset.mood"), "working");
     // A real tab switch can destroy the popup. Simulate a stale popup that
     // survives the switch and receives a click before it closes.
     await read("chrome.tabs.query = async () => [{ id: -1 }]");

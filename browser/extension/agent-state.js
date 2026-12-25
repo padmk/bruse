@@ -69,13 +69,3 @@ export async function userTookTab(tabId, entry, state) {
   const others = await chrome.tabs.query({ windowId: tab.windowId });
   return others.some(({ id }) => id !== undefined && !state.tabs[id]?.sessionId && !state.closing[id]?.sessionId);
 }
-
-export async function waitingHandoffs() {
-  const { tabs } = await loadAgentState();
-  return Object.entries(tabs).flatMap(([id, { handoff }]) => handoff && !handoff.done ? [{ tabId: Number(id), ...handoff }] : []);
-}
-
-/** @param {chrome.tabs.Tab} tab */
-export function handoffOrigin(tab) {
-  return tab.url && /^https?:/.test(tab.url) ? new URL(tab.url).origin : "";
-}
