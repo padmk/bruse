@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -224,4 +225,12 @@ test("a worker crash during stop reports lost state instead of claiming variable
   assert.match(text, /The REPL had to be restarted\. Its variables are gone/);
   assert.doesNotMatch(text, /Variables and tabs from earlier calls are kept/);
   assert.equal((await client.js("nodeRepl.write(typeof alive)")).trim(), "undefined");
+});
+
+test("an image file is shown by its content, not by its name", async (t) => {
+  const client = await server(t);
+  const path = join(copy.dir, "picture.png");
+  writeFileSync(path, Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+  const { result } = await client.request("tools/call", { name: "js", arguments: { code: `await nodeRepl.emitImage(${JSON.stringify(path)});` } });
+  assert.equal(result.content.find((item) => item.type === "image")?.mimeType, "image/jpeg");
 });

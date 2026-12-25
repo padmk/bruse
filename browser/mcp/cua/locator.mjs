@@ -64,6 +64,22 @@ function describeSteps(steps) {
   }).join(".") || "The locator";
 }
 
+// Steps after `entry`, the steps that lead into a frame. The locators combined with them started outside
+// the frame too: they lose the same entry, or they would look for the frame inside itself. A locator
+// for has or hasNot may also start inside the filtered element, so only and() and or() need the entry.
+function stepsInFrame(steps, entry) {
+  const inner = (nested, required) => {
+    const same = JSON.stringify(nested.slice(0, entry.length)) === JSON.stringify(entry);
+    if (!same && required) throw new Error("and() and or() inside a frame need both locators in that same frame: start each from the same frameLocator()");
+    return same ? stepsInFrame(nested.slice(entry.length), entry) : nested;
+  };
+  return steps.map((step) => {
+    if (step.kind === "and" || step.kind === "or") return { ...step, steps: inner(step.steps, true) };
+    if (step.kind === "filter") return { ...step, has: step.has && inner(step.has, false), hasNot: step.hasNot && inner(step.hasNot, false) };
+    return step;
+  });
+}
+
 export class Locator {
   constructor(tab, steps) {
     this.tab = tab;
@@ -145,7 +161,7 @@ export class Locator {
       const frame = frames.find((f) => f.frameId === node.frameId);
       if (frame) [sessionId, rootId] = [frame.sessionId, null];
       else rootId = owners[0];
-      steps = steps.slice(cut + 1);
+      steps = stepsInFrame(steps.slice(cut + 1), steps.slice(0, cut + 1));
     }
   }
 
@@ -290,6 +306,9 @@ export class Locator {
   async allTextContents() {
     return this.evaluateAll((els) => els.map((el) => el.textContent));
   }
+  async allInnerTexts() {
+    return this.evaluateAll((els) => els.map((el) => el.innerText));
+  }
   /** @param {string} name @param {TimeoutOptions} [options] */
   async getAttribute(name, options) {
     return this.readOne("function (name) { return this.getAttribute(name); }", [name], options);
@@ -297,8 +316,8 @@ export class Locator {
   async isVisible() {
     return (await this.first().filter({ visible: true }).count()) > 0;
   }
-  async isEnabled() {
-    return this.readOne(`function () { return !(${FIELD_STATE})(this).disabled; }`);
+  async isEnabled(options = {}) {
+    return this.readOne(`function () { return !(${FIELD_STATE})(this).disabled; }`, [], { timeoutMs: actionTimeout(options) });
   }
   async isEditable(options = {}) {
     return this.readOne(`function () { return (${FIELD_STATE})(this).editable; }`, [], { timeoutMs: actionTimeout(options) });
@@ -356,7 +375,7 @@ export class Locator {
   async hover(options = {}) {
     const { id, sessionId, cdp } = await this.resolveOne({ timeoutMs: actionTimeout(options) });
     await moveTo(this.tab, await this.tab.nodePoint(id, sessionId, undefined, cdp));
-    await this.tab.afterInput();
+    await this.tab.afterInput({ changes: true });
   }
 
   /** @param {Locator} target @param {TimeoutOptions} [options] */

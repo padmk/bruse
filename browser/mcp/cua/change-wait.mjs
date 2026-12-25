@@ -1,6 +1,7 @@
 // A DOM event only wakes the reader. A change must still be visible in the same AX view.
 // Periodic reads cover subframes, shadow trees and values assigned without an event.
-import { pageText, textMatcher } from "./find.mjs";
+import { simplifyTree } from "./ax-tree.mjs";
+import { hasText, pageText, textMatcher } from "./find.mjs";
 
 /** @typedef {import("./tab.mjs").Tab} Tab */
 const WATCH = `ms => new Promise(resolve => {
@@ -139,13 +140,16 @@ export async function waitForCondition(tab, { text, gone, quietMs }, timeoutMs) 
     });
     // An open dialog hides the page, and the agent has to answer it.
     if (!state.page) return { note: undefined, state };
-    const now = pageText(state.page);
-    if (now !== last) changedAt = readAt;
-    last = now;
+    const root = simplifyTree(state.page);
+    if (quietMs !== undefined) {
+      const now = pageText(root);
+      if (now !== last) changedAt = readAt;
+      last = now;
+    }
     unmet = [];
-    if (present && !present(now)) unmet.push(`${JSON.stringify(String(text))} is not on the page`);
+    if (present && !hasText(root, present)) unmet.push(`${JSON.stringify(String(text))} is not on the page`);
     if (absent) {
-      const there = absent(now);
+      const there = hasText(root, absent);
       goneSeen ||= there;
       if (there) unmet.push(`${JSON.stringify(String(gone))} is still on the page`);
       else if (!goneSeen && Date.now() < appearUntil) unmet.push(`${JSON.stringify(String(gone))} may still appear`);

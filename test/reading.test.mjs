@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { startEnvironment } from "./harness.mjs";
+import { withScheme } from "../browser/mcp/cua/tab.mjs";
 import { GUIDE, help } from "../browser/mcp/cua/docs.mjs";
 
 // What a read after an action waits for, and reading only part of a page.
@@ -13,6 +14,7 @@ before(async () => {
   env = await startEnvironment();
   site = await env.site({
     "/late": `<title>Late</title><button onclick="setTimeout(()=>out.textContent='Saved order',300)">Save</button><p id=out></p>`,
+    "/menu": `<title>Menu</title><button id=menu onmouseenter="setTimeout(()=>out.textContent='Menu open',300)">Menu</button><p id=out></p><p style="margin-top:300px">End</p>`,
     "/fetch": `<title>Fetch</title><button onclick="out.textContent='Working';fetch('/data').then(r=>r.text()).then(t=>out.textContent=t)">Load</button><p id=out></p>`,
     "/data": later(700, "Result ready"),
     "/stream": `<title>Stream</title><button onclick="fetch('/never')">Listen</button>`,
@@ -51,6 +53,13 @@ test("a read after a click includes what the page shows a moment later", async (
   assert.match(await session.js(`await tab.click(${save}); await tab.getAXState();`), /Saved order/);
   const load = number(await open("/fetch"), "button Load");
   assert.match(await session.js(`await tab.click(${load}); await tab.getAXState();`), /Result ready/);
+});
+
+test("a read after a hover includes a menu that opens a moment later, whatever names the element", async () => {
+  for (const hover of ["tab.hover(NUMBER)", "tab.hover('#menu')", "tab.locator('#menu').hover()"]) {
+    const menu = number(await open("/menu"), "button Menu");
+    assert.match(await session.js(`await ${hover.replace("NUMBER", String(menu))}; await tab.getAXState();`), /Menu open/, hover);
+  }
 });
 
 test("a request that stays open and a click without effect hold a read only for a moment", async () => {
@@ -246,6 +255,11 @@ test("waitFor right after an action waits for the answers to the page's requests
 test("an address without a scheme opens", async () => {
   await session.js(`await tab.goto("${site.origin.replace("http://", "").replace("127.0.0.1", "localhost")}/late");`);
   assert.match(await session.js("nodeRepl.write(await tab.url());"), /^http:\/\/localhost:/);
+  for (const [address, url] of Object.entries({
+    "example.com/a": "https://example.com/a", "example.com:8080": "http://example.com:8080", "example.com:443": "https://example.com:443",
+    "192.168.1.1": "http://192.168.1.1", "[::1]:3000/x": "http://[::1]:3000/x", "printer.local": "http://printer.local", "app.localhost?q=1": "http://app.localhost?q=1",
+    "about:blank": "about:blank", "tel:123456": "tel:123456", "https://example.com:8080": "https://example.com:8080", "notes": "notes",
+  })) assert.equal(withScheme(address), url);
 });
 
 test("shortening a long list keeps long text in visible items when the reply stays short", async () => {
@@ -306,4 +320,12 @@ test("locators with global regexes match every item reliably", async () => {
     await reTab.evaluate(() => { document.body.innerHTML = "<p>Item 1</p><p>Item 2</p><p>Item 3</p>"; });`);
   assert.equal(await session.js("nodeRepl.write(String(await reTab.getByText(/Item \\d+/g).count()));"), "3");
   await session.js("await reTab.close();");
+});
+
+test("waitFor takes an anchored pattern per element, as find does", async () => {
+  await open("/split");
+  await session.js(`await tab.evaluate(() => { document.body.innerHTML = "<p>Order 7</p><p id=state>Loading</p>"; setTimeout(() => state.textContent = "Done", 700); });`);
+  assert.match(await session.js("await tab.waitFor({ gone: /^Loading$/ });"), /^(?![\s\S]*at any time)[\s\S]*Done/);
+  assert.match(await session.js("await tab.waitFor(/^Done$/, { timeoutMs: 2000 });"), /Browser tab:/);
+  await assert.rejects(session.js("await tab.waitFor(/^Order$/, { timeoutMs: 300 });"), /Still waiting/);
 });

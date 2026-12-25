@@ -29,6 +29,19 @@ after(async () => {
   await env?.close();
 });
 
+test("fields keep a value they refuse, and roles, names and texts are read as a browser reads them", async () => {
+  await session.js(`var plain = await cua.createBrowserTab("1", ${JSON.stringify(`data:text/html,<input type=number value=5><input type=image alt=Search><div role=" alert">Now</div><p>Use foo %23bar here</p>`)}, { emit: false });`);
+  await assert.rejects(session.js(`await plain.locator("[type=number]").fill("abc");`), /rejected "abc"/);
+  assert.equal(await session.json(`plain.locator("[type=number]").inputValue()`), "5");
+  assert.equal(await session.json(`plain.getByRole("button", { name: "Search" }).count()`), 1);
+  assert.equal(await session.json(`plain.getByRole("alert").count()`), 1);
+  assert.match(await session.json("plain.playwright.domSnapshot()"), /"Use foo #bar here"/);
+  assert.deepEqual(await session.json("plain.locator('p, div').allInnerTexts()"), ["Now", "Use foo #bar here"]);
+  const start = Date.now();
+  await assert.rejects(session.js(`await plain.locator("#missing").isEnabled({ timeout: 300 });`));
+  assert.ok(Date.now() - start < 3_000, `${Date.now() - start} ms`);
+});
+
 test("check refuses a submit button without triggering it", async () => {
   const result = await session.js("try { await field('submit').check() } catch (error) { nodeRepl.write(error.message) }");
   assert.equal(await session.json("tab.playwright.evaluate(() => Boolean(window.submitted))"), false);

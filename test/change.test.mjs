@@ -134,3 +134,13 @@ test("only read operations needed to fetch the tree can be retried after reconne
   for (const method of ["Accessibility.getFullAXTree", "DOM.getDocument", "Page.getFrameTree"]) assert.ok(isReadOnly("cdp", { method }));
   for (const method of ["Accessibility.", "Accessibility.enable", "Page.printToPDF", "Runtime.evaluate"]) assert.equal(isReadOnly("cdp", { method }), false);
 });
+
+test("a change far into a long field counts, also past the part a reply shows", async () => {
+  await session.js(`const draft = await cua.createBrowserTab("1", "${site.origin}/", { emit: false });
+    const setDraft = (length, end) => draft.playwright.evaluate(([length, end]) => { document.querySelector("input").value = "a".repeat(length) + end; }, [length, end]);
+    await setDraft(400, " first ending"); await draft.getAXState({ emit: false }); await setDraft(400, " second ending");`);
+  assert.match(await session.js("await draft.getAXState();"), /~.*Address.* second ending/);
+  await session.js(`await setDraft(7000, " first ending"); await draft.getAXState({ emit: false }); await setDraft(7000, " second ending");`);
+  assert.match(await session.js("await draft.getAXState();"), /~.*Address/);
+  assert.match(await session.js("await draft.getAXState();"), /no change/);
+});

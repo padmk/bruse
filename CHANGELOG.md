@@ -11,6 +11,15 @@
 - `node <path>/installer/install.mjs` also runs when the path goes through a link, such as `/tmp` on macOS. Before, it did nothing and reported success.
 - Setup no longer copies an unused 815 KB image.
 - When its state directory cannot be written, the server reports that instead of crashing. A relative `XDG_DATA_HOME` is ignored, as its specification asks.
+- `press("shift+a")` types `A` and `shift+1` types `!`, as on a keyboard; before, the page got the character without Shift. An empty key fails with a clear message.
+- `exportGsuite()` works in documents opened with a second Google account (`/u/1/` in the address), and a CSV export holds the open sheet, not the first one.
+- `waitFor()` takes a pattern such as `/^Done$/` as `find()` does, for each element. Before, it never found such a text, and `{ gone: /^Loading$/ }` ended while the text was still there.
+- `and()` and `or()` work with two locators of the same frame. Before, they silently ignored the second one. A locator in a frame combined with one from outside it now fails with a clear message.
+- A change far into a long field is reported. Before, only its first 300 characters counted and the agent read "no change".
+- `nodeRepl.emitImage(path)` recognizes an image by its content, whatever the file is called.
+- An element number from an earlier read works also when a later, compact read left the element out. Text directly in a shadow root can be clicked by its number, and a page that replaces `window.performance` no longer makes every number fail.
+- An address without a scheme opens as in a browser: `192.168.1.1`, `printer.local` and `example.com:8080` over http. A read after `hover()` with a selector waits for a menu that opens late, as with a number.
+- A number or date field keeps its value when it refuses a new one. `isEnabled()` obeys its timeout, `allInnerTexts()` works as in Playwright, and `getByRole()` finds image buttons by their text and roles written with extra spaces.
 
 ## 0.31.0
 

@@ -47,6 +47,7 @@ for (let n = 1; n <= 12; n++) NAMED_KEYS[`f${n}`] = { key: `F${n}`, code: `F${n}
 for (let n = 0; n <= 9; n++) NAMED_KEYS[`kp_${n}`] = { key: String(n), code: `Numpad${n}`, keyCode: 96 + n, text: String(n) };
 
 const SHIFTED = { "!": "1", "@": "2", "#": "3", $: "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0", _: "-", "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", '"': "'", "<": ",", ">": ".", "?": "/", "~": "`" };
+const WITH_SHIFT = Object.fromEntries(Object.entries(SHIFTED).map(([shifted, plain]) => [plain, shifted]));
 const PUNCTUATION_CODES = { "-": "Minus", "=": "Equal", "[": "BracketLeft", "]": "BracketRight", "\\": "Backslash", ";": "Semicolon", "'": "Quote", ",": "Comma", ".": "Period", "/": "Slash", "`": "Backquote" };
 
 // Editing commands that key events alone do not trigger on macOS.
@@ -68,15 +69,18 @@ function parseChord(chord) {
   // "ctrl++" and "+" mean the plus key itself.
   if (chord.endsWith("++") || chord === "+") parts.push("+");
   const keyName = parts.pop();
+  if (!keyName) throw new Error("The key is empty; nothing was pressed");
   const modifiers = parts.map((part) => {
     const modifier = MODIFIERS[part.toLowerCase()];
     if (!modifier?.bit) throw new Error(`Unknown modifier "${part}" in key "${chord}"`);
     return modifier;
   });
   const named = MODIFIERS[keyName.toLowerCase()] ?? NAMED_KEYS[keyName.toLowerCase()];
-  const key = named ?? (keyName.length === 1 ? characterKey(keyName) : null);
-  if (!key) throw new Error(`Unknown key "${keyName}"`);
   const mask = modifiers.reduce((sum, modifier) => sum | modifier.bit, 0);
+  // As on a keyboard, "shift+a" types "A" and "shift+1" types "!".
+  const char = mask & MODIFIERS.shift.bit ? (WITH_SHIFT[keyName] ?? keyName.toUpperCase()) : keyName;
+  const key = named ?? (keyName.length === 1 ? characterKey(char) : null);
+  if (!key) throw new Error(`Unknown key "${keyName}"`);
   const commandModifier = mask & (MODIFIERS.meta.bit | MODIFIERS.ctrl.bit);
   let command;
   if (commandModifier && key.key.length === 1) {

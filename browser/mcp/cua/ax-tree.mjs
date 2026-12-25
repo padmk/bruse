@@ -298,13 +298,18 @@ export function simplifyTree(page) {
 }
 
 const wording = (node) => clip(node.name?.value ?? "", MAX_LONG_TEXT);
+const fieldText = (node) => clip(node.value?.value ?? "", MAX_LONG_TEXT);
 
-// The line of an element whose full wording says more than `describe` shows by itself, or null.
+// The line of an element whose full wording or value says more than `describe` shows by itself, or null.
 function longText(element, pageHost) {
-  return wording(element.node).length > MAX_TEXT + 1 ? describe(element, pageHost, MAX_LONG_TEXT) : null;
+  const { node } = element;
+  return Math.max(wording(node).length, fieldText(node).length) > MAX_TEXT + 1 ? describe(element, pageHost, MAX_LONG_TEXT) : null;
 }
 
-function describe(element, pageHost, maxName = MAX_TEXT) {
+// What even the long line leaves out: never shown, but a change there is a change.
+const unshown = ({ name, value }) => [name, value].map((text) => String(text?.value ?? "").slice(MAX_LONG_TEXT)).join("\n");
+
+function describe(element, pageHost, maxText = MAX_TEXT) {
   const { node, attrs } = element;
   const role = node.role?.value ?? "unknown";
   if (role === "RootWebArea" || role === "WebArea") return `AXWebArea ${clip(node.name?.value ?? "")}, URL: ${shortUrl(property(node, "url") ?? "")}`;
@@ -322,8 +327,8 @@ function describe(element, pageHost, maxName = MAX_TEXT) {
   else if (expanded === false) states.push("collapsed");
 
   const parts = [];
-  const name = clip(node.name?.value ?? "", maxName);
-  const value = clip(node.value?.value ?? "");
+  const name = clip(node.name?.value ?? "", maxText);
+  const value = clip(node.value?.value ?? "", maxText);
   const url = property(node, "url");
   const level = property(node, "level");
   if (name) parts.push(name);
@@ -493,7 +498,7 @@ export class AXTracker {
       const previousSibling = lastChildOf.get(parentKey) ?? null;
       lastChildOf.set(parentKey, element.key);
       const long = longText(element, pageHost);
-      current.set(element.key, { index, depth, line, long: long && `${index} ${long}`, parent: parentKey, previousSibling, role: element.node.role?.value });
+      current.set(element.key, { index, depth, line, long: long && `${index} ${long}`, unshown: unshown(element.node), parent: parentKey, previousSibling, role: element.node.role?.value });
       order.push(element.key);
       if (property(element.node, "focused")) focusedLine = line;
     };
@@ -512,7 +517,7 @@ export class AXTracker {
         if (!before) changes.push({ sign: "+", now });
         // A node that moved to another parent or position counts as changed. A new previous sibling that
         // was only inserted or removed next to it is not a move.
-        else if (before.line !== now.line || before.long !== now.long || before.parent !== now.parent || this.reordered(before, now, current)) changes.push({ sign: "~", now });
+        else if (before.line !== now.line || before.long !== now.long || before.unshown !== now.unshown || before.parent !== now.parent || this.reordered(before, now, current)) changes.push({ sign: "~", now });
       }
       const removed = [...this.previous.entries()].filter(([key]) => !current.has(key)).map(([, value]) => value.index).sort((a, b) => a - b);
       if (!changes.length && !removed.length) {
@@ -681,6 +686,12 @@ function identityOf(element) {
   const { node } = element;
   if (node.backendDOMNodeId === undefined || !element.loaderId) return null;
   return JSON.stringify([element.documentFrameId, element.loaderId, node.name?.value ?? "", roleFamily(node.role?.value ?? "")]);
+}
+
+/** Whether a simplified tree has the element of `ref`. @param {object | null} root @param {{ backendNodeId: number, frameId: string | null }} ref @returns {boolean} */
+export function holdsNode(root, ref) {
+  if (!root) return false;
+  return (root.node.backendDOMNodeId === ref.backendNodeId && root.frameId === ref.frameId) || root.children.some((child) => holdsNode(child, ref));
 }
 
 // The element of a simplified tree that took the place of `ref`, whose node a page script removed or

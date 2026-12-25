@@ -78,7 +78,7 @@ interface Tab {
   setValue(elementIndex: number, value: string): Promise<void>;          // inputs, textareas, selects (value or label), checkboxes ("true"/"false"), contenteditable. Reports normalized values, as does fill
   performSecondaryAction(elementIndex: number, action: string): Promise<void>; // Expand, Collapse, ShowMenu, Increment, Decrement, Cancel, Focus, ScrollToVisible
   typeText(elementIndex: number | null, text: string): Promise<void>;   // null types into the focused element
-  pressKey(elementIndex: number | null, key: string, options?: { durationMs?: number }): Promise<void>; // xdotool syntax: "Return", "Tab", "ctrl+a", "super+c", "shift+Tab", "Down", "KP_0"
+  pressKey(elementIndex: number | null, key: string, options?: { durationMs?: number }): Promise<void>; // xdotool syntax: "Return", "Tab", "ctrl+a", "super+c", "shift+Tab", "shift+a" (types A), "Down", "KP_0"
   fill(target: number | string, value: string): Promise<void>; type(target: number | string | null, text: string): Promise<void>; press(target: number | string | null, key: string): Promise<void>; // setValue, typeText and pressKey under Playwright's names; a string target is a CSS selector, as in click and hover; type(text) and press(key) go to the focus
   paste(elementIndex: number | null, text: string, options?: { format?: "text" | "md" | "html" }): Promise<void>; // "md" pastes the Markdown source as plain text
   goto(url: string): Promise<void>; back(): Promise<void>; forward(): Promise<void>; reload(): Promise<void>; close(): Promise<void>; // back and forward go one history entry, also one the browser's Back button would skip
@@ -95,7 +95,7 @@ interface Tab {
   markHandoff(): Promise<void>;       // keep it open for later work (login, approval, unfinished workflow)
   setViewport(options: { width: number; height: number; deviceScaleFactor?: number; mobile?: boolean }): Promise<void>; // responsive testing
   resetViewport(): Promise<void>;
-  content: { exportYouTubeTranscript(): Promise<string>; exportGsuite(type: "pdf" | "docx" | "md" | "txt" | "xlsx" | "csv" | "pptx"): Promise<string> }; // returns a local file path
+  content: { exportYouTubeTranscript(): Promise<string>; exportGsuite(type: "pdf" | "docx" | "md" | "txt" | "xlsx" | "csv" | "pptx"): Promise<string> }; // returns a local file path; csv holds the open sheet
   playwright: PlaywrightAPI; // its locators, evaluate and waits also work on the tab itself: tab.getByRole(…), tab.evaluate(…), tab.waitForURL(…)
   dev: {
     logs(options?: { filter?: string; levels?: string[]; limit?: number }): Promise<Array<{ level: string; message: string; timestamp: string; url?: string }>>;
@@ -120,7 +120,7 @@ interface PlaywrightAPI {             // locators: getByRole/getByText/getByLabe
   waitForEvent(event: "filechooser"): Promise<{ isMultiple(): boolean; setFiles(files: string | string[]): Promise<void> }>;
 }
 // Locator: click, dblclick, hover, dragTo(locator), fill, clear, focus, type, pressSequentially, press, check, uncheck, setChecked, selectOption,
-// setInputFiles, isEditable, inputValue, textContent, innerText, allTextContents, getAttribute, isVisible, isEnabled, isChecked, count, all,
+// setInputFiles, isEditable, inputValue, textContent, innerText, allTextContents, allInnerTexts, getAttribute, isVisible, isEnabled, isChecked, count, all,
 // first, last, nth, filter({ hasText, hasNotText, has, hasNot, visible }), and, or, locator, getBy…,
 // evaluate(fn(element, arg)), evaluateAll(fn(elements, arg)), waitFor({ state, timeoutMs }). \`timeout\` works like \`timeoutMs\`. Single-element actions are strict.
 // click waits until no other element covers the target; { trial: true } checks without pressing; { force: true } clicks the point anyway; { fast: true } as in tab.click.

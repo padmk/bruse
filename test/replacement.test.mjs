@@ -19,6 +19,8 @@ before(async () => {
     "/hidden": `<!doctype html><title>Hidden</title>
       <button id="visible" onclick="document.body.dataset.clicked='visible'">Save</button>
       <button id="hidden" hidden onclick="document.body.dataset.clicked='hidden'">Save</button>`,
+    "/compact": `<!doctype html><title>Compact</title><h1 onclick="document.body.dataset.clicked='heading'">Order</h1><button>Save</button>`,
+    "/shadow": `<!doctype html><title>Shadow</title><x-b onclick="document.body.dataset.clicked='host'"></x-b><script>document.querySelector("x-b").attachShadow({ mode: "open" }).append("Shadow words")</script>`,
     "/repeated": `<!doctype html><title>Repeated replacement</title><button id="original">Save</button>`,
   });
   session = await env.session();
@@ -55,6 +57,23 @@ test("a removed element's number never acts on another element that was already 
   await session.js(`await hiddenTab.playwright.evaluate(() => { document.querySelector('#visible').remove(); document.querySelector('#hidden').hidden = false; });`);
   await assert.rejects(session.js(`await hiddenTab.click(${save});`), STALE);
   assert.equal(await session.json(`hiddenTab.playwright.evaluate(() => document.body.dataset.clicked ?? null)`), null);
+});
+
+test("a number the compact view leaves out still works, also in a page that replaced its performance object", async () => {
+  await session.js(`var compactTab = await cua.createBrowserTab('1', ${JSON.stringify(`${site.origin}/compact`)});`);
+  for (const performance of ["window.performance", "undefined"]) {
+    await session.js(`await compactTab.playwright.evaluate(() => { Object.defineProperty(window, "performance", { value: ${performance}, configurable: true }); document.body.dataset.clicked = ""; });`);
+    const heading = number(await session.js("await compactTab.getAXState({ disableDiffing: true });"), "heading Order");
+    assert.doesNotMatch(await session.js("await compactTab.getAXState({ interactiveOnly: true });"), /heading Order/);
+    await session.js(`await compactTab.click(${heading});`);
+    assert.equal(await session.json(`compactTab.playwright.evaluate(() => document.body.dataset.clicked)`), "heading");
+  }
+});
+
+test("text directly in a shadow root is clicked by its number", async () => {
+  const shadow = number(await session.js(`var shadowTab = await cua.createBrowserTab('1', ${JSON.stringify(`${site.origin}/shadow`)});`), "Shadow words");
+  await session.js(`await shadowTab.click(${shadow});`);
+  assert.equal(await session.json(`shadowTab.playwright.evaluate(() => document.body.dataset.clicked)`), "host");
 });
 
 test("a replacement's number does not later act on a control hidden during that replacement", async () => {

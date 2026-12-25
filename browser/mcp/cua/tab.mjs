@@ -3,7 +3,7 @@
 
 import { ariaSnapshot } from "./aria-snapshot.mjs";
 import { squareToQuad } from "./geometry.mjs";
-import { AXTracker, fetchPageTree, findReplacement, simplifyTree, verifyIdentity } from "./ax-tree.mjs";
+import { AXTracker, fetchPageTree, findReplacement, holdsNode, simplifyTree, verifyIdentity } from "./ax-tree.mjs";
 import { createContentApi } from "./content.mjs";
 import { DISABLED, OFF_PAGE, PAGE_CODE_MS, callOn, coveringElement, elementCenter, documentOf, fillNode, focusNode, pageException, prepareClick, takeFocus, watchFramePointer, STALE_ELEMENT_MESSAGE } from "./elements.mjs";
 import { inputText, modifierMask, pressChord } from "./keys.mjs";
@@ -88,13 +88,16 @@ const NAVIGATED_MESSAGE = "The page or the element's frame loaded a new document
 const DIRECTIONS = { up: [0, -1], u: [0, -1], down: [0, 1], d: [0, 1], left: [-1, 0], l: [-1, 0], right: [1, 0], r: [1, 0] };
 const LOAD_STATES = new Set(["load", "domcontentloaded", "networkidle"]);
 
-// An address as people write it gets the scheme a browser would give it; localhost:3000 alone would read as
-// an address of the scheme "localhost".
+// An address as people write it gets the scheme a browser would give it: http for this machine, the local
+// network and a port of its own, https for the rest. localhost:3000 alone would read as an address of the
+// scheme "localhost".
 /** @template T @param {T} address */
 export function withScheme(address) {
   if (typeof address !== "string") return address;
-  if (/^(localhost|[\w-]+\.localhost|127(\.\d+){3}|\[::1\])(:\d+)?([/?#]|$)/i.test(address)) return `http://${address}`;
-  return /^[\w-]+(\.[\w-]+)+(:\d+)?([/?#]|$)/.test(address) ? `https://${address}` : address;
+  const [, host, port] = /^(\[[\da-f:.]+\]|[\w-]+(?:\.[\w-]+)*)(?::(\d+))?(?:[/?#]|$)/i.exec(address) ?? [];
+  const local = /^\[|^\d+(\.\d+){3}$|^(.+\.)?localhost$|\.local$/i.test(host ?? "");
+  if (!host || (!local && !host.includes("."))) return address;
+  return `${(port ? port !== "443" : local) ? "http" : "https"}://${address}`;
 }
 
 function urlMatches(url, pattern) {
@@ -287,8 +290,9 @@ export class Tab {
 
   // The node of an element number. When a page script has replaced the element since the snapshot (a
   // search field that a widget takes over after load) and the page has not navigated, the element that
-  // took its place is used; so is it for a number from an earlier snapshot whose element a later one no
-  // longer has, never the departed node itself, which may only be hidden. An element the page already
+  // took its place is used. The element of a number that only an earlier snapshot shows is used while the
+  // page's tree still has it (the later one was compact or cut short), otherwise its replacement, never the
+  // departed node itself, which may only be hidden. An element the page already
   // had at that snapshot never counts as the replacement (see findReplacement).
   async nodeFor(index) {
     const ref = await this.withFrameSession(this.tracker.nodeRef(index));
@@ -301,6 +305,11 @@ export class Tab {
     // Only within the element's own document: after a navigation of its frame an element with the same
     // name is a different element, so the action fails and asks for a new state.
     const root = simplifyTree(page);
+    if (ref.departed && holdsNode(root, ref)) {
+      const itsDocument = await documentOf(this.cdpSender(ref.sessionId), ref.backendNodeId);
+      if (!(await this.inSameDocument(ref))) throw new Error(NAVIGATED_MESSAGE);
+      if (itsDocument !== null) return this.bound(ref, itsDocument);
+    }
     const replacement = findReplacement(root, ref, (element) => this.tracker.addedSince(element, ref));
     if (!replacement) throw new Error(STALE_ELEMENT_MESSAGE);
     // Further replacements must be new since this observation, including its hidden DOM elements.

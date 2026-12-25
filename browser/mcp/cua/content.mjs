@@ -85,13 +85,17 @@ export function createContentApi(tab) {
 
     async exportGsuite(type) {
       const url = new URL(await tab.url());
-      const match = url.pathname.match(/^\/(document|spreadsheets|presentation)\/d\/([^/]+)/);
+      const match = url.pathname.match(/^\/(document|spreadsheets|presentation)(\/u\/\d+)?\/d\/([^/]+)/);
       if (url.hostname !== "docs.google.com" || !match) throw new Error("Open a Google Docs, Sheets or Slides document first");
-      const [, kind, id] = match;
+      // With several accounts signed in, the address names the one in use (/u/1/).
+      const [, kind, account = "", id] = match;
       const suffix = GSUITE_FORMATS[kind][type];
       if (!suffix) throw new Error(`Google ${kind} cannot be exported as ${type}; use one of ${Object.keys(GSUITE_FORMATS[kind]).join(", ")}`);
+      // A CSV file holds one sheet; without its gid, Google sends the first.
+      const gid = type === "csv" ? (url.hash.match(/\bgid=(\d+)/)?.[1] ?? url.search.match(/\bgid=(\d+)/)?.[1]) : undefined;
+      const path = `/${kind}${account}/d/${id}/${suffix}${gid ? `&gid=${gid}` : ""}`;
       const base64 = await tab.evaluateInPage(`(async () => {
-        const response = await fetch(${JSON.stringify(`/${kind}/d/${id}/${suffix}`)}, { credentials: "include" });
+        const response = await fetch(${JSON.stringify(path)}, { credentials: "include" });
         if (!response.ok) throw new Error("Export failed with HTTP " + response.status);
         const bytes = new Uint8Array(await response.arrayBuffer());
         let binary = "";

@@ -18,8 +18,9 @@ export function pageException(exceptionDetails) {
 export const STALE_ELEMENT_MESSAGE = "The element is no longer on the page (it was removed or replaced); call getAXState() for current element numbers";
 
 // Tells the document of a node from any other: when its window's page began to load. Backend node IDs start
-// over in a new page, so an ID found just before a navigation may name an unrelated element after it.
-export const DOCUMENT_ID = "((node) => (node.ownerDocument ?? node).defaultView?.performance.timeOrigin ?? null)";
+// over in a new page, so an ID found just before a navigation may name an unrelated element after it. 0 in a
+// page that put something else in place of `performance`: its nodes are used without this check.
+export const DOCUMENT_ID = "((node) => (node.ownerDocument ?? node).defaultView?.performance?.timeOrigin ?? 0)";
 const LEFT_MESSAGE = "The page was left for another one before this step reached the element, so the step was not done. Read the page again.";
 const HANDLE_GONE = /only in the page's own contexts|uniqueContextId not found|Cannot find context|Could not find object/;
 
@@ -218,7 +219,8 @@ export const DISABLED = "disabled";
 // A point is meaningful only in the target document. Ask for a mapping first in a
 // subframe, even when the parent is inaccessible to page JavaScript.
 const HIT_TEST = `function ([x, y], mapped, mainSession) {
-  const target = this.nodeType === 1 ? this : this.parentElement;
+  // Text can stand directly in a shadow root, whose host then takes the click.
+  const target = this.nodeType === 1 ? this : this.parentElement ?? this.parentNode?.host;
   if (!target?.isConnected) throw new Error(${JSON.stringify(STALE_ELEMENT_MESSAGE)});
   // A direct child in its own session is already using its own viewport.
   if (!mapped && window !== top && (mainSession || parent !== top)) return { width: innerWidth, height: innerHeight };

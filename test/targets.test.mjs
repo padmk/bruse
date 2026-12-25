@@ -34,6 +34,24 @@ async function frameAndNavigationChecks(t, { run, json, page, number, site, chil
     assert.equal(await json('sameBtn.getAttribute("data-clicks")'), "2");
   });
 
+  await t.test("combined locators of one frame keep both sides", async () => {
+    for (const [origin, name] of [[`${site.origin}/same-frame`, "SameChild"], [child.origin, "Child"]]) {
+      await page(`<button>Outside</button><iframe src="${origin}"></iframe>`);
+      await run(`const inner = p.frameLocator("iframe"), body = inner.locator("body"), btn = inner.getByRole("button", { name: "${name}" }); await btn.waitFor()`);
+      for (const [code, count] of [
+        ['inner.locator("#missing").or(btn)', 1],
+        ["btn.and(btn)", 1],
+        ["btn.and(body)", 0],
+        ['inner.locator("#missing").or(btn.and(inner.locator("button")))', 1],
+        ["body.filter({ has: btn })", 1],
+        ["body.filter({ hasNot: btn })", 0],
+        ['body.filter({ has: p.locator("#missing").or(p.locator("button")) })', 1],
+        ['body.filter({ hasNot: p.locator("button").and(p.locator("button")) })', 0],
+      ]) assert.equal(await json(`${code}.count()`), count, `${name}: ${code}`);
+      await assert.rejects(run('await btn.or(p.getByRole("button", { name: "Outside" })).count()'), /both locators.*same frame/);
+    }
+  });
+
   await t.test("clicking in a cross-origin frame resolves frameOwner at most twice", async () => {
     await page(`<iframe src="${child.origin}"></iframe>`);
     await run('await p.frameLocator("iframe").getByRole("button").waitFor()');

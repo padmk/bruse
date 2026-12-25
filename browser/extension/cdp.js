@@ -274,7 +274,7 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId: source }, name, data) =
     for (const key of session.pageContexts.keys()) if (key.startsWith(`${source ?? "main"}:`)) session.pageContexts.delete(key);
   } else if (method === "Runtime.consoleAPICalled") {
     if (!session.pageContexts.has(contextKey(params.executionContextId))) return;
-    const message = params.args.map((arg) => arg.value ?? arg.description ?? arg.unserializableValue ?? "").join(" ");
+    const message = params.args.map((arg) => (arg.type === "undefined" || arg.value === null ? String(arg.value) : (arg.value ?? arg.description ?? arg.unserializableValue ?? ""))).join(" ");
     pushConsole(session, params.timestamp, params.type === "warning" ? "warn" : params.type, message, params.stackTrace?.callFrames?.[0]?.url);
   } else if (method === "Runtime.exceptionThrown") {
     const details = params.exceptionDetails;
@@ -285,6 +285,9 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId: source }, name, data) =
     // finish in the session of the frame's new process.
     session.inflight.set(params.requestId, { session: source ?? null, frameId: params.frameId, loaderId: params.loaderId, url: params.request.url, type: params.type, startedAt: Date.now() });
     session.networkActivityAt = Date.now();
+    // Each step of a redirect comes as a request of the same ID, with the answer to the one before it.
+    const redirected = params.redirectResponse && session.requests.findLast((r) => r.id === params.requestId);
+    if (redirected) redirected.status = params.redirectResponse?.status;
     session.requests.push({ id: params.requestId, method: params.request.method, url: params.request.url, type: params.type, timestamp: new Date().toISOString() });
     if (session.requests.length > MAX_REQUESTS) session.requests.shift();
   } else if (method === "Network.responseReceived") {

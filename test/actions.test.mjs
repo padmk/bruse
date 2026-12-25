@@ -15,7 +15,7 @@ before(async () => {
     <label>Label field <input></label><input placeholder="Placeholder field"><input data-testid="test-field"><div class="item">Alpha</div><div class="item">Beta</div>
     <div style="position:relative;width:160px;height:40px"><button id="covered" style="position:absolute;inset:0">Covered</button><div id="overlay" style="position:absolute;inset:0" onclick="window.overlayClicked=true">Overlay</div></div>
     <iframe src="${frame.origin}/"></iframe><button onclick="window.confirmed=confirm('Proceed?')">Confirm</button>
-    <button onclick="console.log('hello log');console.error('hello error')">Log</button><input aria-label="Keys" value="select me">
+    <button onclick="console.log('hello log');console.log('user:', null, undefined, 0, false);console.error('hello error')">Log</button><input aria-label="Keys" value="select me">
     <button onclick="while(true){}">Hang</button>`,
     "/pointer": `<!doctype html><title>Pointer</title><button style="position:absolute;left:400px;top:300px;width:120px;height:40px">Target</button><div aria-label="Drag area" role="button" style="position:absolute;left:100px;top:100px;width:60px;height:60px">Drag area</div>
     <script>window.events = []; for (const type of ["pointermove", "pointerdown", "pointerup"]) addEventListener(type, (event) => { for (const e of (type === "pointermove" && event.getCoalescedEvents?.().length ? event.getCoalescedEvents() : [event])) events.push({ type, x: e.clientX, y: e.clientY, pressure: e.pressure, buttons: e.buttons, at: e.timeStamp }); }, true);</script>`,
@@ -39,6 +39,8 @@ before(async () => {
       <label class="area" style="top:240px; left:400px">
         <input id="ok" type="checkbox" class="cover"><span class="cover">Accept</span>
       </label>`,
+    "/redirected": (_req, res) => res.writeHead(303, { location: "/end" }).end(),
+    "/end": "done",
     "/alert-while-loading": '<!doctype html><title>Alert</title><script>alert("Before load")</script><img src="/never">',
     "/long": `<!doctype html><title>Long</title>${Array.from({ length: 3200 }, (_, i) => `<p>Message ${i}</p>`).join("")}<textarea aria-label="Composer"></textarea><button>Send after history</button>`,
   });
@@ -195,6 +197,14 @@ test("console logs include page messages", async () => {
   const logs = await session.json("tab.dev.logs()");
   assert.ok(logs.some((x) => x.level === "log" && x.message.includes("hello log")));
   assert.ok(logs.some((x) => x.level === "error" && x.message.includes("hello error")));
+  assert.ok(logs.some((x) => x.message === "user: null undefined 0 false"), JSON.stringify(logs));
+});
+
+test("a redirected request is listed with the status of its answer", async () => {
+  await session.js(`await tab.evaluate(() => fetch("/redirected", { method: "POST" }).then((response) => response.text()));`);
+  const requests = await session.json("tab.dev.requests()");
+  const status = (path) => requests.findLast((request) => request.url === site.origin + path)?.status;
+  assert.deepEqual([status("/redirected"), status("/end")], [303, 200], JSON.stringify(requests));
 });
 
 test("ControlOrMeta+A selects input text", async () => {
@@ -202,9 +212,18 @@ test("ControlOrMeta+A selects input text", async () => {
   assert.deepEqual(await session.json(`tab.playwright.getByLabel('Keys').evaluate(el => [el.selectionStart,el.selectionEnd])`), [0, 9]);
 });
 
+test("Shift with a character key types its shifted character", async () => {
+  await session.js(`const keys = tab.playwright.getByLabel('Keys'); await keys.fill(''); for (const key of ['shift+a', 'shift+1', 'shift+/', 'shift+A', 'b']) await keys.press(key);`);
+  assert.equal(await session.json("keys.inputValue()"), "A!?Ab");
+  await assert.rejects(session.js("await keys.press('');"), /key is empty/);
+  // A shortcut with Shift keeps its editing command.
+  await session.js("await keys.press('ControlOrMeta+a'); await keys.press('x'); await keys.press('ControlOrMeta+z'); await keys.press('ControlOrMeta+shift+z');");
+  assert.equal(await session.json("keys.inputValue()"), "x");
+});
+
 test("unresponsive page commands time out", { timeout: 60000 }, async () => {
   await assert.rejects(session.js(`await tab.playwright.getByRole('button',{name:'Hang',exact:true}).click();`, 40000), /did not respond within 8 s/);
-  const reads = await session.json(`Promise.allSettled(['textContent','innerText','getAttribute','isEnabled'].map((read) => tab.playwright.getByRole('button',{name:'Hang',exact:true})[read]('id'))).then((all) => all.map((read) => read.reason?.message ?? 'answered'))`);
+  const reads = await session.json(`Promise.allSettled(['textContent','innerText','getAttribute','isEnabled'].map((read) => tab.playwright.getByRole('button',{name:'Hang',exact:true})[read](...(read === 'getAttribute' ? ['id'] : [])))).then((all) => all.map((read) => read.reason?.message ?? 'answered'))`);
   for (const message of reads) assert.match(message, /did not respond within 8 s/);
   const start = Date.now();
   await assert.rejects(session.js(`await tab.pressKey(null, 'Tab');`, 40000), /did not respond within 8 s/);

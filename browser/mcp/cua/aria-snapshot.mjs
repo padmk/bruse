@@ -20,7 +20,7 @@ const STATES = ["checked", "disabled", "expanded", "pressed", "selected"];
 
 // Plain text stays unquoted unless YAML would read it as something else.
 function scalar(text) {
-  return /^[\s\-[\]{}"'!&*#?|>%@`]|: |:$|\s$/.test(text) ? JSON.stringify(text) : text;
+  return /^[\s\-[\]{}"'!&*#?|>%@`]|: |:$|\s#|\s$/.test(text) ? JSON.stringify(text) : text;
 }
 
 export function ariaSnapshot(page) {

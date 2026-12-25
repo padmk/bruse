@@ -69,7 +69,7 @@ export const SELECT_OPTIONS = `function (items) {
 
 // A descendant inherits editability, but only its editing host owns focus and selection.
 export const FIELD_STATE = `function (node) {
-  let el = node.nodeType === 1 ? node : node.parentElement;
+  let el = node.nodeType === 1 ? node : node.parentElement ?? node.parentNode.host;
   const host = el.getRootNode().host;
   if (!(el instanceof HTMLInputElement) && host instanceof HTMLInputElement) el = host;
   if (!el.matches("input,textarea,select,button")) {
@@ -132,9 +132,11 @@ export const SET_VALUE = `async function (value) {
     el.focus();
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const text = el.maxLength < 0 ? requested : requested.slice(0, el.maxLength);
-    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text);
+    const write = Object.getOwnPropertyDescriptor(proto, "value").set;
+    write.call(el, text);
     // Date, time, number and similar fields drop a value not in their format.
     if (text !== "" && el.value === "" && !["text", "search", "url", "email", "tel", "password"].includes(el.type)) {
+      write.call(el, old);
       const formats = { date: "2026-11-03", time: "14:30", "datetime-local": "2026-11-03T14:30", month: "2026-11", week: "2026-W45", number: "12" };
       throw new Error("The " + el.type + " field rejected " + JSON.stringify(value) + (formats[el.type] ? "; it takes a value like " + JSON.stringify(formats[el.type]) : ""));
     }
@@ -317,8 +319,8 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
     return elements.filter(el => inside.has(el));
   };
   const implicitRole = (el) => {
-    const explicit = el.getAttribute("role");
-    if (explicit) return explicit.split(" ")[0];
+    const explicit = el.getAttribute("role")?.trim().split(/\\s+/)[0];
+    if (explicit) return explicit;
     const tag = el.localName;
     const type = (el.getAttribute("type") ?? "").toLowerCase();
     if (tag === "a" || tag === "area") return el.hasAttribute("href") ? "link" : null;
@@ -364,6 +366,7 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
     const label = labelText(el);
     if (norm(label)) return label;
     if (el.localName === "img") return el.getAttribute("alt") ?? "";
+    if (el instanceof HTMLInputElement && el.type === "image") return el.alt || el.title || "Submit";
     if (el instanceof HTMLInputElement && ["button", "submit", "reset"].includes(el.type)) return el.value || el.type;
     const role = implicitRole(el);
     if (["button", "link", "heading", "tab", "menuitem", "option", "checkbox", "radio", "cell", "columnheader", "listitem", "treeitem", "switch"].includes(role)) return textOf(el) || iconName(el) || el.getAttribute("title") || "";

@@ -1,7 +1,7 @@
 // Finds text in a page's element tree (see simplifyTree in ax-tree.mjs) and chooses how much of the
 // surroundings to show with it.
 
-import { clip, simplifyTree } from "./ax-tree.mjs";
+import { clip } from "./ax-tree.mjs";
 import { isRegExp } from "./locator.mjs";
 
 // Elements that stand for one item of a list or table: a match inside is shown with all of it.
@@ -24,9 +24,27 @@ export function textMatcher(pattern) {
 
 const ownTexts = ({ node, attrs }) => [node.name?.value, node.value?.value, node.description?.value, attrs.placeholder].map(flat).filter(Boolean);
 
-// All text of a page as the tree shows it, but not cut short: the running text first, so that a match may
-// span several elements, then every name and value.
-export function pageText(page) {
+// An element's running text: its own, for a text node, and that of its children, so that a match may span
+// several elements.
+const runningText = ({ node }, inner) => [node.role?.value === "StaticText" ? flat(node.name?.value) : "", ...inner].filter(Boolean).join(" ");
+
+// Whether anything in an element tree matches, element by element as in pickText, so that an anchored
+// pattern means the same here and there. The page's own title counts too.
+/** @param {object | null} root @param {(text: string) => boolean} matches */
+export function hasText(root, matches) {
+  let found = false;
+  const visit = (element) => {
+    const text = runningText(element, element.children.map(visit));
+    found ||= matches(text) || ownTexts(element).some(matches);
+    return text;
+  };
+  if (root) visit(root);
+  return found;
+}
+
+// All text of an element tree, not cut short, for noticing that any of it changed.
+/** @param {object | null} root */
+export function pageText(root) {
   const running = [];
   const own = [];
   const visit = (element) => {
@@ -34,7 +52,6 @@ export function pageText(page) {
     else own.push(...ownTexts(element));
     for (const child of element.children) visit(child);
   };
-  const root = simplifyTree(page);
   if (root) visit(root);
   return `${running.join(" ")}\n${own.join("\n")}`;
 }
@@ -51,17 +68,16 @@ export function pickText(pattern, limit) {
     const visit = (element, parent) => {
       const entry = { parent, size: 1 };
       info.set(element, entry);
-      const own = ownTexts(element);
-      const running = element.node.role?.value === "StaticText" ? [own[0] ?? ""] : [];
+      const inner = [];
       let matched = false;
       for (const child of element.children) {
-        const inner = visit(child, element);
-        running.push(inner.text);
-        matched ||= inner.matched;
+        const part = visit(child, element);
+        inner.push(part.text);
+        matched ||= part.matched;
         entry.size += info.get(child).size;
       }
-      const text = running.filter(Boolean).join(" ");
-      if (!matched && parent && (own.some(matches) || matches(text))) {
+      const text = runningText(element, inner);
+      if (!matched && parent && (ownTexts(element).some(matches) || matches(text))) {
         found.push(element);
         matched = true;
       }

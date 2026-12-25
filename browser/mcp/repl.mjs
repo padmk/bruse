@@ -92,9 +92,7 @@ function imagePayload(image, mimeType) {
     const dataUrl = image.match(/^data:([^;]+);base64,(.*)$/);
     if (dataUrl) return { data: dataUrl[2], mimeType: dataUrl[1] };
     const path = image.startsWith("file:") ? fileURLToPath(image) : image;
-    const extension = (path.split(".").pop() ?? "").toLowerCase();
-    const type = { jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" }[extension] ?? "image/png";
-    return { data: readFileSync(path).toString("base64"), mimeType: type };
+    return imagePayload(readFileSync(path));
   }
   throw new Error("emitImage expects bytes, { bytes, mimeType }, a data URL or a file path");
 }
