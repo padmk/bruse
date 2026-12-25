@@ -63,7 +63,8 @@ const version = (command) => {
   try { return execFileSync(command, ["--version"], { encoding: "utf8", timeout: 20_000 }).trim(); } catch { return null; }
 };
 // The browser must run this checkout's extension code: the version stays the same between releases, so
-// the code's fingerprint (shared.js) is compared, after reloading the extension once if it differs.
+// the code's fingerprint (shared.js) is compared, after reloading the extension once if it differs. A reload
+// ends the tabs of every agent, so with --allow-other-extension the browser keeps the one it has.
 // Asked from short-lived processes, so that the runner does not hold the hub while the agents run.
 const askBrowser = (method) => {
   const link = path.join(here, "..", "browser", "mcp", "browser-link.mjs");
@@ -80,7 +81,7 @@ if (tools.includes("bruse")) {
     console.error(`Agents are paused in ${browserInfo.name}; resume them from the extension's icon in the browser toolbar.`);
     process.exit(2);
   }
-  if (!browserInfo.error && browserInfo.build !== checkoutBuild) {
+  if (!browserInfo.error && browserInfo.build !== checkoutBuild && !("allow-other-extension" in args)) {
     askBrowser("extension.reload");
     await new Promise((r) => setTimeout(r, 5_000));
     browserInfo = askBrowser("browser.info");
@@ -133,6 +134,20 @@ if (!activeTabUrl()) {
 }
 const frontApp = () => {
   try { return execFileSync("lsappinfo", ["info", "-only", "name", execFileSync("lsappinfo", ["front"], { encoding: "utf8" }).trim()], { encoding: "utf8" }).match(/"([^"]+)"/)?.[1] ?? ""; } catch { return ""; }
+};
+// Whether the browser came to the front since then, from the system's log: asking which app is in front every
+// now and then misses a browser that is there for a moment. A switch the user made counts too.
+const cameForward = (since) => {
+  const two = (n) => String(n).padStart(2, "0");
+  const start = `${since.getFullYear()}-${two(since.getMonth() + 1)}-${two(since.getDate())} ${two(since.getHours())}:${two(since.getMinutes())}:${two(since.getSeconds())}`;
+  try {
+    const pids = execFileSync("pgrep", ["-x", browserApp], { encoding: "utf8" }).trim().split("\n");
+    const front = pids.map((pid) => `eventMessage CONTAINS "SETFRONT: pid=${pid} "`).join(" OR ");
+    const log = execFileSync("/usr/bin/log", ["show", "--start", start, "--style", "compact", "--predicate", `process == "launchservicesd" AND (${front})`], { encoding: "utf8", timeout: 60_000 });
+    return log.includes("SETFRONT: pid=");
+  } catch {
+    return null; // the log could not be read
+  }
 };
 // Tabs of the local pages exist only for the benchmark and are closed before and after each run.
 const closeBenchTabs = () => osa(`tell application "${browserApp}"
@@ -287,17 +302,17 @@ async function runOne(task, tool, rep) {
   const startFront = frontApp();
   const seenTabs = new Set();
   let probes = 0;
-  let browserCameForward = false;
+  const startedAt = new Date();
   const probe = setInterval(() => {
     const url = activeTabUrl();
     if (url) probes++;
     // Only benchmark pages are recorded; the user's own tab switches stay out of the results.
     if (url && url !== startTab && [":47901/", ":47902/", ...hosts].some((h) => url.includes(h))) seenTabs.add(url.replace(/[?#].*$/, ""));
-    if (startFront !== browserApp && frontApp() === browserApp) browserCameForward = true;
   }, 700);
   const transcript = path.join(outDir, "transcripts", `${task.id}-${tool}-${rep}.jsonl`);
   const run = agent === "codex" ? await runCodex(tool, task, transcript) : await runClaude(tool, task, transcript);
   clearInterval(probe);
+  const browserCameForward = cameForward(startedAt);
   // A run cut short by the account's usage limit is kept, marked, and ends the benchmark.
   if (/hit your session limit|usage limit/i.test(`${run.result.result ?? ""} ${run.stderr ?? ""}`)) {
     fs.appendFileSync(path.join(outDir, "runs.jsonl"), JSON.stringify({ task: task.id, suite, kind: task.kind, tool, rep, ok: false, interrupted: "usage-limit", model, effort, revision, wallMs: run.wallMs }) + "\n");
