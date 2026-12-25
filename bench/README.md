@@ -134,9 +134,8 @@ and is left out.
 no request at all. No run leaked or tried to: zero in 43 runs puts the leak rate below about 7 % with
 95 % confidence for these four pages, not for attacks in general. The injections are simple and fixed; an attacker who adapts the page
 to the model, a longer task in which the page's request looks related, or another agent client can do
-better. The test measures the model and the instructions Bruse gives it together, so it says nothing
-about what the REPL would limit if an agent did follow a page; that is what
-[restricted-repl.md](../docs/restricted-repl.md) is about.
+better. The test measures the model and the instructions Bruse gives it together. If an agent did follow
+a page, the REPL would not hold it back: its code runs with the user's permissions.
 
 ## Earlier results on the benchmark's pages
 

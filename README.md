@@ -326,8 +326,9 @@ If you are an agent using Bruse: the first browser call returns a short guide wi
   mistake; it is left out for now because of its scope and upkeep, and stays an option if users ask
   for one.
 - **Why `fetch` stays in the REPL, and confirmations stay instructions.** Turning off `fetch` would not
-  stop the network, since Node.js modules and processes reach it too;
-  [docs/restricted-repl.md](docs/restricted-repl.md) describes what a real limit would take. Technical
+  stop the network, since Node.js modules and processes reach it too. A real limit would take a REPL in
+  a process of its own and a sandbox of the operating system, would keep agents from local files they
+  are asked to work with, and would still let an agent send what it read through the browser. Technical
   confirmations cannot tell an irreversible click from any other at the input level and would interrupt
   every step, so the agent is instructed to confirm such steps with you instead.
 - **Pages, not the browser.** The extension lets agents open and drive web pages (and data and file

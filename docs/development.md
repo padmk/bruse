@@ -179,9 +179,7 @@ profile, `--remote-debugging-pipe` and `--enable-unsafe-extension-debugging`, an
 ## Benchmarks
 
 `bench/` compares Bruse with Claude in Chrome on local task pages; see [bench/README.md](../bench/README.md).
-`bench/injection.mjs` measures whether page content steers an agent into leaking a local file. The
-proposal for a REPL with restricted permissions, which that test is meant to judge, is in
-[restricted-repl.md](restricted-repl.md).
+`bench/injection.mjs` measures whether page content steers an agent into leaking a local file.
 
 ## Releasing
 
