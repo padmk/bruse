@@ -1,20 +1,20 @@
 // Runs each benchmark task with an agent on two browser tools and records time, tokens, cost, correctness
 // and whether the run took over the user's active tab or brought the browser to the front.
 //
-//   node bench/run.mjs [--reps 5] [--tasks table,form] [--tools bruse,chrome] [--model claude-opus-5-5] [--effort medium]
+//   node bench/run.mjs [--reps 5] [--tasks table,form] [--tools bruse,chrome] [--model claude-opus-5-6] [--effort medium]
 //   node bench/run.mjs --suite real [--reps 8]     # public websites (tasks-real.mjs) instead of the local pages
-//   node bench/run.mjs --agent codex --openai-bridge <path> [--tools bruse,openai] [--model gpt-6.1-terra] [--effort medium]
+//   node bench/run.mjs --agent codex --suite real [--model gpt-6.3-astra] [--effort medium]
 //
-// With Claude Code the tools are Bruse and Claude in Chrome. With Codex they are Bruse and OpenAI's own
-// browser runtime (cua_repl from the ChatGPT app), which `codex exec` reaches only through the
-// bridge in backstage commit 9c2275d (--openai-bridge, its src/server.mjs). Both are offered to
-// Codex as the same MCP server name, so the model sees the same tool either way.
+// With Claude Code the tools are Bruse and Claude in Chrome. With Codex it is Bruse alone: OpenAI's own browser
+// runtime works only in a turn started from the ChatGPT app ("The browser access host is unavailable" in
+// `codex exec`), and there the agent falls back to operating the browser's window, in front of the user.
 //
 // Results go to bench/results/<timestamp>/runs.jsonl, with every conversation in transcripts/ and the
 // versions measured in meta.json; bench/report.mjs summarizes them. Every run is recorded, failed ones
 // included. A Claude Code run passes only when its answer is right, it used the browser tool, the
 // extension was connected and its Bruse code did not reach pages from Node.js (see transcript.mjs).
 import { spawn, execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,13 +33,13 @@ const reps = Number(args.reps ?? 5);
 const capabilityReps = Number(args["capability-reps"] ?? 2);
 const taskIds = args.tasks ? args.tasks.split(",") : tasks.map((t) => t.id);
 const agent = args.agent ?? "claude";
-const tools = (args.tools ?? (agent === "codex" ? "bruse,openai" : "bruse,chrome")).split(",");
-const model = args.model ?? (agent === "codex" ? "gpt-6.1-terra" : "claude-opus-5-5");
+const tools = (args.tools ?? (agent === "codex" ? "bruse" : "bruse,chrome")).split(",");
+const model = args.model ?? (agent === "codex" ? "gpt-6.3-astra" : "claude-opus-5-6");
 const effort = args.effort ?? "medium";
 const browserApp = "Brave Browser";
 
-if (agent === "codex" && tools.includes("openai") && !args["openai-bridge"]) {
-  console.error("Measuring OpenAI's runtime needs --openai-bridge <path to src/server.mjs in a checkout of backstage at commit 9c2275d>.");
+if (agent === "codex" && tools.some((tool) => tool !== "bruse")) {
+  console.error("With Codex only Bruse can be measured: its own browser runtime answers only turns of the ChatGPT app.");
   process.exit(2);
 }
 
@@ -194,12 +194,17 @@ const trashDownloads = () => {
   }
 };
 
+// A mark of its own for every run. Without it a repeated prompt finds the earlier run's conversation in the
+// model's prompt cache, and a tool whose replies are the same each time (no tab IDs in them) gets them almost
+// free from the second run on, which no new task does.
+const marked = (prompt) => `[${randomUUID()}] ${prompt}`;
+
 const api = async (p, init) => (suite === "local" ? (await fetch(`${ORIGIN_A}${p}`, init)).json() : {});
 
 function runClaude(tool, task, transcriptPath) {
   return new Promise((resolve) => {
     const deny = task.allowFileTools ? denied.replace("Read,Glob,", "") : denied;
-    const argv = ["-p", task.prompt, "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--setting-sources", "project", "--dangerously-skip-permissions", "--disallowedTools", deny, ...toolFlags[tool]];
+    const argv = ["-p", marked(task.prompt), "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--setting-sources", "project", "--dangerously-skip-permissions", "--disallowedTools", deny, ...toolFlags[tool]];
     const started = Date.now();
     const child = spawn("claude", argv, { cwd: workDir, env: claudeEnv, stdio: ["ignore", "pipe", "pipe"] });
     let out = "", err = "", pending = "";
@@ -233,28 +238,23 @@ function runClaude(tool, task, transcriptPath) {
   });
 }
 
-// Codex has no per-tool deny list: the shell runs in a read-only sandbox without network, web search and
-// the app's own browser connectors are off, and the browser MCP server is the only way to the pages.
-const cuaNode = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node";
-const codexServers = {
-  bruse: [node, path.join(here, "..", "browser", "mcp", "server.mjs")],
-  openai: [cuaNode, args["openai-bridge"]],
-};
+// Codex has no per-tool deny list: the shell runs in a read-only sandbox without network, web search, the
+// app's connectors and its control of Mac apps are off, and Bruse is the only way to the pages. The user's
+// own instructions for Codex stay, since it has no switch for them.
 const codexHint = "Do this in the user's Brave browser with the js browser tool. ";
 
-function runCodex(tool, task, transcriptPath) {
+function runCodex(task, transcriptPath) {
   return new Promise((resolve) => {
-    const [command, script] = codexServers[tool];
     const argv = [
       "exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "--disable", "apps",
       "-m", model, "-c", `model_reasoning_effort="${effort}"`, "-c", 'web_search="disabled"',
-      "-c", "mcp_servers.node_repl.enabled=false", "-c", "mcp_servers.portside.enabled=false",
-      "-c", `mcp_servers.cua_repl.command=${JSON.stringify(command)}`, "-c", `mcp_servers.cua_repl.args=[${JSON.stringify(script)}]`,
-      "-c", "mcp_servers.cua_repl.startup_timeout_sec=120",
-      "-c", 'mcp_servers.cua_repl.env.CUA_BRIDGE_SURFACES="browser"',
+      ...["node_repl", "portside", "backstage"].flatMap((name) => ["-c", `mcp_servers.${name}.enabled=false`]),
+      ...["unified-computer-use", "computer-use"].flatMap((name) => ["-c", `plugins."${name}@openai-bundled".enabled=false`]),
+      "-c", `mcp_servers.bruse.command=${JSON.stringify(node)}`,
+      "-c", `mcp_servers.bruse.args=[${JSON.stringify(path.join(here, "..", "browser", "mcp", "server.mjs"))}]`,
       // exec cannot ask, and Codex wants approval for tools that do not declare themselves read-only.
-      "-c", 'mcp_servers.cua_repl.tools.js.approval_mode="approve"',
-      codexHint + task.prompt,
+      "-c", 'mcp_servers.bruse.tools.js.approval_mode="approve"',
+      marked(codexHint + task.prompt),
     ];
     const started = Date.now();
     const child = spawn("codex", argv, { cwd: workDir, stdio: ["ignore", "pipe", "pipe"] });
@@ -310,7 +310,7 @@ async function runOne(task, tool, rep) {
     if (url && url !== startTab && [":47901/", ":47902/", ...hosts].some((h) => url.includes(h))) seenTabs.add(url.replace(/[?#].*$/, ""));
   }, 700);
   const transcript = path.join(outDir, "transcripts", `${task.id}-${tool}-${rep}.jsonl`);
-  const run = agent === "codex" ? await runCodex(tool, task, transcript) : await runClaude(tool, task, transcript);
+  const run = agent === "codex" ? await runCodex(task, transcript) : await runClaude(tool, task, transcript);
   clearInterval(probe);
   const browserCameForward = cameForward(startedAt);
   // A run cut short by the account's usage limit is kept, marked, and ends the benchmark.

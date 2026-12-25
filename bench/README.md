@@ -7,6 +7,11 @@ which Claude Code normally has, to open the downloaded file. Claude Code runs wi
 instructions, skills, plugins and connectors (runs before 2026-12-25 still had them), so that they do not
 slow one tool down more than the other.
 
+Every prompt starts with a mark of its own (since the evening of 2026-12-25). Before that, a repeated prompt
+found the earlier run's conversation in the model's prompt cache: a tool whose replies are the same each
+time got them almost free from the second run on, while Bruse, whose replies name the tab's ID, paid in
+full. No new task has such a head start, so the costs of earlier results can flatter Claude in Chrome.
+
 - `server.mjs`: deterministic task pages on two origins (`127.0.0.1:47901` and, for the cross-origin
   payment frame, `localhost:47902`). Form submissions, payments and page sessions are kept in memory and
   read back through `/api/log`.
@@ -174,13 +179,13 @@ not use Brave while it runs.
 
 ## Codex
 
-`node bench/run.mjs --agent codex --openai-bridge <path> --model <model> --effort <effort>` runs the same
-tasks in `codex exec` with Bruse against the browser use bundled with the ChatGPT app (`--tools bruse,openai`).
-Codex's own browser plugin needs the app as its host, so the runner points it at a bridge to that runtime:
-`--openai-bridge` names `src/server.mjs` in a checkout of `backstage` (github.com/padmk/backstage) at commit `9c2275d`, the last one with the
-bridge. Both tools drive the same Brave.
-Apps, web search and the other REPLs are disabled and the sandbox is read-only. Codex reports tokens, not
-cost; input tokens include cached ones.
+`node bench/run.mjs --agent codex --suite real --model <model> --effort <effort>` runs the tasks in
+`codex exec` with Bruse. Codex's own browser runtime answers only turns started from the ChatGPT app: from
+`codex exec` it reports "The browser access host is unavailable", and the agent then operates the browser's
+window in front of the user. So the runner no longer offers it; the comparison below reached it through a
+bridge that is gone. Web search, the app's connectors and its control of Mac apps are off and the shell's
+sandbox is read-only; the user's own instructions for Codex stay. Codex reports tokens, not cost; input
+tokens include cached ones.
 
 Median of the passed runs out of 3, `2026-10-28T23-33-32-618Z` (gpt-6.1-sol, effort low) and
 `2026-10-28T23-49-24-770Z` (gpt-6.1-terra, effort medium):
