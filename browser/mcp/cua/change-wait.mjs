@@ -39,8 +39,16 @@ async function waitForSignal(tab, ms, minDelay) {
   if (rest > 0) await sleep(rest);
 }
 
-/** @param {Tab} tab @param {number} timeoutMs */
-export async function waitForChange(tab, timeoutMs) {
+/**
+ * @typedef {Awaited<ReturnType<Tab["readState"]>>} ReadState
+ */
+
+// Whether a state shows a page: a navigation during the read leaves its main frame without a loader or nodes.
+/** @param {ReadState} state */
+export const isReliable = (state) => !state.page || state.page.trees.some((tree) => tree.main && tree.loaderId && tree.nodes.length);
+
+/** @param {Tab} tab @param {number} timeoutMs @param {{ initialState?: ReadState, initialReadMs?: number, observed?: { state: ReadState | null } }} [options] */
+export async function waitForChange(tab, timeoutMs, { initialState, initialReadMs = 0, observed } = {}) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) throw new Error("timeoutMs must be a positive whole number up to 2147483647");
   const baseline = tab.lastAX;
   if (!baseline) throw new Error("Call getAXState() before waitForChange() to establish the state to compare.");
@@ -53,17 +61,33 @@ export async function waitForChange(tab, timeoutMs) {
   };
   let timer;
   const expired = new Promise((_, reject) => (timer = setTimeout(() => reject(timeout), timeoutMs)));
+  if (observed && initialState) observed.state = isReliable(initialState) ? initialState : null;
   try {
+    let pending = initialState;
     for (let minDelay = 100; ; minDelay = Math.min(600, minDelay * 2)) {
       const start = Date.now();
       remaining();
-      const state = await Promise.race([tab.readState(remaining), expired]);
-      remaining();
-      if (tab.lastAX !== baseline) throw new Error("The accessibility state was read again or the tab closed while waiting. Call getAXState() again.");
-      const text = tab.renderState(state, baseline, true);
-      if (text !== null) return text;
+      let state;
+      let readMs;
+      if (pending) {
+        // The caller already read and checked this unchanged state; wait for a signal before reading again.
+        state = pending;
+        pending = undefined;
+        readMs = initialReadMs;
+      } else {
+        state = await Promise.race([tab.readState(remaining), expired]);
+        remaining();
+        if (tab.lastAX !== baseline) {
+          if (observed) observed.state = null;
+          throw new Error("The accessibility state was read again or the tab closed while waiting. Call getAXState() again.");
+        }
+        if (observed) observed.state = isReliable(state) ? state : null;
+        const text = tab.renderState(state, baseline, true);
+        if (text !== null) return text;
+        readMs = Date.now() - start;
+      }
       // Leave enough time for a final observation near the deadline, based on the last read.
-      const reserve = Math.max(50, Math.min(800, Math.ceil((Date.now() - start) * 1.5)));
+      const reserve = Math.max(50, Math.min(800, Math.ceil(readMs * 1.5)));
       const left = remaining();
       if (left <= reserve) return await expired;
       const delay = Math.min(state.page ? 1200 : 200, left - reserve);
@@ -76,6 +100,8 @@ export async function waitForChange(tab, timeoutMs) {
 
 // How long after an action a text that should go away may take to appear first, such as a chat's Stop button.
 const APPEAR_MS = 2_000;
+// After this long without `quietMs`, back off slightly further between full snapshots on noisy streams.
+const LONG_WAIT_MS = 5_000;
 
 /**
  * What waitFor() waits for; all conditions given must hold.
@@ -86,11 +112,11 @@ const APPEAR_MS = 2_000;
  */
 
 /**
- * Resolves with what the agent should know about the wait, if anything.
+ * Resolves with any note the agent should know about the wait and the state that satisfied it.
  * @param {Tab} tab
  * @param {WaitCondition} condition
  * @param {number} timeoutMs
- * @returns {Promise<string | undefined>}
+ * @returns {Promise<{ note: string | undefined, state: ReadState }>}
  */
 export async function waitForCondition(tab, { text, gone, quietMs }, timeoutMs) {
   if (text === undefined && gone === undefined && quietMs === undefined) throw new Error('waitFor needs a condition, e.g. { text: "Saved" }, { gone: "Loading" } or { quietMs: 2000 }');
@@ -106,13 +132,13 @@ export async function waitForCondition(tab, { text, gone, quietMs }, timeoutMs) 
   let unmet = [];
   const remaining = () => Math.max(1, deadline - Date.now());
   const stillWaiting = () => new Error(`Still waiting after ${Date.now() - start} ms: ${unmet.join("; ") || "the page has not answered"}. The page was not acted on; read it, or wait again (a longer wait needs a longer timeout_ms).`);
-  for (let minDelay = 100; ; minDelay = Math.min(600, minDelay * 1.5)) {
+  for (let minDelay = 100; ; ) {
     const readAt = Date.now();
     const state = await tab.readState(remaining).catch((error) => {
       throw Date.now() >= deadline ? stillWaiting() : error;
     });
     // An open dialog hides the page, and the agent has to answer it.
-    if (!state.page) return;
+    if (!state.page) return { note: undefined, state };
     const now = pageText(state.page);
     if (now !== last) changedAt = readAt;
     last = now;
@@ -125,10 +151,15 @@ export async function waitForCondition(tab, { text, gone, quietMs }, timeoutMs) 
       else if (!goneSeen && Date.now() < appearUntil) unmet.push(`${JSON.stringify(String(gone))} may still appear`);
     }
     if (quietMs !== undefined && Date.now() - changedAt < quietMs) unmet.push(`the page changed ${Date.now() - changedAt} ms ago`);
-    if (!unmet.length) return absent && !goneSeen ? `${JSON.stringify(String(gone))} was not on the page at any time of this wait. Unless the page was done before, name what it shows while it works.` : undefined;
+    if (!unmet.length) {
+      const note = absent && !goneSeen ? `${JSON.stringify(String(gone))} was not on the page at any time of this wait. Unless the page was done before, name what it shows while it works.` : undefined;
+      return { note, state };
+    }
     // The next read needs about as long as this one did.
     const left = deadline - Date.now() - (Date.now() - readAt) * 1.5;
     if (left <= 50) throw stillWaiting();
     await waitForSignal(tab, Math.min(left, quietMs === undefined ? 1200 : 300), Math.min(left, minDelay));
+    const maxDelay = quietMs === undefined && Date.now() - start >= LONG_WAIT_MS ? 1_000 : 600;
+    minDelay = Math.min(maxDelay, minDelay * 1.5);
   }
 }

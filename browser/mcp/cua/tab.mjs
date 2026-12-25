@@ -10,7 +10,7 @@ import { inputText, modifierMask, pressChord } from "./keys.mjs";
 import { clickAt, dragBetween, inputOptions, moveTo } from "./pointer.mjs";
 import { Locator, functionSource, isRegExp } from "./locator.mjs";
 import { emitImage, emitText } from "./output.mjs";
-import { waitForChange, waitForCondition } from "./change-wait.mjs";
+import { isReliable, waitForChange, waitForCondition } from "./change-wait.mjs";
 import { pickNumber, pickText } from "./find.mjs";
 import { answerNotice, pageNotice } from "./page-notice.mjs";
 import { printPdf } from "./pdf.mjs";
@@ -23,12 +23,15 @@ const isOptions = (value) => typeof value === "object" && value !== null;
 
 const SETTLE_LOAD_MS = 5_000;
 const READY_CHECK_MS = 1_000;
-// How long after a click or key press a navigation it started is looked for.
-const NAVIGATION_START_MS = 50;
+// How long after a click or key press a navigation it started is looked for. In a page that draws nothing,
+// Chromium holds the page's timers for up to 50 ms after input, and a navigation may wait for one.
+const NAVIGATION_START_MS = 80;
 // After an action, state reads wait until the DOM has had no mutations for QUIET_MS, for at most
 // SETTLE_WINDOW_MS from the action.
 const QUIET_MS = 60;
 const SETTLE_WINDOW_MS = 1_000;
+// A read that found no change says so for the end of that window only when it began less than this before.
+const FRESH_READ_MS = 200;
 // They also wait for the answers of fetch, XHR and script requests, each for at most DATA_REQUEST_MS (a
 // request open for longer is a stream or a long poll), until DATA_WINDOW_MS from the action.
 const DATA_REQUEST_MS = 1_500;
@@ -83,6 +86,7 @@ const FRAME_POINTER_WAIT_MS = 3_000;
 const MAX_FOCUS_FRAME_DEPTH = 16;
 const NAVIGATED_MESSAGE = "The page or the element's frame loaded a new document since this element number was read; call getAXState() for current element numbers";
 const DIRECTIONS = { up: [0, -1], u: [0, -1], down: [0, 1], d: [0, 1], left: [-1, 0], l: [-1, 0], right: [1, 0], r: [1, 0] };
+const LOAD_STATES = new Set(["load", "domcontentloaded", "networkidle"]);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -114,6 +118,7 @@ function urlMatches(url, pattern) {
  * @property {(predicate: (event: BrowserEvent) => boolean, timeoutMs: number) => Promise<BrowserEvent>} waitForEvent
  */
 /** @typedef {{ tabId: number, method: string, params: Record<string, unknown>, sessionId?: string | null }} BrowserEvent */
+/** @typedef {import("../../extension/shared.js").CdpSender & { document?: number | null }} BoundCdpSender */
 
 export class Tab {
   /** @param {TabContext} context @param {import("../../extension/shared.js").TabInfo} info */
@@ -122,6 +127,8 @@ export class Tab {
     this.tabId = info.id;
     this.id = String(info.id);
     this.tracker = new AXTracker();
+    /** @type {{ header: string, interactiveOnly: boolean } | null} */
+    this.lastAX = null;
     this.lastActionAt = 0;
     this.changeExpected = false;
     // The document (loader ID) a wait found ready before all its files were.
@@ -160,7 +167,7 @@ export class Tab {
   // Commands of the tool's own quick operations fail after QUICK_COMMAND_MS, so a stuck page gives an
   // error instead of a hang; reading whole pages and code the agent runs in them get PAGE_CODE_MS.
   // A sender with a `document` (see DOCUMENT_ID) runs page code on a node only while that is the node's.
-  /** @param {string | null} [sessionId] @param {{ timeoutMs?: number, document?: number | null }} [options] @returns {import("../../extension/shared.js").CdpSender} */
+  /** @param {string | null} [sessionId] @param {{ timeoutMs?: number, document?: number | null }} [options] @returns {BoundCdpSender} */
   cdpSender(sessionId = null, { timeoutMs = QUICK_COMMAND_MS, document = null } = {}) {
     /**
      * The browser's reply to a command has the type the protocol defines for that command.
@@ -199,25 +206,37 @@ export class Tab {
 
   // Waits for a loading page (until it can be used) and, after a recent action, until the answers to its
   // requests have come and the DOM has been quiet for a moment.
-  // Returns whether anything may have changed while waiting.
+  // Returns whether anything may have changed while waiting, along with any final `info`/`state` already
+  // read after the last wait so readState() need not fetch them again, and in `waited` whether it waited for
+  // a page or an answer.
   async settle(info, state) {
     // Behind an open dialog the page neither loads nor changes, so there is nothing to wait for.
-    if ((state ?? (await this.pageState())).dialog) return false;
+    const currentState = state ?? (await this.pageState());
+    if (currentState.dialog) return { changed: false, waited: false };
     const sinceAction = Date.now() - this.lastActionAt;
-    const loading = (info ?? (await this.info())).status === "loading";
-    if (loading) await this.waitUntilUsable();
+    const currentInfo = info ?? (await this.info());
+    const loading = currentInfo.status === "loading";
+    const waitedLoad = loading && !(await this.isSameUsableDocument());
+    if (waitedLoad) await this.waitUntilUsable();
     if (sinceAction < DATA_WINDOW_MS) {
       if (sinceAction < SETTLE_WINDOW_MS) await this.waitForQuietDom(SETTLE_WINDOW_MS - sinceAction);
-      if (await this.waitForData()) await this.waitForQuietDom(SETTLE_WINDOW_MS / 2);
+      const data = await this.waitForData();
+      if (data.waited) await this.waitForQuietDom(SETTLE_WINDOW_MS / 2);
       // The action may have started a navigation meanwhile (a form submission, a link): the new
       // document is read once it has loaded, not while it is being parsed.
-      if ((await this.info()).status === "loading") {
+      const afterInfo = await this.info();
+      if (afterInfo.status === "loading" && !(await this.isSameUsableDocument())) {
         await this.waitUntilUsable();
         await this.waitForQuietDom(QUIET_MS);
+        return { changed: true, waited: true };
       }
-      return true;
+      return { changed: true, waited: waitedLoad || data.waited, info: afterInfo, state: data.waited ? undefined : data.state };
     }
-    return loading;
+    return { changed: waitedLoad, waited: waitedLoad };
+  }
+
+  async isSameUsableDocument() {
+    return Boolean(this.usable && (await this.readyLoader().catch(() => null)) === this.usable);
   }
 
   async waitUntilUsable() {
@@ -234,11 +253,12 @@ export class Tab {
     return result.value === "loading" ? null : frameTree.frame.loaderId;
   }
 
-  // Returns whether there was an answer to wait for.
+  // Returns whether there was an answer to wait for, plus the latest pageState read.
   async waitForData() {
     for (let waited = false; ; waited = true) {
-      const { dialog, dataRequestAges = [] } = await this.pageState();
-      if (dialog || !dataRequestAges.some((age) => age < DATA_REQUEST_MS) || Date.now() - this.lastActionAt > DATA_WINDOW_MS) return waited;
+      const state = await this.pageState();
+      const { dialog, dataRequestAges = [] } = state;
+      if (dialog || !dataRequestAges.some((age) => age < DATA_REQUEST_MS) || Date.now() - this.lastActionAt > DATA_WINDOW_MS) return { waited, state };
       await sleep(50);
     }
   }
@@ -259,11 +279,10 @@ export class Tab {
       // A click may also close the tab.
       const info = await this.info().catch(() => null);
       if (!info) return;
-      if (info.status === "loading") {
-        await this.waitUntilUsable();
-        return;
-      }
-      await sleep(5);
+      // A page whose images still load reports the same while nothing leaves it, and is found usable at
+      // once; the navigation may start a moment later, so it is looked at until the time is up.
+      if (info.status === "loading" && !(await this.isSameUsableDocument())) await this.waitUntilUsable();
+      else await sleep(5);
     }
   }
 
@@ -339,6 +358,7 @@ export class Tab {
     ]);
     const [width, height] = result.value ?? [model.width, model.height];
     const toUnit = squareToQuad(model.content);
+    /** @param {number[]} p */
     const toParent = ([x, y]) => toUnit(x / width, y / height);
     return { parentSessionId: frame.parentSessionId, backendNodeId, toParent };
   }
@@ -351,28 +371,28 @@ export class Tab {
   }
 
   // What would receive a click at `point` (in the node's session) instead of the node, through all
-  // frames up to the page, or null.
-  async coveringAt(backendNodeId, sessionId, point, expected = undefined) {
+  // frames up to the page, or null, together with `point` mapped into main-page coordinates.
+  /** @param {number} backendNodeId @param {string | null} sessionId @param {number[]} point @param {{ expected?: number[], cdp?: BoundCdpSender }} [options] @returns {Promise<{ covering: string | null, pagePoint: number[] }>} */
+  async coveringAt(backendNodeId, sessionId, point, { expected, cdp } = {}) {
     if (!sessionId && expected && (point[0] !== expected[0] || point[1] !== expected[1])) throw new Error("The frame moved under the pointer. Read the page again before clicking.");
-    const covering = await coveringElement(this.cdpSender(sessionId), backendNodeId, point, !sessionId);
-    if (covering || !sessionId) return covering;
+    const frameCdp = this.cdpSender(sessionId);
+    const covering = await coveringElement(cdp ?? frameCdp, backendNodeId, point, !sessionId, 0, frameCdp);
+    if (covering || !sessionId) return { covering, pagePoint: point };
     const owner = await this.frameOwner(sessionId);
-    return this.coveringAt(owner.backendNodeId, owner.parentSessionId, owner.toParent(point), expected);
+    return this.coveringAt(owner.backendNodeId, owner.parentSessionId, owner.toParent(point), { expected });
   }
 
-  /** @param {{x: number, y: number}} [position] */
-  async nodePoint(backendNodeId, sessionId, position = undefined) {
-    const cdp = this.cdpSender(sessionId);
+  /** @param {{x: number, y: number}} [position] @param {BoundCdpSender} [cdp] */
+  async nodePoint(backendNodeId, sessionId, position = undefined, cdp = this.cdpSender(sessionId)) {
     await prepareClick(cdp, backendNodeId);
     return this.pagePoint(sessionId, await elementCenter(cdp, backendNodeId, position));
   }
 
   // Wait for an enabled target and a clear point before moving. Hover menus can then cover it, so check the same
   // node at the same point again before each press. Never retry a press.
-  /** @param {number} backendNodeId @param {string | null} sessionId @param {{ force?: boolean, key?: string, fast?: boolean, timeoutMs?: number, position?: { x: number, y: number }, verifyIdentity?: () => Promise<void> }} [options] */
-  async pressTarget(backendNodeId, sessionId, { force = false, key, fast = false, timeoutMs = COVERED_WAIT_MS, position, verifyIdentity } = {}) {
-    if (force) return { point: await this.nodePoint(backendNodeId, sessionId, position), verify: verifyIdentity };
-    const cdp = this.cdpSender(sessionId);
+  /** @param {number} backendNodeId @param {string | null} sessionId @param {{ force?: boolean, key?: string, fast?: boolean, timeoutMs?: number, position?: { x: number, y: number }, verifyIdentity?: () => Promise<void>, cdp?: BoundCdpSender }} [options] */
+  async pressTarget(backendNodeId, sessionId, { force = false, key, fast = false, timeoutMs = COVERED_WAIT_MS, position, verifyIdentity, cdp = this.cdpSender(sessionId) } = {}) {
+    if (force) return { point: await this.nodePoint(backendNodeId, sessionId, position, cdp), verify: verifyIdentity };
     await prepareClick(cdp, backendNodeId);
     const deadline = Date.now() + timeoutMs;
     const probeDeadline = Date.now() + FRAME_POINTER_WAIT_MS;
@@ -380,11 +400,10 @@ export class Tab {
     try {
       for (;;) {
         const point = await elementCenter(cdp, backendNodeId, position);
-        const covering = await this.coveringAt(backendNodeId, sessionId, point);
+        const { covering, pagePoint } = await this.coveringAt(backendNodeId, sessionId, point, { cdp });
         if (!covering) {
-          const pagePoint = await this.pagePoint(sessionId, point);
           const verify = async () => {
-            const obstruction = await this.coveringAt(backendNodeId, sessionId, point, pagePoint);
+            const { covering: obstruction } = await this.coveringAt(backendNodeId, sessionId, point, { expected: pagePoint, cdp });
             if (obstruction === DISABLED) throw new Error("The control became disabled under the pointer, so nothing was pressed. Check the page and try again.");
             if (obstruction) throw new Error(`The target changed under the pointer. A press would reach ${obstruction} instead. Check the page and try again.`);
             await verifyIdentity?.();
@@ -412,8 +431,8 @@ export class Tab {
 
   async pointFor(target) {
     if (Array.isArray(target)) return target;
-    const { backendNodeId, sessionId } = await this.nodeFor(target);
-    return this.nodePoint(backendNodeId, sessionId);
+    const { backendNodeId, sessionId, cdp } = await this.nodeFor(target);
+    return this.nodePoint(backendNodeId, sessionId, undefined, cdp);
   }
 
   // --- Observation ---
@@ -422,7 +441,16 @@ export class Tab {
   /** @param {() => number} [remaining] */
   async readState(remaining) {
     let [info, state] = await Promise.all([this.info(), this.pageState()]);
-    if (!remaining && await this.settle(info, state)) [info, state] = await Promise.all([this.info(), this.pageState()]);
+    if (!remaining) {
+      const settled = await this.settle(info, state);
+      if (settled.changed) {
+        [info, state] = await Promise.all([
+          settled.info ?? this.info(),
+          settled.state ?? this.pageState(),
+        ]);
+      }
+    }
+    const fetchAt = Date.now();
     const header = `Browser tab: ${this.id}, Title: ${JSON.stringify(info.title ?? "")}, URL: ${JSON.stringify(info.url ?? "")}.`;
     let page = null;
     if (!state.dialog) {
@@ -440,12 +468,13 @@ export class Tab {
     const loader = page?.trees.find((tree) => tree.main)?.loaderId;
     const ready = this.usable && this.usable === loader;
     const loading = info.status !== "loading" ? "" : ready ? "Its text and controls are ready; images or other files still load." : "The page is still loading; more content may come.";
+    const readMs = Date.now() - fetchAt;
     if (state.dialog) {
       const { type, message } = state.dialog;
-      return { header: `${header}\nA JavaScript ${type} dialog is open: ${JSON.stringify(message)}. Handle it with \`const dialog = await tab.getJsDialog()\` and \`dialog.accept()\` or \`dialog.dismiss()\`.`, page: null, loading };
+      return { header: `${header}\nA JavaScript ${type} dialog is open: ${JSON.stringify(message)}. Handle it with \`const dialog = await tab.getJsDialog()\` and \`dialog.accept()\` or \`dialog.dismiss()\`.`, page: null, loading, readMs, readAt: fetchAt };
     }
     const notice = pageNotice(page);
-    return { header: notice ? `${header}\n${notice}` : header, page, loading };
+    return { header: notice ? `${header}\n${notice}` : header, page, loading, readMs, readAt: fetchAt };
   }
 
   renderState({ header, page, loading }, { interactiveOnly = false, disableDiffing = false } = {}, waiting = false) {
@@ -467,11 +496,15 @@ export class Tab {
   // `within` shows only the part under an element number.
   /** @param {{ emit?: boolean, disableDiffing?: boolean, interactiveOnly?: boolean, within?: number }} [options] */
   async getAXState({ emit = true, disableDiffing = false, interactiveOnly = false, within } = {}) {
-    const text = within !== undefined
-      ? await this.readParts(pickNumber(within), MAX_REGION_LINES)
-      : this.renderState(await this.readState(), { disableDiffing, interactiveOnly }, !disableDiffing && this.awaitsChange(interactiveOnly))
-        ?? await this.lateChange()
-        ?? this.renderState(await this.readState(), { interactiveOnly });
+    let text;
+    if (within !== undefined) {
+      text = await this.readParts(pickNumber(within), MAX_REGION_LINES);
+    } else {
+      const first = await this.readState();
+      const waiting = !disableDiffing && this.awaitsChange(interactiveOnly);
+      text = this.renderState(first, { disableDiffing, interactiveOnly }, waiting)
+        ?? await this.lateChange(first, first.readMs, interactiveOnly);
+    }
     this.changeExpected = false;
     if (emit) emitText(text);
     return text;
@@ -484,9 +517,25 @@ export class Tab {
     return Boolean(this.changeExpected && this.lastAX && this.lastAX.interactiveOnly === interactiveOnly && Date.now() - this.lastActionAt < SETTLE_WINDOW_MS);
   }
 
-  async lateChange() {
+  async lateChange(initialState, initialReadMs, interactiveOnly) {
+    const isFresh = ({ readAt }) => Date.now() - readAt < FRESH_READ_MS;
+    const baseline = this.lastAX;
     const left = Math.min(SETTLE_WINDOW_MS - (Date.now() - this.lastActionAt), this.waitTime(SETTLE_WINDOW_MS));
-    return left > QUIET_MS ? waitForChange(this, Math.round(left)).catch(() => null) : null;
+    if (left <= QUIET_MS) {
+      return this.renderState(isReliable(initialState) && isFresh(initialState) ? initialState : await this.readState(), { interactiveOnly });
+    }
+    /** @type {{ state: Awaited<ReturnType<Tab["readState"]>> | null }} */
+    const observed = { state: null };
+    try {
+      return await waitForChange(this, Math.round(left), { initialState, initialReadMs, observed });
+    } catch (error) {
+      if (observed.state && this.lastAX === baseline && error instanceof Error && error.message.startsWith("No change observed within ")) {
+        // The page may have sent a request, begun to leave or opened a dialog since the first look.
+        const { waited } = await this.settle();
+        if (!waited && !(await this.pageState()).dialog && this.lastAX === baseline && isFresh(observed.state)) return this.renderState(observed.state, { interactiveOnly });
+      }
+      return this.renderState(await this.readState(), { interactiveOnly });
+    }
   }
 
   // Numbered lines of the parts of the page that `pick` chooses (see find.mjs).
@@ -512,11 +561,23 @@ export class Tab {
     /** @type {import("./change-wait.mjs").WaitCondition & { timeout?: number, timeoutMs?: number, emit?: boolean }} */
     const options = { ...more, ...(typeof condition === "string" || isRegExp(condition) ? { text: condition } : condition) };
     const { timeout = DEFAULT_WAIT_MS, timeoutMs = timeout, emit = true, ...wanted } = options;
-    const note = await waitForCondition(this, wanted, this.waitTime(timeoutMs));
+    const { note, state } = await waitForCondition(this, wanted, this.waitTime(timeoutMs));
     if (note && emit) emitText(note);
     this.changeExpected = false;
+    // The state that met the condition is shown as it is, unless the page is loading or may still answer the
+    // last action: a text that was there before would hide what the action brings (see settle).
+    const reuse = !state.page || (!state.loading && isReliable(state) && Date.now() - this.lastActionAt >= DATA_WINDOW_MS);
     // Without a state to compare with, the text found says enough; the whole page would only cost the agent.
-    return this.tracker.previous || !wanted.text ? this.getAXState({ emit }) : this.find(wanted.text, { emit });
+    if (!this.tracker.previous && wanted.text) {
+      if (!reuse) return this.find(wanted.text, { emit });
+      const found = state.page ? `${state.header}\n${this.tracker.renderParts(state.page, pickText(wanted.text, MAX_FOUND_PARTS), MAX_FOUND_LINES)}` : state.header;
+      if (emit) emitText(found);
+      return found;
+    }
+    if (!reuse) return this.getAXState({ emit });
+    const text = this.renderState(state);
+    if (emit) emitText(text);
+    return text;
   }
 
   async waitForChange({ timeoutMs = 5_000, emit = true } = {}) {
@@ -588,15 +649,18 @@ export class Tab {
     await this.ensureNoDialog();
     if (!Array.isArray(target)) {
       const ref = await this.nodeFor(target);
-      return this.clickNode(ref.backendNodeId, ref.sessionId, { ...options, verifyIdentity: this.verifyNumber(ref) });
+      return this.clickNode(ref.backendNodeId, ref.sessionId, { ...options, cdp: ref.cdp, verifyIdentity: this.verifyNumber(ref) });
     }
     await clickAt(this, { point: target }, options);
     if (!options.trial) await this.afterInput({ mayNavigate: true });
   }
 
+  // The document is checked last: the role and name are read without it, and a next page may have a node of
+  // the same ID, role and name.
   verifyNumber(ref) {
     return async () => {
-      await Promise.all([verifyIdentity(ref.cdp, ref.backendNodeId, ref), callOn(ref.cdp, ref.backendNodeId, "function () {}")]);
+      await verifyIdentity(ref.cdp, ref.backendNodeId, ref);
+      await callOn(ref.cdp, ref.backendNodeId, "function () {}");
     };
   }
 
@@ -617,7 +681,7 @@ export class Tab {
   async drag(from, to) {
     await this.ensureNoDialog();
     const source = Array.isArray(from) ? null : await this.nodeFor(from);
-    const target = source ? await this.pressTarget(source.backendNodeId, source.sessionId, { verifyIdentity: this.verifyNumber(source) }) : { point: from };
+    const target = source ? await this.pressTarget(source.backendNodeId, source.sessionId, { cdp: source.cdp, verifyIdentity: this.verifyNumber(source) }) : { point: from };
     await dragBetween(this, target, await this.pointFor(to));
     await this.afterInput();
   }
@@ -798,6 +862,7 @@ export class Tab {
   navigated() {
     this.lastActionAt = Date.now();
     this.changeExpected = false;
+    this.usable = null;
   }
   async close() {
     await this.context.call("tabs.close", { tabId: this.tabId });
@@ -882,6 +947,7 @@ export class Tab {
        */
       async waitForLoadState(wanted = {}, more = {}) {
         let { state = "load", timeout = NAVIGATION_TIMEOUT_MS, timeoutMs = timeout } = typeof wanted === "string" ? { ...more, state: wanted } : wanted;
+        if (!LOAD_STATES.has(state)) throw new Error(`Unknown load state ${JSON.stringify(state)}; use "load", "domcontentloaded" or "networkidle"`);
         timeoutMs = tab.waitTime(timeoutMs);
         const deadline = Date.now() + timeoutMs;
         const timedOut = (what) => notReached(what, timeoutMs);

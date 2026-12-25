@@ -23,12 +23,31 @@ async function frontmostApp() {
 
 const inputs = new Map(); // tab id -> { app, at } for the agent's latest input
 let cached = { app: null, at: 0 };
+/** @type {Promise<string | null> | null} */
+let pendingFront = null;
+
+async function cachedFrontmostApp() {
+  if (Date.now() - cached.at <= FRONT_CACHE_MS) return cached.app;
+  if (!pendingFront) {
+    pendingFront = frontmostApp()
+      .then((app) => {
+        cached = { app, at: Date.now() };
+        return app;
+      })
+      .finally(() => {
+        pendingFront = null;
+      });
+  }
+  return pendingFront;
+}
 
 // Called before the agent's input reaches a tab.
 export async function beforeInput(tabId) {
   if (!enabled) return;
-  if (Date.now() - cached.at > FRONT_CACHE_MS) cached = { app: await frontmostApp(), at: Date.now() };
-  inputs.set(tabId, { app: cached.app, at: Date.now() });
+  const app = await cachedFrontmostApp();
+  const now = Date.now();
+  for (const [id, entry] of inputs) if (now - entry.at > AGENT_INPUT_WINDOW_MS && !entry.guarding) inputs.delete(id);
+  inputs.set(tabId, { app, at: now });
 }
 
 // Chromium-based browsers the extension may run in; only one of them taking the front is undone, so

@@ -135,19 +135,25 @@ function waitForLoad(tabId, timeoutMs = LOAD_TIMEOUT_MS, request, { usable = fal
     /** @param {number} id */
     const onRemoved = (id) => id === tabId && done({ loaded: false, reason: "closed" });
     const timer = setTimeout(() => done({ loaded: false, reason: "timeout" }), timeoutMs);
+    const checkUsable = () => {
+      if (!usable || !request || settled) return;
+      isUsable(tabId, request).then((ready) => (ready ? done({ loaded: true }) : scheduleUsable()), () => scheduleUsable());
+    };
     const scheduleUsable = () => {
       if (!usable || !request || settled) return;
-      usableTimer = setTimeout(() => {
-        if (settled) return;
-        isUsable(tabId, request).then((ready) => (ready ? done({ loaded: true }) : scheduleUsable()), () => scheduleUsable());
-      }, USABLE_CHECK_MS);
+      usableTimer = setTimeout(checkUsable, USABLE_CHECK_MS);
     };
     request?.signal.addEventListener("abort", onAbort, { once: true });
     chrome.tabs.onUpdated.addListener(listener);
     chrome.tabs.onRemoved.addListener(onRemoved);
-    scheduleUsable();
     if (openDialog(tabId)) return done({ loaded: false, reason: "dialog" });
-    chrome.tabs.get(tabId).then((tab) => tab.status === "complete" && done({ loaded: true }), () => done({ loaded: false, reason: "closed" }));
+    chrome.tabs.get(tabId).then(
+      (tab) => {
+        if (tab.status === "complete") done({ loaded: true });
+        else checkUsable();
+      },
+      () => done({ loaded: false, reason: "closed" }),
+    );
   });
 }
 

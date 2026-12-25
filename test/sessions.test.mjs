@@ -191,8 +191,10 @@ test("a click for a new tab and an opening 2 s after a click give tabs the agent
   const s = await env.session();
   await s.js(`const tab = await cua.createBrowserTab("1", ${JSON.stringify(url("/"))}, { emit: false }); const later = await cua.createBrowserTab("1", ${JSON.stringify(url("/late-opener"))}, { emit: false });`);
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
-  const clicked = await s.js(`await tab.playwright.locator("a").click({ modifiers: [${JSON.stringify(modifier)}] }); for (let i = 0; i < 50 && !(await cua.listTabs({ emit: false })).some((tab) => tab.url.endsWith("/link")); i++) await new Promise((resolve) => setTimeout(resolve, 100));`);
-  assert.match(clicked, new RegExp(`opened a new tab \\d+ \\(${url("/link")}\\); bind it`), clicked);
+  let notices = await s.js(`await tab.playwright.locator("a").click({ modifiers: [${JSON.stringify(modifier)}] });`);
+  // The page does not report such an opening, so the click's call may end before the new tab is judged; a later call tells of it.
+  await until(async () => notices.includes("/link") || void (notices += await s.js("await cua.listTabs({ emit: false });")), { timeoutMs: 5000, message: "the notice of the new tab" });
+  assert.match(notices, new RegExp(`opened a new tab \\d+ \\(${url("/link")}\\); bind it`), notices);
   const opened = await s.js(`await later.playwright.getByText("Open later").click(); for (let i = 0; i < 50 && !(await cua.listTabs({ emit: false })).some((tab) => tab.url.endsWith("/popup?late")); i++) await new Promise((resolve) => setTimeout(resolve, 100));`);
   assert.match(opened, /opened a new tab \d+ \([^)]*\/popup\?late\); bind it/, opened);
   const tabs = await json(s, "await cua.listTabs({emit:false})");

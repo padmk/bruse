@@ -219,7 +219,7 @@ export function createCua() {
   }
 
   /** @param {number | string | { url?: string, name?: string, id?: unknown, mention?: unknown } | null} reference @param {{ browser?: string }} [options] */
-  async function getTab(reference, { browser } = {}) {
+  async function resolveTab(reference, { browser } = {}) {
     checkBrowser(browser);
     let info;
     if (typeof reference === "object" && reference && "name" in reference && !("id" in reference || "mention" in reference)) {
@@ -236,8 +236,12 @@ export function createCua() {
       if (reference === null || reference === "" || !Number.isInteger(id)) throw new Error(`Invalid tab reference ${JSON.stringify(reference)}; pass a tab ID from cua.listTabs() or { url }`);
       info = await call("tabs.get", { tabId: id });
     }
-    const tab = bind(info);
-    return tab;
+    return { tab: bind(info), info };
+  }
+
+  /** @param {number | string | { url?: string, name?: string, id?: unknown, mention?: unknown } | null} reference @param {{ browser?: string }} [options] */
+  async function getTab(reference, options = {}) {
+    return (await resolveTab(reference, options)).tab;
   }
 
   async function createBrowserTab(browserId, address) {
@@ -328,10 +332,10 @@ export function createCua() {
       return tab;
     },
     async getTab(reference, options = {}) {
-      const tab = await getTab(reference, options);
+      const { tab, info } = await resolveTab(reference, options);
       showDocumentation();
       if (options.emit === false) return tab;
-      const url = await tab.url();
+      const url = tabUrl(info);
       // New-tab pages carry no content worth reading.
       if (/^(chrome|brave):\/\/newtab\/?$/.test(url ?? "")) emitText(`Browser tab: ${tab.id}, Title: "New Tab", URL: ${JSON.stringify(url)}. Use tab.goto(url) to load a page.`);
       else {

@@ -262,20 +262,21 @@ const HIT_TEST = `function ([x, y], mapped, mainSession) {
 
 // null confirms delivery, a string names the obstruction. Missing geometry or frame
 // identity is an error, never permission to press. All quads use session coordinates.
-export async function coveringElement(cdp, backendNodeId, point, mainSession, depth = 0) {
+// `cdp` may be bound to the target node's document; `parentCdp` stays unbound for same-process parent frames.
+export async function coveringElement(cdp, backendNodeId, point, mainSession, depth = 0, parentCdp = cdp) {
   const test = (at, mapped) => callOn(cdp, backendNodeId, HIT_TEST, [at, mapped, mainSession]);
   const result = await test(point, false);
   if (result === null || typeof result === "string") return result;
   // Unlike getAXNodeAndAncestors, this works without enabling AX events in a child session.
-  const { nodes } = await cdp("Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: true });
+  const { nodes } = await parentCdp("Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: true });
   const frameId = nodes.find(node => node.frameId)?.frameId;
   if (!frameId || depth >= 32) throw new Error("Cannot verify the frame under the pointer");
   // An out-of-process session starts in a subframe. Tab.coveringAt checks its parent.
-  if (!mainSession && (await cdp("Page.getFrameTree")).frameTree.frame.id === frameId) return test(point, true);
-  const owner = await cdp("DOM.getFrameOwner", { frameId });
-  const obstruction = await coveringElement(cdp, owner.backendNodeId, point, mainSession, depth + 1);
+  if (!mainSession && (await parentCdp("Page.getFrameTree")).frameTree.frame.id === frameId) return test(point, true);
+  const owner = await parentCdp("DOM.getFrameOwner", { frameId });
+  const obstruction = await coveringElement(parentCdp, owner.backendNodeId, point, mainSession, depth + 1, parentCdp);
   if (obstruction) return obstruction;
-  const { model } = await cdp("DOM.getBoxModel", { backendNodeId: owner.backendNodeId });
+  const { model } = await parentCdp("DOM.getBoxModel", { backendNodeId: owner.backendNodeId });
   const [u, v] = quadToSquare(model.content)(point[0], point[1]);
   if (!Number.isFinite(u + v)) throw new Error("Cannot verify the frame geometry under the pointer");
   return test([u * result.width, v * result.height], true);

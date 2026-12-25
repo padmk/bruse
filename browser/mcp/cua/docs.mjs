@@ -66,12 +66,12 @@ interface Tab {
   readonly id: string;
   getAXState(options?: StateOptions & { within?: number }): Promise<string>; // numbered accessibility tree; later calls show a diff; within shows only the part under an element number
   find(text: string | RegExp, options?: ObservationOptions & { limit?: number }): Promise<string>; // the elements that contain a text (any case), numbered, with the row or form part around them
-  waitFor(condition: string | RegExp | { text?: string | RegExp; gone?: string | RegExp; quietMs?: number; timeoutMs?: number; emit?: boolean }): Promise<string>; // until all hold, then shows the changes; see cua.help("waiting")
+  waitFor(condition: string | RegExp | { text?: string | RegExp; gone?: string | RegExp; quietMs?: number; timeoutMs?: number; emit?: boolean }, options?: { timeoutMs?: number; emit?: boolean }): Promise<string>; // until all hold, then shows the changes; see cua.help("waiting")
   waitForChange(options?: ObservationOptions & { timeoutMs?: number }): Promise<string>; // next observed change since last AX state, same view, default 5 s
   getScreenshot(options?: ObservationOptions): Promise<Uint8Array>;   // CSS pixels: points in the full-size image are click([x, y]) points; a client may show it downscaled
   getAXStateAndScreenshot(options?: StateOptions): Promise<{ state: string; screenshot?: Uint8Array }>;
-  click(target: number | Vec2, options?: ClickOptions): Promise<void>;
-  hover(target: number | Vec2): Promise<void>;                        // opens hover menus and tooltips
+  click(target: number | string | Vec2, options?: ClickOptions): Promise<void>;
+  hover(target: number | string | Vec2): Promise<void>;               // opens hover menus and tooltips
   drag(from: number | Vec2, to: number | Vec2): Promise<void>;        // element numbers or points
   scroll(target: number | Vec2 | null, direction: Direction, pages?: number | { pixels: number }): Promise<void>;
   selectText(elementIndex: number, text: string, options?: { prefix?: string; suffix?: string; selectionType?: "text" | "cursor_before" | "cursor_after" }): Promise<void>;
@@ -112,7 +112,7 @@ interface PlaywrightAPI {             // locators: getByRole/getByText/getByLabe
   getByPlaceholder(text: string | RegExp): Locator; getByTestId(id: string): Locator; frameLocator(selector: string): Locator;
   evaluate(fn: Function | string, arg?: unknown): Promise<unknown>;   // runs in the page and can change it; prefer actions for input
   domSnapshot(): Promise<string>;     // ARIA snapshot in Playwright's YAML form, including cross-origin frames
-  waitForLoadState(options?: { state?: "load" | "domcontentloaded" | "networkidle"; timeoutMs?: number }): Promise<void>; // networkidle: no request for 500 ms
+  waitForLoadState(state?: "load" | "domcontentloaded" | "networkidle" | { state?: "load" | "domcontentloaded" | "networkidle"; timeoutMs?: number }, options?: { timeoutMs?: number }): Promise<void>; // networkidle: no request for 500 ms
   waitForTimeout(ms: number): Promise<void>;
   waitForURL(url: string | RegExp, options?: { timeoutMs?: number }): Promise<void>;
   expectNavigation<T>(action: () => Promise<T>, options?: { timeoutMs?: number; url?: string | RegExp }): Promise<T>;

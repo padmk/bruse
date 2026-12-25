@@ -196,13 +196,11 @@ export class Locator {
     const cdp = this.tab.cdpSender(scope.sessionId);
     const objectGroup = `locator-${Math.random().toString(36).slice(2)}`;
     try {
-      const result = await this.runEngine(scope, steps, "(elements) => elements", null, { returnByValue: false, objectGroup });
-      const { result: nodes, exceptionDetails } = await cdp("Runtime.callFunctionOn", {
-        objectId: result.objectId, objectGroup, functionDeclaration: "function () { return this; }",
+      const { deepSerializedValue } = await this.runEngine(scope, steps, "(elements) => elements", null, {
+        objectGroup,
         serializationOptions: { serialization: "deep", additionalParameters: { maxNodeDepth: 0 } },
       });
-      if (exceptionDetails) throw pageException(exceptionDetails);
-      return nodes.deepSerializedValue.value.map((node) => node.value.backendNodeId);
+      return deepSerializedValue.value.map((node) => node.value.backendNodeId);
     } finally {
       cdp("Runtime.releaseObjectGroup", { objectGroup }).catch(ignore("the group goes with its page when the page is gone"));
     }
@@ -322,6 +320,9 @@ export class Locator {
   }
 
   async waitFor({ state = "visible", timeout = DEFAULT_TIMEOUT_MS, timeoutMs = timeout } = {}) {
+    if (!["visible", "hidden", "attached", "detached"].includes(state)) {
+      throw new Error(`Unknown waitFor state ${JSON.stringify(state)}; use "visible", "hidden", "attached" or "detached"`);
+    }
     timeoutMs = this.tab.waitTime(timeoutMs);
     const deadline = Date.now() + timeoutMs;
     for (;;) {
@@ -351,7 +352,7 @@ export class Locator {
     const deadline = Date.now() + timeoutMs;
     const node = await this.resolveOne({ timeoutMs });
     await this.tab.clickNode(node.id, node.sessionId, {
-      ...rest, mouseButton: button, key: modifiers.join("+"), durationMs: delay,
+      ...rest, cdp: node.cdp, mouseButton: button, key: modifiers.join("+"), durationMs: delay,
       verifyIdentity: this.verifyMatch(node), timeoutMs: Math.max(0, deadline - Date.now()),
     });
   }
@@ -362,8 +363,8 @@ export class Locator {
 
   /** @param {ActionOptions} [options] */
   async hover(options = {}) {
-    const { id, sessionId } = await this.resolveOne({ timeoutMs: actionTimeout(options) });
-    await moveTo(this.tab, await this.tab.nodePoint(id, sessionId));
+    const { id, sessionId, cdp } = await this.resolveOne({ timeoutMs: actionTimeout(options) });
+    await moveTo(this.tab, await this.tab.nodePoint(id, sessionId, undefined, cdp));
     await this.tab.afterInput();
   }
 
@@ -371,8 +372,8 @@ export class Locator {
   async dragTo(target, options = {}) {
     const timeoutMs = actionTimeout(options);
     const [from, to] = [await this.resolveOne({ timeoutMs }), await target.resolveOne({ timeoutMs })];
-    const source = await this.tab.pressTarget(from.id, from.sessionId, { verifyIdentity: this.verifyMatch(from) });
-    await dragBetween(this.tab, source, await this.tab.nodePoint(to.id, to.sessionId));
+    const source = await this.tab.pressTarget(from.id, from.sessionId, { cdp: from.cdp, verifyIdentity: this.verifyMatch(from) });
+    await dragBetween(this.tab, source, await this.tab.nodePoint(to.id, to.sessionId, undefined, to.cdp));
     await this.tab.afterInput();
   }
 
@@ -434,7 +435,7 @@ export class Locator {
     const { id, sessionId, cdp } = node;
     if ((await callOn(cdp, id, CHECKED_STATE, [checked])) === checked) return;
     // Keep the node we inspected: a state-dependent locator can match another control after the click.
-    await this.tab.clickNode(id, sessionId, { timeoutMs: Math.max(0, deadline - Date.now()), force, fast, trial, verifyIdentity: this.verifyMatch(node) });
+    await this.tab.clickNode(id, sessionId, { timeoutMs: Math.max(0, deadline - Date.now()), cdp, force, fast, trial, verifyIdentity: this.verifyMatch(node) });
     if (trial) return;
     if ((await callOn(cdp, id, CHECKED_STATE)) !== checked) throw new Error("The click did not set the requested checked state");
   }

@@ -239,11 +239,17 @@ export const FOCUSED_FRAME = `function () {
 // Finds elements for a chain of locator steps. Returns an array of elements.
 export const LOCATOR_ENGINE = `function (steps, startRoot) {
   const norm = (s) => (s ?? "").replace(/\\s+/g, " ").trim();
-  const matches = (text, matcher, exact) => {
-    text = norm(text);
-    if (matcher && typeof matcher === "object" && "regex" in matcher) return new RegExp(matcher.regex, matcher.flags).test(text);
+  const compileMatcher = (matcher, exact) => {
+    if (matcher && typeof matcher === "object" && "regex" in matcher) {
+      const re = new RegExp(matcher.regex, matcher.flags);
+      return (text) => {
+        re.lastIndex = 0;
+        return re.test(norm(text));
+      };
+    }
     const want = norm(String(matcher));
-    return exact ? text === want : text.toLowerCase().includes(want.toLowerCase());
+    const lower = want.toLowerCase();
+    return exact ? (text) => norm(text) === want : (text) => norm(text).toLowerCase().includes(lower);
   };
   const visible = (el) => {
     if (!el.isConnected) return false;
@@ -336,7 +342,15 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
     if (el.isContentEditable && el.parentElement && !el.parentElement.isContentEditable) return "textbox";
     return null;
   };
-  const textOf = (el) => norm(el instanceof HTMLElement ? el.innerText : el.textContent);
+  const textCache = new WeakMap();
+  const textOf = (el) => {
+    let cached = textCache.get(el);
+    if (cached === undefined) {
+      cached = norm(el instanceof HTMLElement ? el.innerText : el.textContent);
+      textCache.set(el, cached);
+    }
+    return cached;
+  };
   const labelText = (el) => {
     const ids = el.getAttribute("aria-labelledby");
     if (ids) return ids.split(/\\s+/).map((id) => { const ref = el.getRootNode().getElementById?.(id) ?? el.ownerDocument.getElementById(id); return ref ? textOf(ref) : ""; }).join(" ");
@@ -357,13 +371,14 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
     return el.getAttribute("title") ?? el.getAttribute("placeholder") ?? "";
   };
   const textMatches = (roots, matcher, exact) => {
+    const test = compileMatcher(matcher, exact);
     const found = [];
     for (const root of roots) {
       for (const el of allElements(root)) {
         if (["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"].includes(el.tagName) || el.ownerDocument.head?.contains(el)) continue;
-        if (!matches(textOf(el), matcher, exact)) continue;
+        if (!test(textOf(el))) continue;
         // Prefer the innermost element whose text matches.
-        const childMatches = [...el.children].some((child) => matches(textOf(child), matcher, exact));
+        const childMatches = [...el.children].some((child) => test(textOf(child)));
         if (!childMatches) found.push(el);
       }
     }
@@ -371,9 +386,8 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
   };
   const run = (stepList, startRoots) => {
     let current = startRoots;
-    let scopedToRoots = true;
     for (const step of stepList) {
-      const roots = scopedToRoots ? current : current;
+      const roots = current;
       let next = [];
       if (step.kind === "css") {
         for (const root of roots) {
@@ -389,19 +403,22 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
           } else next.push(...cssDeep(root, step.selector));
         }
       } else if (step.kind === "role") {
+        const matchName = step.name === undefined ? null : compileMatcher(step.name, step.exact);
         for (const root of roots) for (const el of allElements(root)) {
           if (implicitRole(el) !== step.role) continue;
-          if (step.name !== undefined && !matches(accessibleName(el), step.name, step.exact)) continue;
+          if (matchName && !matchName(accessibleName(el))) continue;
           if (!step.includeHidden && !accessible(el)) continue;
           next.push(el);
         }
       } else if (step.kind === "text") next = textMatches(roots, step.text, step.exact);
       else if (step.kind === "label") {
+        const matchLabel = compileMatcher(step.text, step.exact);
         for (const root of roots) for (const el of allElements(root)) if (["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(el.tagName) || el.getAttribute("role") || el.isContentEditable) {
-          if (matches(labelText(el), step.text, step.exact)) next.push(el);
+          if (matchLabel(labelText(el))) next.push(el);
         }
       } else if (step.kind === "placeholder") {
-        for (const root of roots) for (const el of cssDeep(root, "[placeholder]")) if (matches(el.getAttribute("placeholder"), step.text, step.exact)) next.push(el);
+        const matchPlaceholder = compileMatcher(step.text, step.exact);
+        for (const root of roots) for (const el of cssDeep(root, "[placeholder]")) if (matchPlaceholder(el.getAttribute("placeholder"))) next.push(el);
       } else if (step.kind === "testid") {
         for (const root of roots) next.push(...cssDeep(root, '[data-testid="' + CSS.escape(step.id) + '"]'));
       } else if (step.kind === "frame") {
@@ -412,9 +429,11 @@ export const LOCATOR_ENGINE = `function (steps, startRoot) {
         const i = step.index < 0 ? current.length + step.index : step.index;
         next = current[i] ? [current[i]] : [];
       } else if (step.kind === "filter") {
+        const matchHas = step.hasText === undefined ? null : compileMatcher(step.hasText, false);
+        const matchNot = step.hasNotText === undefined ? null : compileMatcher(step.hasNotText, false);
         next = current.filter((el) => {
-          if (step.hasText !== undefined && !matches(textOf(el), step.hasText, false)) return false;
-          if (step.hasNotText !== undefined && matches(textOf(el), step.hasNotText, false)) return false;
+          if (matchHas && !matchHas(textOf(el))) return false;
+          if (matchNot && matchNot(textOf(el))) return false;
           if (step.visible !== undefined && visible(el) !== step.visible) return false;
           if (step.has && !run(step.has, [el]).length) return false;
           if (step.hasNot && run(step.hasNot, [el]).length) return false;

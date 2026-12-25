@@ -9,6 +9,8 @@ import { modifierMask } from "./keys.mjs";
 
 // Long presses are capped well below a call's timeout, so the button is always released.
 const MAX_HOLD_MS = 5_000;
+/** @typedef {"left" | "right" | "middle"} MouseButton */
+/** @type {Record<string, MouseButton>} */
 const BUTTONS = { left: "left", l: "left", right: "right", r: "right", middle: "middle", m: "middle" };
 // The `buttons` bit of each button while it is down.
 const BUTTON_BITS = { left: 1, right: 2, middle: 4 };
@@ -36,7 +38,7 @@ const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
 
 /**
  * A tab as this module uses it.
- * @typedef {{ tabId: number, cdpSender(): (method: string, params?: object) => Promise<any> }} PointerTab
+ * @typedef {{ tabId: number, cdpSender(): import("../../extension/shared.js").CdpSender }} PointerTab
  */
 
 // Moves the pointer to `target` in steps along a slight curve, from where the last move left it, or at
@@ -44,7 +46,7 @@ const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
 /**
  * @param {PointerTab} tab
  * @param {number[]} target
- * @param {{ modifiers?: number, button?: string, buttons?: number, direct?: boolean }} [options]
+ * @param {{ modifiers?: number, button?: MouseButton, buttons?: number, direct?: boolean }} [options]
  */
 export async function moveTo(tab, [x, y], { modifiers = 0, button, buttons = 0, direct = false } = {}) {
   const cdp = tab.cdpSender();

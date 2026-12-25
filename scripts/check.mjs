@@ -18,10 +18,67 @@ const check = (ok, text) => {
   if (!ok) failures++;
 };
 
+const PARSE_CONCURRENCY = 8;
+const COMMAND_TIMEOUT_MS = 120_000;
+
+/**
+ * Runs a child process asynchronously with a hard timeout and returns its exit code and captured output.
+ * @param {string} command
+ * @param {string[]} args
+ * @param {{ cwd?: string, timeoutMs?: number }} [options]
+ * @returns {Promise<{ status: number | null, stdout: string, stderr: string, error?: string }>}
+ */
+function runCommand(command, args, { cwd, timeoutMs = COMMAND_TIMEOUT_MS } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      finish({ status: null, stdout, stderr, error: `timed out after ${timeoutMs} ms` });
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+    child.on("error", (error) => finish({ status: null, stdout, stderr, error: error.message }));
+    child.on("close", (status) => finish({ status, stdout, stderr }));
+  });
+}
+
+/**
+ * Runs `task` over `items` with at most `limit` in flight, preserving output order.
+ * @template T, R
+ * @param {T[]} items
+ * @param {number} limit
+ * @param {(item: T) => Promise<R>} task
+ * @returns {Promise<R[]>}
+ */
+async function mapBounded(items, limit, task) {
+  /** @type {R[]} */
+  const results = new Array(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      for (let i = next++; i < items.length; i = next++) results[i] = await task(items[i]);
+    }),
+  );
+  return results;
+}
+
 const files = spawnSync("git", ["ls-files", "*.js", "*.mjs"], { cwd: root, encoding: "utf8" }).stdout.split("\n").filter(Boolean);
-for (const file of files) {
-  const result = spawnSync(process.execPath, ["--check", join(root, file)], { encoding: "utf8" });
-  check(result.status === 0, `parses: ${file}${result.status === 0 ? "" : `\n${result.stderr}`}`);
+const parsed = await mapBounded(files, PARSE_CONCURRENCY, async (file) => ({
+  file,
+  result: await runCommand(process.execPath, ["--check", join(root, file)], { timeoutMs: 30_000 }),
+}));
+for (const { file, result } of parsed) {
+  const detail = result.error ? `\n${result.error}` : result.stderr ? `\n${result.stderr}` : "";
+  check(result.status === 0, `parses: ${file}${result.status === 0 ? "" : detail}`);
 }
 
 // Each tsconfig.json is a project with its own strictness; tsconfig.base.json holds what they share.
@@ -32,12 +89,16 @@ if (!existsSync(tsc) || !existsSync(eslint)) {
 } else {
   const projects = spawnSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "tsconfig.json", "*/tsconfig.json"], { cwd: root, encoding: "utf8" }).stdout.split("\n").filter(Boolean);
   check(projects.includes("tsconfig.json"), `TypeScript projects: ${projects.join(", ")}`);
-  for (const project of projects) {
-    const result = spawnSync(process.execPath, [tsc, "-p", project, "--pretty", "false"], { cwd: root, encoding: "utf8" });
-    check(result.status === 0, `types: ${project}${result.status === 0 ? "" : `\n${result.stdout}${result.stderr}`}`);
+  const [typeResults, lint] = await Promise.all([
+    Promise.all(projects.map(async (project) => ({ project, result: await runCommand(process.execPath, [tsc, "-p", project, "--pretty", "false"], { cwd: root }) }))),
+    runCommand(process.execPath, [eslint, "."], { cwd: root }),
+  ]);
+  for (const { project, result } of typeResults) {
+    const detail = [result.error, result.stdout, result.stderr].filter(Boolean).join("\n");
+    check(result.status === 0, `types: ${project}${result.status === 0 ? "" : `\n${detail}`}`);
   }
-  const lint = spawnSync(process.execPath, [eslint, "."], { cwd: root, encoding: "utf8" });
-  check(lint.status === 0, `lint: eslint .${lint.stdout.trim() ? `\n${lint.stdout.trim()}` : ""}${lint.stderr.trim() ? `\n${lint.stderr.trim()}` : ""}`);
+  const lintDetail = [lint.error, lint.stdout.trim(), lint.stderr.trim()].filter(Boolean).join("\n");
+  check(lint.status === 0, `lint: eslint .${lintDetail ? `\n${lintDetail}` : ""}`);
 }
 
 const version = JSON.parse(readFileSync(join(root, "browser/extension/manifest.json"), "utf8")).version;
@@ -68,25 +129,28 @@ const request = (id, method, params = {}) =>
     server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
   });
 try {
-  const init = await request(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "check", version: "0" } });
-  check(init.result?.serverInfo?.version === version, `MCP initialize reports version ${version}`);
-  server.stdin.write("null\n");
-  const tools = await request(2, "tools/list");
-  const names = tools.result?.tools?.map((tool) => tool.name) ?? [];
-  check(names.includes("js") && names.includes("js_reset"), `MCP tools/list has js and js_reset (${names.join(", ")})`);
-} catch (error) {
-  check(false, `MCP server: ${error.message}`);
+  try {
+    const init = await request(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "check", version: "0" } });
+    check(init.result?.serverInfo?.version === version, `MCP initialize reports version ${version}`);
+    server.stdin.write("null\n");
+    const tools = await request(2, "tools/list");
+    const names = tools.result?.tools?.map((tool) => tool.name) ?? [];
+    check(names.includes("js") && names.includes("js_reset"), `MCP tools/list has js and js_reset (${names.join(", ")})`);
+  } catch (error) {
+    check(false, `MCP server: ${error.message}`);
+  }
+  server.stdin.end();
+  // The server exits once its input closes; its state directory goes after it.
+  const exited = once(server, "exit");
+  const exitedInTime = await Promise.race([exited.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 5_000))]);
+  if (!exitedInTime) {
+    server.kill();
+    await exited;
+  }
+  check(exitedInTime, "MCP server exits when its input closes");
+} finally {
+  rmSync(stateDir, { recursive: true, force: true });
 }
-server.stdin.end();
-// The server exits once its input closes; its state directory goes after it.
-const exited = once(server, "exit");
-const exitedInTime = await Promise.race([exited.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 5_000))]);
-if (!exitedInTime) {
-  server.kill();
-  await exited;
-}
-check(exitedInTime, "MCP server exits when its input closes");
-rmSync(stateDir, { recursive: true, force: true });
 
 console.log(failures ? `\n${failures} check${failures === 1 ? "" : "s"} failed` : "\nall checks passed");
 process.exit(failures ? 1 : 0);

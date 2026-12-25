@@ -403,7 +403,9 @@ function listing(order, current, format, shorten) {
       notes.set(left[0], `${"\t".repeat(depth)}… ${left.length} more of ${to - from} items: find(text) shows the one you need, getAXState({ within: ${container} }) all of them`);
     }
   }
-  return order.flatMap((key) => [...(notes.has(key) && !hidden.has(current.get(key).parent) ? [notes.get(key)] : []), ...(hidden.has(key) ? [] : [format(current.get(key))])]).join("\n");
+  return shortReply((long) =>
+    order.flatMap((key) => [...(notes.has(key) && !hidden.has(current.get(key).parent) ? [notes.get(key)] : []), ...(hidden.has(key) ? [] : [format(current.get(key), long)])]),
+  );
 }
 
 function hostOf(page) {

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Fewer redundant reads and frame lookups.** `getAXState()` after a no-op click reuses its initial read and final observation instead of taking up to four snapshots; `tab.waitFor()` reuses the stable state that satisfied it once the page has had time to answer the last action; `settle()` skips redundant load waits once a loading document is already usable; and clicks in cross-origin frames reuse the mapped coordinates from hit-testing instead of traversing `frameOwner` twice.
+- **Long text stays intact in shortened lists.** When a long list or table is shortened to fit within a short reply, long text in the remaining visible items (such as the latest message in a chat) is kept in full instead of truncated at 300 characters.
+- **Stricter state validation and cleaner lifecycle handling.** `waitForLoadState()` and `locator.waitFor()` reject unknown state names upfront. Fast-closing download popups still attribute their file to the opener without leaving ghost entries in `agentState.tabs`; invalid or stalled unauthenticated hub sockets close and retry; cancelled `tabs.waitForLoad` calls reject immediately; completed `fetch()` calls release their stop-signal listeners; worker crashes during stop/reset report lost state accurately; and ending a session with a non-resettable emulation override waits for active commands and dialogs on a shared tab before detaching.
+
 ## 0.31.0
 
 - **Agents wait less and read less.** A read after an action waits for the answers to the page's requests and for a first change after a click, so agents need no fixed pauses. `tab.waitFor("Saved")`, `{ gone: "Loading" }` and `{ quietMs: 2000 }` wait for anything slower and then show the changes; while an AI chat still writes its answer, a read says how to wait for its end. `tab.find("Invoice 4711")` shows only the row or form part with that text, and `getAXState({ within: 12 })` one part of the page; in a 500-row table that is under 400 characters instead of 30,000. A large page shows the first and last items of its long lists. A long text, such as an answer in a chat, is shown in full when the reply stays short, and a change past its 300th character is no longer missed.

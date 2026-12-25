@@ -23,9 +23,57 @@ async function focusPassedOn({ run, json, page, number }) {
   assert.equal(await json('get("#b").inputValue()'), "kept");
 }
 
+async function frameAndNavigationChecks(t, { run, json, page, number, site, child }) {
+  await t.test("a same-process iframe keeps document-bound checks on the child without rejecting its parent", async () => {
+    await page(`<iframe src="${site.origin}/same-frame"></iframe>`);
+    await run('const sameBtn = p.frameLocator("iframe").getByRole("button", { name: "SameChild" }); await sameBtn.waitFor()');
+    await run("await sameBtn.click({ fast: true })");
+    assert.equal(await json('sameBtn.getAttribute("data-clicks")'), "1");
+    const index = await number("button SameChild");
+    await run(`await tab.click(${index}, { fast: true })`);
+    assert.equal(await json('sameBtn.getAttribute("data-clicks")'), "2");
+  });
+
+  await t.test("clicking in a cross-origin frame resolves frameOwner at most twice", async () => {
+    await page(`<iframe src="${child.origin}"></iframe>`);
+    await run('await p.frameLocator("iframe").getByRole("button").waitFor()');
+    const index = await number("button Child");
+    await run(`const origOwner = tab.frameOwner.bind(tab); let ownerCalls = 0; tab.frameOwner = (...a) => { ownerCalls++; return origOwner(...a); };`);
+    try {
+      await run(`await tab.click(${index}, { fast: true })`);
+      assert.equal(await json("ownerCalls <= 2"), true);
+    } finally {
+      await run("tab.frameOwner = origOwner;");
+    }
+  });
+
+  await t.test("force click and nodePoint refuse to act after navigation", async () => {
+    await run(`await tab.goto("${site.origin}/nav-on-hover")`);
+    const index = await number("button Go");
+    await assert.rejects(run(`await tab.click(${index}, { force: true })`), /The page was left for another one|no longer on the page|does not belong to the document|not found|Cannot find context/i);
+    await run(`await tab.waitForURL("**/nav-dest")`);
+    assert.equal(await json("p.evaluate(() => Boolean(window.wrong))"), false);
+    // Even if the next page happens to reuse the same backendNodeId for an identically named button,
+    // the last check before a numbered click and nodePoint still refuse to act on the new document.
+    await assert.rejects(
+      run(`await tab.goto("${site.origin}/nav-dest?a"); const idx = Number((await tab.getAXState({ emit: false, disableDiffing: true })).split("\\n").find((l) => l.includes("button Go")).match(/\\d+/)[0]); const ref = await tab.nodeFor(idx); await tab.goto("${site.origin}/nav-dest?b"); const next = await get("button").resolveOne(); await tab.verifyNumber({ ...ref, backendNodeId: next.id })();`),
+      /The page was left for another one/,
+    );
+    await assert.rejects(
+      run(`const found = await get("button").resolveOne(); await tab.goto("${site.origin}/nav-dest?next"); const next = await get("button").resolveOne(); await tab.nodePoint(next.id, next.sessionId, undefined, found.cdp);`),
+      /The page was left for another one/,
+    );
+  });
+}
+
 test("input stays on the requested target", async (t) => {
   const child = await startSite({ "/": '<button onclick="this.textContent=\'Clicked\'">Child</button><input>' });
-  const site = await startSite({ "/": "<!doctype html><title>Targets</title>" });
+  const site = await startSite({
+    "/": "<!doctype html><title>Targets</title>",
+    "/same-frame": '<button onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">SameChild</button>',
+    "/nav-on-hover": '<button style="position:fixed;left:40px;top:40px;width:160px;height:60px" onmousemove="location=\'/nav-dest\'">Go</button>',
+    "/nav-dest": '<button style="position:fixed;left:40px;top:40px;width:160px;height:60px" onclick="window.wrong=true">Go</button>',
+  });
   const env = await startEnvironment();
   try {
     const session = await env.session();
@@ -231,6 +279,8 @@ test("input stays on the requested target", async (t) => {
       assert.equal(await json('p.getByRole("button").count()'), 1);
       assert.equal(await json('p.getByRole("button",{includeHidden:true}).count()'), 4);
     });
+
+    await frameAndNavigationChecks(t, { run, json, page, number, site, child });
   } finally {
     await env.close();
     await site.close();

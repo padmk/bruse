@@ -6,6 +6,7 @@ import { GUIDE, help } from "../browser/mcp/cua/docs.mjs";
 // What a read after an action waits for, and reading only part of a page.
 
 let env, site, session;
+let loads = 0;
 const later = (ms, body) => (_req, res) => setTimeout(() => res.end(body), ms);
 const rows = Array.from({ length: 400 }, (_, i) => `<tr><td>Invoice ${4300 + i}</td><td>Customer ${i}</td><td><button onclick="out.textContent='Deleted ${4300 + i}'">Delete</button></td></tr>`).join("");
 before(async () => {
@@ -29,6 +30,11 @@ before(async () => {
       res.writeHead(200, { "content-type": "text/html" }).write(`<title>Half</title><p>Shell</p>${" ".repeat(2000)}`);
       setTimeout(() => res.end("<h1>Whole</h1>"), 4_000);
     },
+    "/leaving": `<title>Leaving</title><h1>Old page</h1><a href="/arrived">Go</a><button onclick="setTimeout(() => location = '/arrived', 300)">Later</button><button onclick="setTimeout(() => location = '/arrived', 10)">Soon</button><img src="/picture">`,
+    "/arrived": (_req, res) => setTimeout(() => res.writeHead(200, { "content-type": "text/html" }).end(`<title>Arrived</title><h1>New page</h1>`), 900),
+    "/reloads": (_req, res) => setTimeout(() => res.writeHead(200, { "content-type": "text/html" }).end(`<title>Reloads</title><h1>Load ${++loads}</h1><img src="/picture">`), 900),
+    "/filter": `<title>Filter</title><h1>Invoices</h1><button onclick="fetch('/data').then(r=>r.text()).then(t=>out.textContent=t)">Apply</button><button onclick="setTimeout(()=>fetch('/slow').then(r=>r.text()).then(t=>out.textContent=t),300)">Search</button><p id=out></p>`,
+    "/slow": later(1_000, "Late result"),
     "/split": `<title>Split</title><p>You have <b>3</b> new messages</p><form><label>Name <input></label></form>`,
   });
   session = await env.session();
@@ -114,6 +120,9 @@ test("a page opens before its last image has loaded, and one that asks at once c
   const start = Date.now();
   assert.match(await session.js(`const pictures = await cua.createBrowserTab("1", "${site.origin}/image");`), /files still load[\s\S]*Content/);
   assert.ok(Date.now() - start < 4_500, `${Date.now() - start} ms`);
+  // Subsequent reads on the same already-usable document do not wait for load again.
+  const secondRead = await session.js(`let loadWaits = 0; const origWait = pictures.waitUntilUsable.bind(pictures); pictures.waitUntilUsable = (...a) => { loadWaits++; return origWait(...a); }; await pictures.getAXState({ emit: false }); nodeRepl.write(String(loadWaits));`);
+  assert.equal(secondRead, "0");
   assert.match(await session.js(`const asks = await cua.createBrowserTab("1", "${site.origin}/asks");`), /alert dialog is open: "Read me"/);
   assert.match(await session.js("await (await asks.getJsDialog()).accept(); await asks.getAXState();"), /after/);
 });
@@ -200,7 +209,102 @@ test("a page that is still coming is not said to be ready because the one before
   assert.doesNotMatch(text, /are ready/);
 });
 
+test("a page left while its images still load is not taken for the one that comes", async () => {
+  await open("/leaving");
+  assert.match(await session.js('await tab.locator("a").click(); nodeRepl.write(await tab.url());'), /\/arrived$/);
+  // The page answers the click a few milliseconds later, as many do.
+  await session.js(`await tab.goto("${site.origin}/leaving");`);
+  assert.match(await session.js('await tab.getByRole("button", { name: "Soon" }).click({ fast: true }); nodeRepl.write(await tab.url());'), /\/arrived$/);
+  const go = number(await open("/leaving"), "link Go");
+  assert.match(await session.js(`await tab.click(${go}); await tab.getAXState({ disableDiffing: true });`), /New page/);
+  await open("/reloads");
+  assert.match(await session.js('await tab.reload(); nodeRepl.write(await tab.evaluate(() => document.querySelector("h1").textContent));'), /Load 2$/);
+});
+
+test("a navigation or a request the page starts late is waited for before a read says nothing changed", async () => {
+  const wait = number(await open("/leaving"), "button Later");
+  assert.match(await session.js(`await tab.click(${wait}); await tab.getAXState();`), /New page/);
+  const search = number(await open("/filter"), "button Search");
+  assert.match(await session.js(`await tab.click(${search}); await tab.getAXState();`), /Late result/);
+});
+
+test("a change after the last look at a page that is slow to read is not called no change", async () => {
+  const save = number(await open("/late"), "button Save");
+  await session.js(`const quickRead = tab.readState;
+    tab.readState = async (...args) => { const state = await quickRead.apply(tab, args); await new Promise((resolve) => setTimeout(resolve, 400)); return { ...state, readMs: state.readMs + 400 }; };`);
+  try {
+    assert.match(await session.js(`await tab.click(${save}); await tab.getAXState();`), /Saved order/);
+  } finally {
+    await session.js("tab.readState = quickRead;");
+  }
+});
+
+test("waitFor right after an action waits for the answers to the page's requests", async () => {
+  const apply = number(await open("/filter"), "button Apply");
+  assert.match(await session.js(`await tab.click(${apply}); await tab.waitFor("Invoices");`), /Result ready/);
+});
+
 test("an address without a scheme opens", async () => {
   await session.js(`await tab.goto("${site.origin.replace("http://", "").replace("127.0.0.1", "localhost")}/late").catch(() => {});`);
   assert.match(await session.js("nodeRepl.write(await tab.url());"), /^http:\/\/localhost:/);
+});
+
+test("shortening a long list keeps long text in visible items when the reply stays short", async () => {
+  await session.js(`const chatList = await cua.createBrowserTab("1", "${site.origin}/split", { emit: false });
+    await chatList.evaluate(() => {
+      const table = document.createElement("table");
+      for (let i = 0; i < 99; i++) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = "<td>Msg " + i + "</td><td>" + "x".repeat(90) + "</td>";
+        table.append(tr);
+      }
+      const last = document.createElement("tr");
+      last.innerHTML = "<td>Reply</td><td>" + "answer ".repeat(120) + "FINAL_LIST_TOKEN</td>";
+      table.append(last);
+      document.body.replaceChildren(table);
+    });`);
+  const state = await session.js("await chatList.getAXState();");
+  assert.match(state, /more of 100 items/);
+  assert.match(state, /FINAL_LIST_TOKEN/);
+  await session.js("await chatList.close();");
+});
+
+test("waitForLoadState and locator.waitFor reject unknown state names", async () => {
+  await open("/split");
+  await assert.rejects(session.js('await tab.waitForLoadState("loaded");'), /Unknown load state "loaded"/);
+  await assert.rejects(session.js('await tab.locator("p").waitFor({ state: "shown" });'), /Unknown waitFor state "shown"/);
+});
+
+test("a read after a click without effect reuses its first and its last look at the page", async () => {
+  // Each read's start and end, counted from the action. The first one moves the action to its own end,
+  // so that the whole window for a late change is left however slow the machine is.
+  await session.js(`const countTab = await cua.createBrowserTab("1", "${site.origin}/split", { emit: false });
+    await countTab.evaluate(() => { const b = document.createElement("button"); b.id = "noop"; b.textContent = "Noop"; document.body.append(b); });
+    await countTab.getAXState({ emit: false });
+    const origRead = countTab.readState.bind(countTab);
+    let reads = [], anew = true;
+    countTab.readState = async (...args) => {
+      const read = { start: Date.now() - countTab.lastActionAt };
+      reads.push(read);
+      const state = await origRead(...args);
+      if (anew && reads.length === 1) countTab.lastActionAt = Date.now();
+      read.end = Date.now() - countTab.lastActionAt;
+      return state;
+    };`);
+  const reads = JSON.parse(await session.js(`nodeRepl.write(JSON.stringify(await (async () => { await countTab.locator("#noop").click({ fast: true }); await countTab.getAXState({ emit: false }); return reads; })()));`));
+  const [first, ...later] = reads;
+  const seen = JSON.stringify(reads);
+  // How many looks fit in the window depends on their speed; the first comes after a pause of 100 ms.
+  if (later.length) assert.ok(later[0].start - first.end >= 90, `the page was read again at once: ${seen}`);
+  // A look that is 200 ms old by then says too little about the page.
+  assert.ok(later.every(({ start }, i) => start < 1_000 || start - (i ? later[i - 1].start : first.end) >= 200), `the page was read again after the window: ${seen}`);
+  assert.equal(JSON.parse(await session.js(`nodeRepl.write(JSON.stringify(await (async () => { reads = []; anew = false; countTab.lastActionAt = 0; await countTab.waitFor("new messages", { emit: false }); return reads.length; })()));`)), 1);
+  await session.js("await countTab.close();");
+});
+
+test("locators with global regexes match every item reliably", async () => {
+  await session.js(`const reTab = await cua.createBrowserTab("1", "${site.origin}/split", { emit: false });
+    await reTab.evaluate(() => { document.body.innerHTML = "<p>Item 1</p><p>Item 2</p><p>Item 3</p>"; });`);
+  assert.equal(await session.js("nodeRepl.write(String(await reTab.getByText(/Item \\d+/g).count()));"), "3");
+  await session.js("await reTab.close();");
 });
