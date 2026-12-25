@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.33.0
 
 - **Brave no longer comes to the front when an agent's click, Enter or script leads to an address with tracking parameters.** With the filter list "Tracking URL blocker", for example, Brave cleans such an address and opens it anew, and for a navigation the user seems to have made it raises its window over the app they are typing in. Navigations an agent causes in Brave now go out without that sign. `goto()` to such an address no longer fails with `net::ERR_ABORTED`.
 - **A link that opens a new tab no longer brings the browser to the front.** The extension opens the address of a link an agent clicks (`target="_blank"` or the name of a window, or with Command, Ctrl or the middle button) in a background tab of the session itself. The site gets no referrer then.
