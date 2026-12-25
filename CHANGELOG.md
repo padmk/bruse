@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Brave no longer comes to the front when an agent's click, Enter or script leads to an address with tracking parameters.** With the filter list "Tracking URL blocker", for example, Brave cleans such an address and opens it anew, and for a navigation the user seems to have made it raises its window over the app they are typing in. Navigations an agent causes in Brave now go out without that sign. `goto()` to such an address no longer fails with `net::ERR_ABORTED`.
+- **A link that opens a new tab no longer brings the browser to the front.** The extension opens the address of a link an agent clicks (`target="_blank"`, or with Command, Ctrl or the middle button) in a background tab of the session itself. The site gets no referrer then. A window a script opens with `window.open()` still comes to the front for a moment, on macOS until the front goes back to the user's app.
 - **Reading a page costs an agent about a quarter of the tokens.** On twelve views of public pages 61,600 tokens became about 16,000.
   - A paragraph, a table row, a product card or the options of a closed list come as one line, such as `67 row: [69 link notes.txt] | 2 KB`. The numbers in brackets are the elements to act on; `getAXState({ within: 67 })` shows every element of a part on its own line.
   - A page over 6,000 characters comes as an outline: every region keeps its first and last items, the first 20 text fields, alerts and dialogs always stay, and a line such as `… 47 more within 39` stands for the rest. `find(text)` or `getAXState({ within: 39 })` shows it, `{ disableDiffing: true }` shows everything, as before.

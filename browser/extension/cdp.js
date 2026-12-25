@@ -5,6 +5,7 @@
 
 import { PAUSED_ERROR, isPaused, onPausedChange, setPaused } from "./pause.js";
 import { FrameSessions } from "./frame-sessions.js";
+import { carriesGesture, isOwnMessage, keepWindowBack } from "./quiet-navigation.js";
 import { requireNotCancelled } from "./requests.js";
 import { LOAD_PAGE_HINT, PASSWORD_MANAGER_ELEMENTS, checkPdfSize, errorMessage, ignore, isNewTabClick, isPressInput, logFailure, unresponsivePageError } from "./shared.js";
 
@@ -305,7 +306,7 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId: source }, name, data) =
     const request = session.requests.findLast((r) => r.id === params.requestId);
     if (request) request.error = params.errorText;
   } else if (method === "Log.entryAdded") {
-    pushConsole(session, params.entry.timestamp, params.entry.level === "verbose" ? "debug" : params.entry.level, params.entry.text, params.entry.url);
+    if (!isOwnMessage(params.entry.text)) pushConsole(session, params.entry.timestamp, params.entry.level === "verbose" ? "debug" : params.entry.level, params.entry.text, params.entry.url);
   }
   for (const listener of eventListeners) listener(...event);
 });
@@ -1054,6 +1055,11 @@ function requirePageContext(session, method, params = {}, sessionId) {
  * @returns {Promise<unknown>}
  */
 async function sendChecked(tabId, session, method, params, sessionId, timeoutMs, caller) {
+  if (!session.dialog && carriesGesture(method, params)) {
+    await requireDebugAccess(tabId, caller);
+    if (!isPressInput(method, params)) scriptGestures.set(tabId, { sessionId: "session" in caller ? caller.session : null, at: Date.now() });
+    await keepWindowBack(tabId, method, params);
+  }
   await requireDebugAccess(tabId, caller);
   if (method === "Page.crash") await requireUnpinned(tabId);
   // The session may have been detached while access was checked; withDebuggerAccess then attaches anew,
@@ -1080,6 +1086,21 @@ async function sendChecked(tabId, session, method, params, sessionId, timeoutMs,
     session.activeCommands--;
     maybeLeaveDeferred(tabId, session);
   }
+}
+
+// The last script with a user gesture sent to each tab, and whose it was.
+/** @type {Map<number, { sessionId: string | null, at: number }>} */
+const scriptGestures = new Map();
+chrome.tabs.onRemoved.addListener((tabId) => scriptGestures.delete(tabId));
+
+/**
+ * The latest script with a user gesture in the tab, if it was sent within `windowMs`.
+ * @param {number} tabId
+ * @param {number} windowMs
+ */
+export function recentScriptGesture(tabId, windowMs) {
+  const gesture = scriptGestures.get(tabId);
+  return gesture && Date.now() - gesture.at < windowMs ? gesture : null;
 }
 
 /** @param {DebuggerSession} session @param {string} method */

@@ -7,15 +7,16 @@
 
 import { isKeptMark as isKept, loadAgentState as load, saveAgentState as save, userTookTab } from "./agent-state.js";
 import { anyoneMayAccess } from "./access.js";
-import { closeTab, detach, forgetEmulation, onAgentPress, onCdpEvent, sinceAgentInput } from "./cdp.js";
+import { EXTENSION_WORK, cdp, closeTab, detach, forgetEmulation, onAgentPress, onCdpEvent, sinceAgentInput } from "./cdp.js";
 import { PAUSED_ERROR, isPaused, onPausedChange } from "./pause.js";
 import { AGENT_INPUT_WINDOW_MS, FRONT_INPUT_WINDOW_MS, errorMessage, ignore, logFailure } from "./shared.js";
 
 /** @typedef {import("./agent-state.js").AgentState} AgentState */
 /** @typedef {import("./shared.js").AgentTabEntry} AgentTabEntry */
 /**
- * Hears of each tab a page opened: whether the agent's input in the opener led to it (`byAgent`).
- * @typedef {(openerTabId: number, tabId: number, url: string, byAgent: boolean) => void} TabOpenedListener
+ * Hears of each tab a page opened: whether the agent's input in the opener led to it (`byAgent`), and whether
+ * the extension opened it for the page, which leaves the browser's window where it was (`quiet`).
+ * @typedef {(openerTabId: number, tabId: number, url: string, byAgent: boolean, quiet: boolean) => void} TabOpenedListener
  */
 
 const GROUP_TITLE = chrome.runtime.getManifest().name;
@@ -269,8 +270,86 @@ async function recordOpenedTab({ sourceTabId, tabId, url }) {
         return { sessionId };
       })
     : null;
-  for (const listener of openedListeners) listener(sourceTabId, tabId, url, byAgent);
+  for (const listener of openedListeners) listener(sourceTabId, tabId, url, byAgent, false);
   if (owned) serialized(() => keepInBackground(tabId, sourceTabId)).catch(logFailure("Keeping an agent's new tab in the background"));
+}
+
+// How long the report of a new tab waits for its page, so that an agent that turns to it at once finds the page.
+const FIRST_PAGE_MS = 1_000;
+
+/**
+ * Opens a link an agent followed in a new background tab of its session, instead of the page (see
+ * quiet-navigation.js), and tells the listeners.
+ * @param {{ tabId: number, windowId: number, site: string }} source The tab, its window, which may close with the
+ *   click, and the origin the link is on.
+ * @param {string} url
+ * @param {string} sessionId Whose click it was.
+ * @param {(tabId: number) => void} created Told of the tab before its page comes.
+ */
+export async function openForPage(source, url, sessionId, created) {
+  const at = Date.now();
+  // A tab the browser itself opens an address in brings the site its strictest cookies (SameSite=Strict), which a
+  // link of another site must not. There the new tab goes to the address by itself.
+  const foreign = !isSameSite(source.site, url);
+  const [tab] = await createAgentTabs(sessionId, async () => {
+    const options = { url: foreign ? "about:blank" : url, active: false };
+    // A popup window takes no tabs, nor does one that closed; the browser then picks the window.
+    const tab = await chrome.tabs.create({ ...options, windowId: source.windowId, openerTabId: source.tabId }).catch(() => chrome.tabs.create(options));
+    if (tab.id === undefined) return [];
+    agentAncestorsOf.set(tab.id, [source.tabId, ...agentOpenerChain(source.tabId)].slice(0, 8));
+    openedAt.set(tab.id, at);
+    openedFor.set(tab.id, sessionId);
+    created(tab.id);
+    return [tab];
+  });
+  if (tab?.id === undefined) return;
+  if (foreign) await leaveBlankPage(tab.id, url);
+  for (const listener of openedListeners) listener(source.tabId, tab.id, url, true, true);
+}
+
+/**
+ * Whether two addresses are surely of one site: the same origin, or a host and one below it. Two hosts below the
+ * same one may belong to different owners, which only a list of public suffixes would tell.
+ * @param {string} origin
+ * @param {string} url
+ */
+function isSameSite(origin, url) {
+  const [from, to] = [new URL(origin), new URL(url)];
+  const below = (/** @type {string} */ host, /** @type {string} */ parent) => parent.includes(".") && host.endsWith(`.${parent}`);
+  return from.origin === to.origin || (from.protocol === to.protocol && (from.hostname === to.hostname || below(from.hostname, to.hostname) || below(to.hostname, from.hostname)));
+}
+
+// Blank tabs on their way to an address that may turn out to be a file: the browser closes a tab of its own then.
+/** @type {Map<number, () => void>} */
+const leavingBlank = new Map(); // tab id -> ends the wait for its page
+onCdpEvent((...[tabId, method]) => {
+  if (method !== "Page.downloadWillBegin" || !leavingBlank.has(tabId)) return;
+  leavingBlank.get(tabId)?.();
+  leavingBlank.delete(tabId);
+  setTimeout(() => chrome.tabs.remove(tabId).catch(ignore("the tab may have closed already")), 500);
+});
+
+/** @param {number} tabId @param {string} url */
+async function leaveBlankPage(tabId, url) {
+  let arrive = () => {};
+  /** @type {Promise<void>} */
+  const arrived = new Promise((resolve) => (arrive = resolve));
+  /** @param {{ tabId: number, frameId: number, url: string }} details */
+  const onCommitted = (details) => {
+    if (details.tabId !== tabId || details.frameId !== 0 || details.url === "about:blank") return;
+    leavingBlank.delete(tabId);
+    chrome.webNavigation.onCommitted.removeListener(onCommitted);
+    arrive();
+  };
+  chrome.webNavigation.onCommitted.addListener(onCommitted);
+  leavingBlank.set(tabId, arrive);
+  setTimeout(() => {
+    leavingBlank.delete(tabId);
+    chrome.webNavigation.onCommitted.removeListener(onCommitted);
+  }, 60_000);
+  await cdp(tabId, "Page.enable", {}, undefined, undefined, EXTENSION_WORK);
+  await cdp(tabId, "Runtime.evaluate", { expression: `location.replace(${JSON.stringify(url)})` }, undefined, undefined, EXTENSION_WORK);
+  await Promise.race([arrived, new Promise((resolve) => setTimeout(resolve, FIRST_PAGE_MS))]);
 }
 
 /**

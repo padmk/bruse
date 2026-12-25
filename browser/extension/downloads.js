@@ -140,16 +140,29 @@ chrome.tabs.onCreated.addListener((tab) => {
 chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId, url }) => {
   // The page's reported opening has its tab now.
   pageOpenedAt.delete(sourceTabId);
-  if (waitingTab(sourceTabId) === null || sinceAgentInput(sourceTabId) > AGENT_INPUT_WINDOW_MS) return;
-  /** @type {Popup} */
-  const popup = { url, at: Date.now(), endedAt: null, referrer: null };
-  popups.set(tabId, popup);
+  const popup = expectFile(sourceTabId, tabId, url);
+  if (!popup) return;
   chrome.tabs.get(sourceTabId).then(
     (source) => (popup.referrer = source.url ?? null),
     ignore("without the opener's address the fallback matches no download to the popup"),
   );
-  intercept(tabId);
 });
+
+/**
+ * A new tab the agent's input led to may turn into the file a call waits for from the opener.
+ * @param {number} sourceTabId
+ * @param {number} tabId
+ * @param {string} url
+ * @param {string | null} [referrer] The address its download will name; "" for a tab the extension opened, which names none.
+ */
+export function expectFile(sourceTabId, tabId, url, referrer = null) {
+  if (waitingTab(sourceTabId) === null || sinceAgentInput(sourceTabId) > AGENT_INPUT_WINDOW_MS) return null;
+  /** @type {Popup} */
+  const popup = { url, at: Date.now(), endedAt: null, referrer };
+  popups.set(tabId, popup);
+  intercept(tabId);
+  return popup;
+}
 
 const CLOSED_TAB_MEMORY_MS = 10_000;
 /** @type {Map<number, boolean>} */
@@ -238,6 +251,7 @@ function popupEnded(tabId) {
  * @param {string | null} page
  */
 function referredBy(referrer, page) {
+  if (page === "") return !referrer;
   if (!referrer || !page) return false;
   return referrer === page || referrer === `${new URL(page).origin}/`;
 }

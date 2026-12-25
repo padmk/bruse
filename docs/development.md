@@ -18,7 +18,11 @@ MCP server (hub) ◀──WebSocket 127.0.0.1:47615──▶ extension ──chr
   document as crashed and runs none of its code until it is reloaded, while it restarts a lone service
   worker on its next event. `service-worker.js` checks each request with `guard.js` (web pages only,
   no raw DevTools commands beyond the tab) and handles tab lifecycle, browser management, history and
-  downloads. `cdp.js` relays DevTools Protocol commands through `chrome.debugger`, including the
+  downloads. `quiet-navigation.js` keeps the browser's window where it is: before each click it puts a listener
+  into the page's frames that hands links to a new tab over to the extension, and in Brave it takes the user
+  gesture from navigations, since Brave opens a cleaned address anew. Only a browser with windows shows whether
+  the window stayed (for the second a real Brave with a filter such as `$removeparam=utm_source`); try it in a
+  container with a virtual screen, not on a desktop in use. `cdp.js` relays DevTools Protocol commands through `chrome.debugger`, including the
   sessions of cross-origin frames (`frame-sessions.js` remembers which frame and tab each belongs to), and
   tracks dialogs, console output and requests. A tab idle for two minutes loses its debugger but keeps
   those records and the agent's emulation settings for the next attach. `sessions.js` keeps the tabs

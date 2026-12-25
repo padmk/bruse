@@ -3,17 +3,18 @@
 // logic lives in the MCP server.
 
 import { ALL_TABS, accessMode, anyoneMayAccess, audienceOf, bothAudiences, endShareOfClosedTab, existingTab, mayAccess, mayRearrange, requireAccess, requireAgentEffect, requireOwnTab, seesWindow, visibleTabs } from "./access.js";
-import { attachedTabIds, cdp, closeTab, consoleLogs, detach, hasNoPage, networkRequests, onCdpEvent, openDialog, pinnedError, restingTabIds, setDebugGate, tabState } from "./cdp.js";
-import { waitForDownload } from "./downloads.js";
+import { attachedTabIds, cdp, closeTab, consoleLogs, detach, hasNoPage, networkRequests, onCdpEvent, openDialog, pinnedError, recentScriptGesture, restingTabIds, setDebugGate, tabState } from "./cdp.js";
+import { expectFile, waitForDownload } from "./downloads.js";
 import { PAUSED_ERROR, isPaused } from "./pause.js";
-import { agentTabs, createAgentTabs, endSession, noteRearranged, onTabOpened, openingSession, setLiveSessions, tabsNotMoved } from "./sessions.js";
+import { agentActedRightBefore, agentTabs, createAgentTabs, endSession, noteRearranged, onTabOpened, openForPage, openingSession, setLiveSessions, tabsNotMoved } from "./sessions.js";
 import { markTab, nameTab } from "./tab-metadata.js";
 import { tabsOpenedByWindowCreate } from "./created-tabs.js";
 import { checkPageUrl, checkRequest, checkTab } from "./guard.js";
 import { CANCELLED_ERROR, beginRequest, cancelSessionRequests } from "./requests.js";
 import { markHubAuthenticated, reconnectHub, sendToHub, startHubConnection } from "./hub-connection.js";
 import { isRecord } from "./record.js";
-import { LOAD_PAGE_HINT, PAIRING_HOST, MANAGEMENT_METHODS, actsOn, errorMessage, extensionBuild, ignore, isSessionId, logFailure, methodRules } from "./shared.js";
+import { reopensAddresses, watchReopening } from "./quiet-navigation.js";
+import { FRONT_INPUT_WINDOW_MS, LOAD_PAGE_HINT, PAIRING_HOST, MANAGEMENT_METHODS, actsOn, errorMessage, extensionBuild, ignore, isSessionId, logFailure, methodRules } from "./shared.js";
 
 /** @typedef {import("./shared.js").LoadEnd} LoadEnd */
 /** @typedef {import("./shared.js").Method} Method */
@@ -337,7 +338,14 @@ const handlers = {
       await chrome.tabs.update(tabId, { url });
     }
     else if (!(await navigateWithinBlankPage(tabId, { url }, request))) {
-      const { errorText, isDownload } = await cdp(tabId, "Page.navigate", { url }, undefined, undefined, request);
+      const watch = reopensAddresses ? watchReopening(tabId) : null;
+      let errorText, isDownload;
+      try {
+        ({ errorText, isDownload } = await cdp(tabId, "Page.navigate", { url }, undefined, undefined, request));
+        if (watch && errorText === "net::ERR_ABORTED" && !isDownload && (await watch.reopened())) errorText = undefined;
+      } finally {
+        watch?.stop();
+      }
       if (isDownload) throw new Error(`${url} is a file, which the browser downloaded instead of showing, so the tab keeps its page. ${DOWNLOAD_HINT}`);
       if (errorText && /^data:/i.test(url)) throw new Error(`Navigation to a data: address failed (${errorText}): the browser opens such an address only in a new tab. Use cua.createBrowserTab("1", url) instead.`);
       if (errorText) throw new Error(`Navigation to ${url} failed: ${errorText}`);
@@ -1053,11 +1061,30 @@ onCdpEvent((...[tabId, method, params]) => {
   }
 });
 
+// A page hands over the address of a link the agent's click would open in a new tab (see quiet-navigation.js),
+// and gets back whether the extension opens it; otherwise the page does. The message can come from any page the
+// agent just clicked in, so it does no more than a page can do after a click: it opens a web address in a tab, for
+// a link of another site as from there. A frame without an origin of its own may be one that opens no tabs.
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  const { id: tabId, windowId } = sender.tab ?? {};
+  if (tabId === undefined || windowId === undefined || sender.id !== chrome.runtime.id || !isRecord(message)) return;
+  const { openInBackground: url, byScript } = message;
+  const site = sender.origin ?? "null";
+  const script = byScript ? recentScriptGesture(tabId, FRONT_INPUT_WINDOW_MS) : null;
+  // An opening that several sessions may have caused belongs to none of them.
+  const sessionId = script ? script.sessionId : !byScript && agentActedRightBefore(tabId) ? openingSession(tabId) : null;
+  if (typeof url !== "string" || !/^https?:/.test(url) || site === "null" || !sessionId) return void reply(false);
+  reply(true);
+  const audience = openingAudience(tabId, sessionId);
+  sendEvent({ tabId, method: "Page.windowOpen", params: { url, quiet: true } }, () => audience);
+  openForPage({ tabId, windowId, site }, url, sessionId, (opened) => expectFile(tabId, opened, url, "")).catch(logFailure("Opening an agent's link in the background"));
+});
+
 // Tells sessions which tab a page opened, so that notifications name the exact tab.
 // An opening is reported to the sessions that may use both the opening tab and the new one; openings in
 // the user's own tabs are not reported.
-onTabOpened((openerTabId, tabId, url, byAgent) => {
-  sendEvent({ tabId: openerTabId, method: "tabs.opened", params: { tabId, url, byAgent } }, async () => bothAudiences(await audienceOf(openerTabId), await audienceOf(tabId)));
+onTabOpened((openerTabId, tabId, url, byAgent, quiet) => {
+  sendEvent({ tabId: openerTabId, method: "tabs.opened", params: { tabId, url, byAgent, quiet } }, async () => bothAudiences(await audienceOf(openerTabId), await audienceOf(tabId)));
 });
 
 // Debugger sessions this extension still holds from before a service worker restart have lost their

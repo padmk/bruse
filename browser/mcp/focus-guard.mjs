@@ -1,5 +1,6 @@
 // Keeps the user's app in front while the agent works. Brave brings its window to the front when a
-// page opens a tab or window (target=_blank, window.open), also when the agent's input caused it. The
+// page opens a tab or window, also when the agent's input caused it. Links that open one never get that
+// far (see quiet-navigation.js in the extension); what a script opens (window.open) does. The
 // guard notes the frontmost app before the agent's clicks and key presses, and when a page of a tab it
 // just gave input to opens something and the browser took the front, it gives the front back. macOS only.
 
@@ -59,6 +60,8 @@ const BROWSER_BUNDLE = /^(com\.brave\.Browser|com\.google\.Chrome|org\.chromium\
 // Called for every browser event; reacts to a tab or window opened by a page of a tab with recent input.
 export function onEvent(event) {
   if (!enabled || (event.method !== "Page.windowOpen" && event.method !== "tabs.opened")) return;
+  // The extension opened the tab itself, in the background; a browser in front is the user's.
+  if (event.params?.quiet) return;
   const input = inputs.get(event.tabId);
   if (!input?.app || BROWSER_BUNDLE.test(input.app) || Date.now() - input.at > AGENT_INPUT_WINDOW_MS) return;
   if (event.method === "tabs.opened") {
