@@ -299,7 +299,9 @@ async function runOne(task, tool, rep) {
     reselectTab(baseline); // the user keeps working in their own tab
   }
   const startTab = activeTabUrl();
-  const startFront = frontApp();
+  // The name of another app the user has open stays out of the results.
+  const front = frontApp();
+  const startFront = front && front !== browserApp ? "another app" : front;
   const seenTabs = new Set();
   let probes = 0;
   const startedAt = new Date();

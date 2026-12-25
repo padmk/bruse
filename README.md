@@ -32,11 +32,12 @@
 - **Nothing third-party.** No npm dependencies in what you install (the repository's type checker and linter are development tools that never ship), no telemetry; setup writes native messaging host manifests in the browser's user data directory and does not change browser profiles, browser policies or system settings.
 
 On six read and interaction tasks on public websites (Wikipedia, GitHub, the Python documentation, a
-paginated shop and a single-page app), measured on 2026-10-29 with the same model and prompts, Bruse's
-median run took 48 to 68 % less time and 38 to 74 % less money than Claude in Chrome, with all 96 runs
-of both tools passing. That is one computer, one browser (Brave), one model and eight runs per task,
-on version 0.17.0 (tag `bench-2026-10-29`); later releases were not measured again;
-see [the benchmark](bench/README.md) for the method, every run and what the numbers do not cover.
+paginated shop and a single-page app), measured on 2026-12-25 with the same model and prompts, Bruse's
+median run took 22 to 61 % less time and 39 to 69 % less money than Claude in Chrome, with all 96 runs
+of both tools passing. That is one computer, one browser (Brave), one model (Claude Opus 5.6, medium
+effort) and eight runs per task, on version 0.33.0; on one of the tasks the difference in time is within
+the spread of the runs. See [the benchmark](bench/README.md) for the method, every run and what the
+numbers do not cover.
 
 ## Requirements
 

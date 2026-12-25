@@ -64,9 +64,44 @@ the browser, which takes under a second; a long interactive session does not pay
 the runner does not measure it separately. No task asks to solve a CAPTCHA or to type a password; a
 step that needs the user is reported as a failure of that run. Both tools run in the same Brave profile.
 
-## Results on public websites (2026-10-29)
+## Results on public websites (2026-12-25)
 
-These results are historical: they measure version 0.17.0, and later releases were not benchmarked again.
+`results/2026-12-25T20-01-08-795Z`: commit `0ccfe61`, version 0.33.0, the extension's code fingerprint
+confirmed equal to the checkout's, claude-opus-5-6, effort medium, 8 runs per task and tool, alternating
+which tool went first, Brave 159 on one Mac. Median time and pass count, how much less time and money the
+median Bruse run took, and the 95 % bootstrap interval of the Bruse/Claude in Chrome time ratio over
+paired runs:
+
+| Task | Bruse | Claude in Chrome | Less time (ratio interval) | Less money |
+| --- | --- | --- | --- | --- |
+| Wikipedia: site search and infobox | 8.0 s, 8/8 | 16.0 s, 8/8 | 50 % (0.41 to 0.69) | 55 % |
+| GitHub: .js files in a folder | 5.4 s, 8/8 | 11.6 s, 8/8 | 53 % (0.43 to 0.51) | 39 % |
+| GitHub: a release's date | 8.2 s, 8/8 | 10.5 s, 8/8 | 22 % (0.55 to 1.03) | 40 % |
+| Python documentation search | 8.7 s, 8/8 | 16.2 s, 8/8 | 46 % (0.49 to 0.58) | 46 % |
+| Paginated shop, counting by rating | 7.0 s, 8/8 | 10.5 s, 8/8 | 33 % (0.63 to 0.70) | 42 % |
+| Single-page app (TodoMVC) | 7.9 s, 8/8 | 20.3 s, 8/8 | 61 % (0.35 to 0.47) | 69 % |
+
+All 96 runs together took 374 s and $3.84 with Bruse and 693 s and $7.58 with Claude in Chrome. Each
+Bruse run used only its `js` tool (90 calls, none of which reached a page from Node.js). In no run did a
+page of the task become the active tab of the browser's front window. The computer was in use meanwhile, so
+the browser came to the front in nine runs (`browserCameForward`, one with Bruse); in the system's log that
+one came after the run's last tool call and stayed in front for half a minute, as when a person switches.
+
+The interval of the release task includes 1, so that task shows no clear difference in time. The Bruse
+runs fall into two groups there: four opened the release's own page at once (5.7 to 6.0 s) and four
+searched the list of releases first (10.3 to 11.5 s).
+
+A shorter series before it, 3 runs per task (`results/2026-12-25T19-36-57-505Z`), gave 32 to 58 % less time
+and 42 to 77 % less money. `results/2026-12-25T14-34-26-514Z` measures version 0.32.0 without the mark at
+the start of each prompt, so its costs flatter Claude in Chrome.
+
+What this does not show: other computers, browsers or memory pressure, other models, or signed-in work.
+Transcripts stay out of the repository because they list the local agent setup and paths; `runs.jsonl`
+and `meta.json` are complete.
+
+## Version 0.17.0 on public websites (2026-10-29)
+
+These results are historical.
 `results/2026-10-29T17-28-51-255Z`: commit `36b82d8`, kept under the tag `bench-2026-10-29` because the
 history was squashed afterwards and no branch contains it; its code is this history's before the
 element-number fix described below. The extension's code fingerprint confirmed

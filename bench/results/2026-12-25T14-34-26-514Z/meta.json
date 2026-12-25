@@ -1,0 +1,23 @@
+{
+  "revision": "c4436bbc68fa4400b352e4ef5649681b59ee72a7",
+  "suite": "real",
+  "agent": "claude",
+  "model": "claude-opus-5-6",
+  "effort": "medium",
+  "reps": 8,
+  "node": "v26.15.0",
+  "agentVersion": "2.1.358 (Claude Code)",
+  "browser": {
+    "name": "Brave",
+    "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+    "version": "0.32.0",
+    "build": "0103bf3275e859a9e644cc12dd77b05c5186a8553c22f03b93570767a5e879c7",
+    "id": "dcebpfjehgpkddgcdaipjemnndbdpmpc",
+    "paused": false,
+    "access": {
+      "hiddenTabs": 0
+    }
+  },
+  "checkoutBuild": "0103bf3275e859a9e644cc12dd77b05c5186a8553c22f03b93570767a5e879c7",
+  "startedAt": "2026-12-25T14:34:26.531Z"
+}
