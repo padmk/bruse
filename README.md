@@ -117,6 +117,32 @@ doctor` tells you when the browser still runs older extension code. After `brew 
 keep the previous version until you run `bruse setup`. When the version you set up is 0.23.0 or later,
 an agent tells you so on its first browser call.
 
+### Codex and ChatGPT
+
+Codex and the ChatGPT app share `~/.codex/config.toml`. Two lines in Bruse's entry there make browser tasks
+quicker; a change applies to new chats:
+
+```toml
+[mcp_servers.bruse]
+omit_tools_from = ["code_mode", "deferred"]
+default_tools_approval_mode = "approve"
+```
+
+- **`omit_tools_from`** lets the model call Bruse directly. Otherwise it may call Bruse from a script of its
+  own that cuts each reply before the model has seen it, so the model misses what is on the page and takes
+  more steps. This line changes nothing about what Bruse may do. `bruse setup` adds it, unless the entry
+  already has one; to go without it, set it to `[]`.
+- **`default_tools_approval_mode`** skips approvals for Bruse, and only you can add it. With **Approve for
+  me**, another model reviews each call of the `js` tool before it runs, which adds a few seconds to every
+  step. The review covers more than the browser: code in the `js` tool runs outside Codex's sandbox, with your
+  user account's permissions, and acts in your signed-in tabs. With this line nothing checks it first, so
+  leave it out if you rely on the sandbox or on approvals.
+
+`bruse setup` keeps both lines, and the timeouts you set there. When it has to write the entry anew, for
+example after Node.js moved, it does not carry over other options and enables a disabled entry. If you had
+rules for single tools (`[mcp_servers.bruse.tools.…]`), it then drops the approval mode too, so that approvals
+never get looser. The file as it was is in `~/.local/share/bruse/backups`.
+
 ## Commands
 
 | Command | What it does |

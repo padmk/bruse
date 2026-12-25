@@ -20,7 +20,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, extname, join } from "node:path";
 import { DATA_DIR } from "../browser/mcp/config.mjs";
 
 const UNREADABLE = { status: 1, stdout: "", stderr: "could not read its MCP configuration" };
@@ -123,17 +123,26 @@ export function protectBackups() {
 }
 
 // Keeps a copy of a client's configuration before it changes, private from its creation.
-function backUp(path, label) {
+export function backUp(path, label) {
   mkdirSync(BACKUPS, { recursive: true, mode: 0o700 });
   // A link in place of the folder would put the copy somewhere else.
   if (!lstatSync(BACKUPS).isDirectory()) throw new Error(`${BACKUPS} is not a folder`);
   protectBackups();
-  const name = `${label.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}-${Date.now()}-${randomBytes(4).toString("hex")}.json`;
+  const name = `${label.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}-${Date.now()}-${randomBytes(4).toString("hex")}${extname(path)}`;
   writeFileSync(join(BACKUPS, name), readFileSync(path), { mode: 0o600, flag: "wx" });
 }
 
 // The file behind a client's configuration path: a link into a dotfiles folder stays a link.
 export const configFile = (/** @type {string} */ path) => (existsSync(path) ? realpathSync(path) : path);
+
+// Writes a client's configuration in one step, with the mode it had.
+/** @param {string} file @param {string} text */
+export function replaceFile(file, text) {
+  const mode = existsSync(file) ? statSync(file).mode & 0o777 : 0o600;
+  const temp = join(dirname(file), `.bruse-${process.pid}-${Date.now()}.tmp`);
+  writeFileSync(temp, text, { mode, flag: "wx" });
+  renameSync(temp, file);
+}
 
 /**
  * @param {{ label: string, choice?: string, path: string, key: string, entry: (command: string[]) => object, cli?: { path: string, add: string[], remove: string[] } | "" | false | null }} file
@@ -171,10 +180,7 @@ function configClient({ label, choice, path, key, entry, cli }, name, serverPath
     try {
       if (existsSync(file)) backUp(file, label);
       change(config);
-      const mode = existsSync(file) ? statSync(file).mode & 0o777 : 0o600;
-      const temp = join(dirname(file), `.${name}-${process.pid}-${Date.now()}.tmp`);
-      writeFileSync(temp, `${JSON.stringify(config, null, 2)}\n`, { mode, flag: "wx" });
-      renameSync(temp, file);
+      replaceFile(file, `${JSON.stringify(config, null, 2)}\n`);
       return { status: 0, stdout: "", stderr: "" };
     } catch (error) {
       return { status: 1, stdout: "", stderr: error.message };

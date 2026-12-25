@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, readFileSync, mkdirSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { browserCopy, freePort, launchBrowser, until } from "./harness.mjs";
@@ -352,6 +352,132 @@ if [ "$2" = get ]; then echo "$CONFIG"; fi
   assert.equal(readFileSync(join(dir, ".claude.json"), "utf8"), foreign);
   assert.equal(existsSync(join(dir, "wrong")), false);
   assert.match(readFileSync(join(dir, "calls"), "utf8"), /add\nget\nremove\n$/);
+});
+
+// A stand-in for Codex in `dir`: like the real one, "add" writes a new entry without the options of the old
+// one. With OLD_CODEX it refuses a configuration that has omit_tools_from.
+function fakeCodex(dir, codexHome = join(dir, ".codex")) {
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(codexHome);
+  writeFileSync(join(bin, "codex"), `#!/usr/bin/env node
+import fs from "node:fs";
+const { HOME, CODEX_HOME, OLD_CODEX } = process.env;
+const config = (CODEX_HOME || HOME + "/.codex") + "/config.toml";
+const [, verb, , , ...rest] = process.argv.slice(2);
+fs.appendFileSync(HOME + "/calls", verb + "\\n");
+if (verb === "get") {
+  if (OLD_CODEX && fs.readFileSync(config, "utf8").includes("omit_tools_from")) process.exit(1);
+  console.log(fs.readFileSync(HOME + "/entry.json", "utf8"));
+} else if (verb === "add") {
+  const [command, ...args] = rest;
+  fs.writeFileSync(HOME + "/entry.json", JSON.stringify({ enabled: true, transport: { command, args } }));
+  fs.writeFileSync(config, 'model = "m"\\n\\n[mcp_servers.bruse]\\ncommand = ' + JSON.stringify(command) + "\\n");
+}
+`, { mode: 0o755 });
+  const calls = join(dir, "calls");
+  return {
+    entry: join(dir, "entry.json"),
+    config: join(codexHome, "config.toml"),
+    environment: { ...plain, HOME: dir, PATH: `${bin}:${plain.PATH}`, CLAUDE_CONFIG_DIR: dir, CODEX_HOME: codexHome === join(dir, ".codex") ? "" : codexHome },
+    // Whether "add" was called since the last time.
+    added: () => {
+      const text = readFileSync(calls, "utf8");
+      writeFileSync(calls, "");
+      return text.includes("add");
+    },
+  };
+}
+
+test("setup keeps a Codex registration that is already right, with the options the user set", { timeout: 60_000 }, async () => {
+  const dir = join(home, "codex-options");
+  installFakeBrowsers(dir);
+  const codex = fakeCodex(dir);
+  environment = codex.environment;
+  writeFileSync(codex.entry, JSON.stringify({ enabled: true, transport: { command: "node", args: [join(dir, ".local", "share", "bruse", "browser", "mcp", "server.mjs")] } }));
+  const setup = async () => {
+    const { child, output, done } = run("setup");
+    try {
+      await until(() => output().includes("Codex: added"), { timeoutMs: 15_000 });
+    } finally {
+      child.kill("SIGTERM");
+      await done;
+    }
+    return codex.added();
+  };
+  assert.equal(await setup(), true, "an entry of an older setup is replaced");
+  const registered = JSON.parse(readFileSync(codex.entry, "utf8"));
+  assert.match(readFileSync(codex.config, "utf8"), /omit_tools_from = \["code_mode", "deferred"\]/);
+  assert.equal(await setup(), false, "the entry setup wrote stays");
+  writeFileSync(codex.entry, JSON.stringify({ ...registered, enabled: false }));
+  assert.equal(await setup(), true, "a disabled entry is replaced");
+});
+
+test("setup makes Bruse a direct tool in Codex, unless the user or an old Codex says otherwise", { timeout: 30_000 }, () => {
+  const dir = join(home, "codex-direct");
+  const codex = fakeCodex(dir, join(dir, "codex-home"));
+  // A link into a dotfiles folder stays a link.
+  const dotfile = join(dir, "dotfile.toml");
+  writeFileSync(dotfile, "", { mode: 0o600 });
+  symlinkSync(dotfile, codex.config);
+  const command = ["node", join(dir, ".local", "share", "bruse", "browser", "mcp", "server.mjs")];
+  const register = (/** @type {string} */ node) => writeFileSync(codex.entry, JSON.stringify({ enabled: true, transport: { command: node, args: command.slice(1) } }));
+  register(command[0]);
+  const script = `const { agentClients } = await import(${JSON.stringify(new URL("../installer/lib.mjs", import.meta.url).href)});
+    console.log(JSON.stringify(agentClients().find((client) => client.name === "Codex").add(${JSON.stringify(command)})));`;
+  // What the configuration is after setup met it as `text`, and what setup says about it.
+  const after = (/** @type {string} */ text, more = {}) => {
+    writeFileSync(codex.config, text, { mode: 0o600 });
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...codex.environment, ...more } });
+    assert.equal(result.status, 0, result.stderr);
+    const { status, warning } = JSON.parse(result.stdout);
+    assert.equal(status, 0);
+    return { text: readFileSync(codex.config, "utf8"), warning, added: codex.added() };
+  };
+  const direct = 'omit_tools_from = ["code_mode", "deferred"]';
+  const rest = 'command = "node"\ndefault_tools_approval_mode = "approve"\n\n[mcp_servers.other]\nomit_tools_from = []\n';
+  const missing = `model = "m"\n[mcp_servers.bruse] # mine\n${rest}`;
+  assert.deepEqual(after(missing), { text: `model = "m"\n[mcp_servers.bruse] # mine\n${direct}\n${rest}`, warning: undefined, added: false });
+  assert.equal(statSync(codex.config).mode & 0o777, 0o600);
+  assert.ok(lstatSync(codex.config).isSymbolicLink());
+  const backups = join(dir, ".local", "share", "bruse", "backups");
+  const [backup, ...more] = readdirSync(backups);
+  assert.deepEqual(more, []);
+  assert.match(backup, /^codex-.*\.toml$/);
+  assert.equal(readFileSync(join(backups, backup), "utf8"), missing);
+  assert.equal(statSync(join(backups, backup)).mode & 0o777, 0o600);
+  assert.equal(after('[mcp_servers."bruse"]\r\ncommand = "node"\r\n').text, `[mcp_servers."bruse"]\r\n${direct}\r\ncommand = "node"\r\n`);
+  // The user's own value stays.
+  const own = `[mcp_servers.bruse]\ncommand = "node"\nomit_tools_from = []\n`;
+  assert.deepEqual(after(own), { text: own, warning: undefined, added: false });
+  // Also when the entry has to be written anew, as after a move of Node.js; the backup has the entry before.
+  register("/old/node");
+  const moved = `[mcp_servers.bruse]\ncommand = "/old/node"\nomit_tools_from = []\ndefault_tools_approval_mode = "approve"\n`;
+  const again = after(moved);
+  assert.ok(again.added);
+  assert.match(again.text, /^model = "m"\n\n\[mcp_servers\.bruse\]\nomit_tools_from = \[\]\ndefault_tools_approval_mode = "approve"\ncommand = "node"\n$/);
+  assert.ok(readdirSync(backups).some((name) => readFileSync(join(backups, name), "utf8") === moved));
+  register("/old/node");
+  // The rules for single tools do not survive that, so a general approval must not either.
+  const ruled = after(`${moved}tool_timeout_sec = 600\nstartup_timeout_ms = 20000\n[mcp_servers.bruse.tools.js]\napproval_mode = "prompt"\n`).text;
+  assert.doesNotMatch(ruled, /approve/);
+  assert.match(ruled, /tool_timeout_sec = 600\nstartup_timeout_ms = 20000\n/);
+  register("/old/node");
+  const wrapped = after('[mcp_servers.bruse]\nomit_tools_from = [\n  "code_mode",\n]\ntool_timeout_sec = 600\ncommand = "/old/node"\n');
+  assert.equal(wrapped.warning, undefined);
+  assert.match(wrapped.text, /omit_tools_from = \["code_mode", "deferred"\]\ntool_timeout_sec = 600\n/);
+  // Another server of that name is replaced without its options.
+  writeFileSync(codex.entry, JSON.stringify({ enabled: true, transport: { command: "node", args: ["other.mjs"] } }));
+  assert.doesNotMatch(after(moved).text, /approve/);
+  // An entry written another way is left alone, and a Codex that refuses the line gets its file back.
+  const inline = 'mcp_servers = { bruse = { command = "node" } }\n';
+  const odd = after(inline);
+  assert.equal(odd.text, inline);
+  assert.match(odd.warning, /no single \[mcp_servers\.bruse\] section/);
+  const plainEntry = '[mcp_servers.bruse]\ncommand = "node"\n';
+  const old = after(plainEntry, { OLD_CODEX: "1" });
+  assert.equal(old.text, plainEntry);
+  assert.match(old.warning, /could not read the entry/);
 });
 
 test("uninstall distinguishes an absent registration from an unreadable one", { timeout: 30_000 }, async () => {

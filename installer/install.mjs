@@ -196,8 +196,10 @@ function registerServer({ found, selected }) {
       continue;
     }
     const result = client.add(command, state);
-    if (result.status === 0) note(`${client.name}: added`);
-    else {
+    if (result.status === 0) {
+      note(`${client.name}: added`);
+      if (result.warning) note(result.warning);
+    } else {
       failed++;
       note(`${client.name}: failed (${failureReason(result)})`);
       if (result.recovery) note(result.recovery);

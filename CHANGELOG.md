@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Codex and the ChatGPT app see Bruse's whole replies.** The model could call Bruse from a script of its own that cut each reply before the model saw it, and then needed more steps. `bruse setup` now adds `omit_tools_from = ["code_mode", "deferred"]` to Bruse's entry in `~/.codex/config.toml`, so that the model calls the tool directly. A value you set yourself stays.
+- **`bruse setup` keeps Bruse's options in Codex.** Before, every update wrote the entry anew and dropped them. Now an entry that is already right stays as it is, one that has to change keeps `omit_tools_from`, `default_tools_approval_mode` and the timeouts, and the configuration is backed up first. The README tells what `default_tools_approval_mode`, which skips approvals, gives up.
+
 ## 0.33.0
 
 - **Brave no longer comes to the front when an agent's click, Enter or script leads to an address with tracking parameters.** With the filter list "Tracking URL blocker", for example, Brave cleans such an address and opens it anew, and for a navigation the user seems to have made it raises its window over the app they are typing in. Navigations an agent causes in Brave now go out without that sign. `goto()` to such an address no longer fails with `net::ERR_ABORTED`.
