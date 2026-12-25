@@ -97,6 +97,8 @@ async function cancelInFlight(current) {
 }
 // What a call the client cancelled resolves with; such a call gets no reply.
 const CANCELLED = Symbol("cancelled");
+// Marks a settle reply produced by an unexpected worker exit (already restarted by worker.on("exit")).
+const CRASHED = Symbol("crashed");
 
 // Mouse buttons and keys the REPL's code holds pressed. A worker replaced in the middle of a long press
 // would leave them down in the page; the host releases them.
@@ -160,6 +162,7 @@ class ReplHost {
     this.pending = new Map();
     this.runId = null; // request id of the js call the worker is running
     this.relayedGeneration = 0; // the generation of the latest browser call relayed
+    this.lastExitCancel = Promise.resolve(true); // confirmation of cancelInFlight from the latest unexpected worker exit
     this.pressed = new PressedInput();
     onBrowserEvent((event) => {
       guardFocus(event);
@@ -182,7 +185,7 @@ class ReplHost {
         this.relay(worker, this.generation, message).catch(logFailure("Relaying a browser call"));
         return;
       }
-      this.pending.get(message.id)?.(message.result);
+      this.pending.get(message.id)?.resolve(message.result);
       this.pending.delete(message.id);
     });
     worker.on("error", (error) => {
@@ -193,14 +196,23 @@ class ReplHost {
     worker.on("exit", () => {
       if (worker !== this.worker) return;
       const reason = failure?.message ?? "it exited";
-      const settle = [...this.pending.values()];
+      const entries = [...this.pending.values()];
       this.pending.clear();
+      // Cancel request timeouts immediately so cancelInFlight (up to 3 s) never races settle's 2 s wait.
+      for (const entry of entries) entry.stopTimer();
       const held = this.pressed.take();
       this.start();
-      cancelInFlight(this.generation).then((confirmed) => {
+      const cancelled = (this.lastExitCancel = cancelInFlight(this.generation).then((confirmed) => {
         releaseInput(held);
-        for (const resolve of settle) {
-          resolve({ content: [{ type: "text", text: `The REPL crashed (${reason}) and was started again; ${confirmed ? REQUESTS_CANCELLED : REQUESTS_UNCONFIRMED}. ${STATE_LOST}.` }], isError: true });
+        return confirmed;
+      }));
+      cancelled.then((confirmed) => {
+        for (const entry of entries) {
+          if (entry.type === "run") {
+            entry.resolve({ content: [{ type: "text", text: `The REPL crashed (${reason}) and was started again; ${confirmed ? REQUESTS_CANCELLED : REQUESTS_UNCONFIRMED}. ${STATE_LOST}.` }], isError: true });
+          } else {
+            entry.resolve({ [CRASHED]: true, confirmed });
+          }
         }
       }, logFailure("Cancelling the browser requests of a crashed REPL"));
     });
@@ -232,6 +244,7 @@ class ReplHost {
   // Resolves with whether the extension confirmed that.
   async restart() {
     const old = this.worker;
+    for (const entry of this.pending.values()) entry.stopTimer();
     this.pending.clear();
     const held = this.pressed.take();
     this.start();
@@ -245,9 +258,13 @@ class ReplHost {
     const id = this.nextId++;
     return new Promise((resolve) => {
       const timer = waitMs ? setTimeout(() => (this.pending.delete(id), resolve(undefined)), waitMs) : undefined;
-      this.pending.set(id, (result) => {
-        clearTimeout(timer);
-        resolve(result);
+      this.pending.set(id, {
+        type: message.type,
+        stopTimer: () => clearTimeout(timer),
+        resolve: (result) => {
+          clearTimeout(timer);
+          resolve(result);
+        },
       });
       if (message.type === "run") this.runId = id;
       this.worker.postMessage({ ...message, id });
@@ -259,11 +276,15 @@ class ReplHost {
   // nothing of it reaches the browser anymore.
   async run(code, timeoutMs) {
     // `replyBy` is when this call stops waiting less the grace; the worker's own waits end by then.
+    const worker = this.worker;
     const result = await this.request({ type: "run", code, timeoutMs, replyBy: Date.now() + timeoutMs }, timeoutMs + TERMINATE_GRACE_MS);
     this.runId = null;
-    if (result === CANCELLED) return { cancelled: await this.stop() };
+    if (result === CANCELLED) {
+      const stopped = this.worker === worker ? await this.stop() : { confirmed: await this.lastExitCancel, kept: false };
+      return { cancelled: stopped };
+    }
     if (result !== undefined && !result.timedOut) return result;
-    const stopped = await this.stop();
+    const stopped = this.worker === worker ? await this.stop() : { confirmed: await this.lastExitCancel, kept: false };
     const content = result?.content ?? [{ type: "text", text: `Execution timed out after ${timeoutMs} ms` }];
     return { content: [...content, { type: "text", text: stoppedNote("The call timed out.", stopped) }], isError: true };
   }
@@ -276,9 +297,9 @@ class ReplHost {
 
   // Ends the js call that is running, if any, without waiting for its code.
   cancelRun() {
-    const settle = this.pending.get(this.runId);
+    const entry = this.pending.get(this.runId);
     this.pending.delete(this.runId);
-    settle?.(CANCELLED);
+    entry?.resolve(CANCELLED);
   }
 
   async reset() {
@@ -292,7 +313,9 @@ class ReplHost {
   // whether the worker was kept.
   /** @param {{ type: "stop" | "reset" }} message @returns {Promise<Stopped>} */
   async settle(message) {
-    if ((await this.request(message, RESET_WAIT_MS)) === undefined) return { confirmed: await this.restart(), kept: false };
+    const reply = await this.request(message, RESET_WAIT_MS);
+    if (reply === undefined) return { confirmed: await this.restart(), kept: false };
+    if (reply && typeof reply === "object" && CRASHED in reply) return { confirmed: reply.confirmed, kept: false };
     const used = this.relayedGeneration === this.generation;
     const held = this.pressed.take();
     ++this.generation;

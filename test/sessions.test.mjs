@@ -461,3 +461,22 @@ test("a client that reconnects with its session keeps its tabs and opens more", 
     await hub.close();
   }
 });
+
+test("closing a window removes its agent group entry from agentState.windowGroups", async () => {
+  const s = await env.session();
+  try {
+    await s.js(`const m = await (await cua.getBrowser()).capabilities.get("management"); const win = await m.windows.create({ url: ${JSON.stringify(url("/page?win-group"))} });`);
+    const winId = await json(s, "win.id");
+    await until(
+      () => env.inPopup(`chrome.storage.local.get("agentState").then(({ agentState }) => (${winId} in (agentState?.windowGroups ?? {})))`),
+      { message: "the new window's agent group to be recorded" },
+    );
+    await s.js(`await m.windows.remove(${winId});`);
+    await until(
+      () => env.inPopup(`chrome.storage.local.get("agentState").then(({ agentState }) => !(${winId} in (agentState?.windowGroups ?? {})))`),
+      { message: "the closed window's agent group entry to be cleaned up" },
+    );
+  } finally {
+    await s.close();
+  }
+});

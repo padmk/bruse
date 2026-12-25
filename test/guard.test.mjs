@@ -75,6 +75,7 @@ test("raw Network and Page commands pass only by name", async () => {
   }
   // A domain that is listed whole still passes, a domain that is not stays refused.
   assert.equal((await client.call("cdp", { tabId, method: "Runtime.evaluate", params: { expression: "1 + 1", returnByValue: true } })).result.value, 2);
+  await assert.rejects(client.call("cdp", { tabId, method: "Runtime.evaluate", params: [] }), /takes its parameters as an object/);
   await assert.rejects(client.call("cdp", { tabId, method: "Storage.getCookies", params: {} }), refused);
   await client.call("tabs.close", { tabId }).catch(ignore("cleanup: the environment closes its browser anyway"));
 });

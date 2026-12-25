@@ -10,8 +10,8 @@ import { agentTabs, createAgentTab, createAgentTabs, endSession, noteRearranged,
 import { finishHandoff, markTab, nameTab, requestHandoff } from "./tab-metadata.js";
 import { tabsOpenedByWindowCreate } from "./created-tabs.js";
 import { checkPageUrl, checkRequest, checkTab } from "./guard.js";
-import { beginRequest, cancelSessionRequests } from "./requests.js";
-import { reconnectHub, sendToHub, startHubConnection } from "./hub-connection.js";
+import { CANCELLED_ERROR, beginRequest, cancelSessionRequests } from "./requests.js";
+import { markHubAuthenticated, reconnectHub, sendToHub, startHubConnection } from "./hub-connection.js";
 import { isRecord } from "./record.js";
 import { LOAD_PAGE_HINT, PAIRING_HOST, MANAGEMENT_METHODS, actsOn, extensionBuild, ignore, isPressInput, isSessionId, logFailure, methodRules } from "./shared.js";
 
@@ -93,19 +93,35 @@ async function requirePermission(permission, what) {
 // Resolves with whether the tab finished loading; slow pages are returned as they are after the timeout.
 // A page that opens a JavaScript dialog loads nothing until the dialog is answered (a page asking whether
 // to leave holds the navigation back), so the wait ends there. It also ends when the tab closes (as one
-// whose address turns out to be a download does) or its page crashes.
-// With `request` the wait also ends once the page can be used though it is still loading (see isUsable).
-/** @param {number} tabId @param {number} [timeoutMs] @param {AgentRequest} [request] @returns {Promise<LoadEnd>} */
-function waitForLoad(tabId, timeoutMs = LOAD_TIMEOUT_MS, request) {
-  return new Promise((resolve) => {
-    /** @param {LoadEnd} end */
-    const done = (end) => {
+// whose address turns out to be a download does), its page crashes, or `request` is cancelled.
+// With `usable` the wait also ends once the page can be used though it is still loading (see isUsable).
+/** @param {number} tabId @param {number} [timeoutMs] @param {AgentRequest} [request] @param {{ usable?: boolean }} [options] @returns {Promise<LoadEnd>} */
+function waitForLoad(tabId, timeoutMs = LOAD_TIMEOUT_MS, request, { usable = false } = {}) {
+  if (request?.signal.aborted) return Promise.reject(new Error(CANCELLED_ERROR));
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let usableTimer;
+    const cleanup = () => {
       clearTimeout(timer);
-      clearInterval(usableTimer);
+      clearTimeout(usableTimer);
       chrome.tabs.onUpdated.removeListener(listener);
       chrome.tabs.onRemoved.removeListener(onRemoved);
+      request?.signal.removeEventListener("abort", onAbort);
       stopCdpWatch();
+    };
+    /** @param {LoadEnd} end */
+    const done = (end) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       resolve(end);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(CANCELLED_ERROR));
     };
     const stopCdpWatch = onCdpEvent((id, method, _params, source) => {
       if (id !== tabId) return;
@@ -119,11 +135,17 @@ function waitForLoad(tabId, timeoutMs = LOAD_TIMEOUT_MS, request) {
     /** @param {number} id */
     const onRemoved = (id) => id === tabId && done({ loaded: false, reason: "closed" });
     const timer = setTimeout(() => done({ loaded: false, reason: "timeout" }), timeoutMs);
-    const usableTimer = request && setInterval(() => {
-      isUsable(tabId, request).then((usable) => usable && done({ loaded: true }), ignore("a page that cannot be asked is waited for"));
-    }, USABLE_CHECK_MS);
+    const scheduleUsable = () => {
+      if (!usable || !request || settled) return;
+      usableTimer = setTimeout(() => {
+        if (settled) return;
+        isUsable(tabId, request).then((ready) => (ready ? done({ loaded: true }) : scheduleUsable()), () => scheduleUsable());
+      }, USABLE_CHECK_MS);
+    };
+    request?.signal.addEventListener("abort", onAbort, { once: true });
     chrome.tabs.onUpdated.addListener(listener);
     chrome.tabs.onRemoved.addListener(onRemoved);
+    scheduleUsable();
     if (openDialog(tabId)) return done({ loaded: false, reason: "dialog" });
     chrome.tabs.get(tabId).then((tab) => tab.status === "complete" && done({ loaded: true }), () => done({ loaded: false, reason: "closed" }));
   });
@@ -313,7 +335,7 @@ const handlers = {
     // Attached first, so that a dialog the page opens while loading ends the wait and can be answered, and the
     // page's requests are known from the start.
     if (url) await cdp(tabId, "Network.enable", {}, undefined, undefined, request).catch(ignore("a page the debugger cannot attach to loads as it is"));
-    if (url) await waitForLoad(tabId, undefined, request);
+    if (url) await waitForLoad(tabId, undefined, request, { usable: true });
     const opened = await chrome.tabs.get(tabId).catch(() => null);
     // The browser closes a new tab whose address turns out to be a file to download.
     if (!opened) throw new Error(`The tab opened for ${url} closed right away, as the browser does when an address is a file, which it downloads instead of showing. ${DOWNLOAD_HINT}`);
@@ -335,7 +357,7 @@ const handlers = {
       if (errorText && /^data:/i.test(url)) throw new Error(`Navigation to a data: address failed (${errorText}): the browser opens such an address only in a new tab. Use cua.createBrowserTab("1", url) instead.`);
       if (errorText) throw new Error(`Navigation to ${url} failed: ${errorText}`);
     }
-    await waitForLoad(tabId, undefined, request);
+    await waitForLoad(tabId, undefined, request, { usable: true });
     return reportTab(await chrome.tabs.get(tabId), request);
   },
 
@@ -360,11 +382,11 @@ const handlers = {
       await cdp(tabId, "Page.navigateToHistoryEntry", { entryId }, undefined, undefined, request);
       await historyStepBegun(tabId, entryId);
     }
-    await waitForLoad(tabId, undefined, request);
+    await waitForLoad(tabId, undefined, request, { usable: true });
     return reportTab(await chrome.tabs.get(tabId), request);
   },
 
-  "tabs.waitForLoad": ({ tabId, timeoutMs, usable }, request) => waitForLoad(tabId, timeoutMs, usable ? request : undefined),
+  "tabs.waitForLoad": ({ tabId, timeoutMs, usable }, request) => waitForLoad(tabId, timeoutMs, request, { usable: Boolean(usable) }),
 
   "tabs.close": async ({ tabId }, request) => {
     await closeTab(tabId, { check: closeCheck(request, tabId) });
@@ -436,7 +458,8 @@ const handlers = {
     /** @param {number} groupId */
     const members = async (groupId) => (await chrome.tabs.query({ groupId })).map(idOf);
     const movesGroup = namespace === "tabGroups" && method === "move";
-    const unmoved = await tabsNotMoved([...needs.rearrange, ...(movesGroup ? await members(needs.groups[0]) : [])]);
+    const toCheck = movesGroup ? [...needs.rearrange, ...(await members(needs.groups[0]))] : needs.rearrange;
+    const unmoved = toCheck.length ? await tabsNotMoved(toCheck) : new Set();
     const result = await (own ? own(request, call, gate) : gate().then(() => managementCall(namespace, method)(...call)));
     // A group moved to another window may get a new ID there.
     const moved = movesGroup && isRecord(result) && typeof result.id === "number" ? await members(result.id) : [];
@@ -955,14 +978,18 @@ async function handle(gen, text) {
     if (reply.type === "pairing-failed") updateConnection(false, reply.reason);
     return JSON.stringify(reply);
   }
-  if (message.type === "busy" && hub.expectedBusyMac && message.mac === hub.expectedBusyMac) {
+  if (!hub.verified && message.type === "busy" && hub.expectedBusyMac && message.mac === hub.expectedBusyMac) {
     hub.busy = true;
     updateConnection(false, "busy");
     return null;
   }
-  if (message.type === "auth-ok") {
+  if (!hub.verified && message.type === "auth-ok") {
     const valid = Boolean(hub.expectedHubMac) && message.mac === hub.expectedHubMac;
+    hub.expectedHubMac = null;
+    hub.expectedBusyMac = null;
     updateConnection(valid, valid ? "idle" : "failed");
+    if (valid) markHubAuthenticated(gen);
+    else reconnectHub(gen);
     return null;
   }
   const { id, method } = message;

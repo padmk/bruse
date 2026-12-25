@@ -5,7 +5,7 @@
 // While the user has paused agents no session's tabs close: a session that ends then keeps its tabs
 // until the user resumes, so the user can look at what was done.
 
-import { loadAgentState as load, saveAgentState as save, userTookTab } from "./agent-state.js";
+import { isKeptMark as isKept, loadAgentState as load, saveAgentState as save, userTookTab } from "./agent-state.js";
 import { anyoneMayAccess } from "./access.js";
 import { closeTab, detach, forgetEmulation, onAgentPress, onCdpEvent, sinceAgentInput } from "./cdp.js";
 import { PAUSED_ERROR, isPaused, onPausedChange } from "./pause.js";
@@ -20,13 +20,6 @@ import { AGENT_INPUT_WINDOW_MS, FRONT_INPUT_WINDOW_MS, ignore, logFailure } from
 
 const GROUP_TITLE = chrome.runtime.getManifest().name;
 const GROUP_COLOR = "grey";
-// Marked tabs survive session cleanup: deliverables are results for the user, handoffs wait for later work.
-const KEPT_MARKS = new Set(["deliverable", "handoff"]);
-
-/** @param {string | null | undefined} mark */
-function isKept(mark) {
-  return mark != null && KEPT_MARKS.has(mark);
-}
 
 /** @param {unknown} error */
 function errorMessage(error) {
@@ -69,6 +62,30 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     delete state.tabs[tabId];
     await save(state);
   }).catch(logFailure("Forgetting a closed agent tab"));
+});
+
+chrome.windows.onRemoved.addListener((windowId) => {
+  lastActive.delete(windowId);
+  currentActive.delete(windowId);
+  serialized(async () => {
+    const state = await load();
+    if (!(windowId in state.windowGroups)) return;
+    delete state.windowGroups[windowId];
+    await save(state);
+  }).catch(logFailure("Forgetting the agent tab group of a closed window"));
+});
+
+chrome.tabGroups.onRemoved.addListener((group) => {
+  serialized(async () => {
+    const state = await load();
+    let changed = false;
+    for (const [windowId, groupId] of Object.entries(state.windowGroups)) {
+      if (groupId !== group.id) continue;
+      delete state.windowGroups[windowId];
+      changed = true;
+    }
+    if (changed) await save(state);
+  }).catch(logFailure("Forgetting a removed agent tab group"));
 });
 
 // Tabs that pages open (target=_blank links, window.open, also with noopener) are reported by the
@@ -186,9 +203,21 @@ export function rememberedOwner(tabId) {
   return openedFor.get(tabId) ?? null;
 }
 
+/** @type {Map<number, ReturnType<typeof setTimeout>>} */
+const removedTabTimers = new Map();
+
+/** @param {number} tabId */
+function forgetRemovedTabLater(tabId) {
+  clearTimeout(removedTabTimers.get(tabId));
+  removedTabTimers.set(tabId, setTimeout(() => {
+    removedTabTimers.delete(tabId);
+    agentAncestorsOf.delete(tabId);
+    openedFor.delete(tabId);
+  }, REMOVED_TAB_MEMORY_MS));
+}
+
 chrome.tabs.onRemoved.addListener((tabId) => {
-  setTimeout(() => agentAncestorsOf.delete(tabId), REMOVED_TAB_MEMORY_MS);
-  setTimeout(() => openedFor.delete(tabId), REMOVED_TAB_MEMORY_MS);
+  forgetRemovedTabLater(tabId);
   pageOpens.delete(tabId);
   inputSessions.delete(tabId);
   newTabClicks.delete(tabId);
@@ -230,17 +259,29 @@ async function recordOpenedTab({ sourceTabId, tabId, url }) {
   const owned = byAgent
     ? await serialized(async () => {
         const state = await load();
+        const open = await chrome.tabs.get(tabId).then(() => true, () => false);
+        if (!open) openedAt.delete(tabId);
         const sessionId = reportedSession;
-        if (!sessionId || state.tabs[tabId]) return null;
+        if (!sessionId || state.tabs[tabId]) {
+          if (!open) forgetRemovedTabLater(tabId);
+          return null;
+        }
         // The session may have ended while the opening was judged; its new tab goes the way of a tab
         // still being created then (see groupAgentTabsNow).
         if (endedSessions.has(sessionId)) {
-          await closeTabsOfEndedSession(state, sessionId, [tabId]);
+          if (open) await closeTabsOfEndedSession(state, sessionId, [tabId]);
+          else forgetRemovedTabLater(tabId);
+          return null;
+        }
+        openedFor.set(tabId, sessionId);
+        // A popup that turned into a download may already have closed before its opening was judged:
+        // keep its remembered owner briefly for download attribution without saving a ghost tab entry.
+        if (!open) {
+          forgetRemovedTabLater(tabId);
           return null;
         }
         state.tabs[tabId] = { sessionId, mark: null };
         keepLoaded(tabId);
-        openedFor.set(tabId, sessionId);
         await save(state);
         return { sessionId };
       })
@@ -377,6 +418,7 @@ async function placed(state, tabIds, groupId) {
  * @returns {Promise<Set<number>>}
  */
 export async function tabsNotMoved(tabIds) {
+  if (!tabIds.length) return new Set();
   const { tabs } = await load();
   const unmoved = await Promise.all(tabIds.map(async (tabId) => tabs[tabId]?.groupId === undefined || (await chrome.tabs.get(tabId).catch(() => null))?.groupId === tabs[tabId].groupId));
   return new Set(tabIds.filter((_, index) => unmoved[index]));
@@ -389,11 +431,15 @@ export async function tabsNotMoved(tabIds) {
 export function noteRearranged(tabIds) {
   return serialized(async () => {
     const state = await load();
+    let changed = false;
     for (const tabId of tabIds) {
       const tab = await chrome.tabs.get(tabId).catch(() => null);
-      if (tab && state.tabs[tabId]) state.tabs[tabId].groupId = tab.groupId;
+      if (tab && state.tabs[tabId] && state.tabs[tabId].groupId !== tab.groupId) {
+        state.tabs[tabId].groupId = tab.groupId;
+        changed = true;
+      }
     }
-    await save(state);
+    if (changed) await save(state);
   });
 }
 

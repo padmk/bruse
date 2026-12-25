@@ -6,6 +6,8 @@ import { setMaxListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { finished } from "node:stream";
+import { ReadableStream as WebReadableStream } from "node:stream/web";
 import { fileURLToPath } from "node:url";
 import { inspect, types } from "node:util";
 import vm from "node:vm";
@@ -162,6 +164,8 @@ function stoppableFetch(input, init) {
     fetch(input, options).then(
       (response) => {
         received = new WeakRef(response);
+        if (response.body instanceof WebReadableStream) finished(response.body, unwatch);
+        else unwatch();
         if (!silent()) resolve(response);
       },
       (error) => {
@@ -198,21 +202,31 @@ export class Repl {
     this.cuaSession = createCua();
     // Timers the code scheduled, cleared on reset so that leftover callbacks never run.
     const timers = (this.timers = new Map());
+    // Inert timer handle returned when a stopped running call schedules a timer; avoids registering
+    // real timers that will never fire while keeping clearTimeout/unref calls safe.
+    const inertTimer = Object.freeze({
+      ref() { return this; },
+      unref() { return this; },
+      refresh() { return this; },
+      hasRef() { return false; },
+      [Symbol.toPrimitive]() { return 0; },
+    });
     // A stopped call's code runs no timer callback anymore, which also ends its sleeps for good (but see Cell).
-    const track = (start, stop, once) => (callback, ms, ...args) => {
+    const track = (start, stop, once) => (callback, ...args) => {
       const cell = currentCell.getStore();
+      if (cell?.stopped && !cell.ended) return inertTimer;
       const handle = start((...callbackArgs) => {
         const over = cell?.stopped && !mayHear(cell);
         if (once || over) timers.delete(handle);
         if (over) return stop(handle);
         return callback(...callbackArgs);
-      }, ms, ...args);
+      }, ...args);
       timers.set(handle, () => stop(handle));
       return handle;
     };
     const untrack = (stop) => (handle) => {
       timers.delete(handle);
-      stop(handle);
+      if (handle !== inertTimer) stop(handle);
     };
     this.items = null;
     let context;

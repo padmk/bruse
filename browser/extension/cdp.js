@@ -61,6 +61,8 @@ export async function hasNoPage(tabId) {
  * @property {number} loggedUntil Messages up to this time are recorded already (see resting)
  * @property {Map<string, { params: CommandParams, sessionId: string | null }>} overrides The agents' emulation
  *   settings by command, each with the agent session that made it (see resting)
+ * @property {number} activeCommands Commands currently running in executeWithDialog
+ * @property {boolean} pendingLeave Whether forgetEmulation deferred leaving until commands and dialogs finish
  * @property {number} attachedAt
  * @property {number | null} networkActivityAt
  */
@@ -86,13 +88,25 @@ const SETTING_RESETS = new Map([
   ["DeviceMetricsOverride", ["Emulation.clearDeviceMetricsOverride"]],
   ["GeolocationOverride", ["Emulation.clearGeolocationOverride"]],
   ["IdleOverride", ["Emulation.clearIdleOverride"]],
+  ["DevicePostureOverride", ["Emulation.clearDevicePostureOverride"]],
+  ["DisplayFeaturesOverride", ["Emulation.clearDisplayFeaturesOverride"]],
   ["EmulatedMedia", ["Emulation.setEmulatedMedia", { media: "", features: [] }]],
   ["EmulatedVisionDeficiency", ["Emulation.setEmulatedVisionDeficiency", { type: "none" }]],
   ["CPUThrottlingRate", ["Emulation.setCPUThrottlingRate", { rate: 1 }]],
   ["TouchEmulationEnabled", ["Emulation.setTouchEmulationEnabled", { enabled: false }]],
   ["ScriptExecutionDisabled", ["Emulation.setScriptExecutionDisabled", { value: false }]],
+  // Emulation.resetPageScaleFactor leaves setPageScaleFactor in place in Chrome, so reset via factor 1.
   ["PageScaleFactor", ["Emulation.setPageScaleFactor", { pageScaleFactor: 1 }]],
   ["FocusEmulationEnabled", ["Emulation.setFocusEmulationEnabled", { enabled: true }]],
+  ["TimezoneOverride", ["Emulation.setTimezoneOverride", { timezoneId: "" }]],
+  ["LocaleOverride", ["Emulation.setLocaleOverride", { locale: "" }]],
+  ["DefaultBackgroundColorOverride", ["Emulation.setDefaultBackgroundColorOverride", {}]],
+  ["AutoDarkModeOverride", ["Emulation.setAutoDarkModeOverride", {}]],
+  ["ScrollbarsHidden", ["Emulation.setScrollbarsHidden", { hidden: false }]],
+  ["DocumentCookieDisabled", ["Emulation.setDocumentCookieDisabled", { disabled: false }]],
+  ["EmitTouchEventsForMouse", ["Emulation.setEmitTouchEventsForMouse", { enabled: false }]],
+  ["DisabledImageTypes", ["Emulation.setDisabledImageTypes", { imageTypes: [] }]],
+  ["DataSaverOverride", ["Emulation.setDataSaverOverride", {}]],
 ]);
 
 /**
@@ -110,13 +124,33 @@ export async function forgetEmulation(sessionId) {
   for (const tab of resting.values()) forget(tab);
   await Promise.all([...sessions].map(async ([tabId, session]) => {
     const settings = forget(session);
+    if (!settings.length) return;
+    // Pausing detaches every tab and drops resting state; skip sending resets to a paused tab.
+    if (await isPaused()) return;
+    if (sessions.get(tabId) !== session) return;
     for (const setting of settings) {
+      // Another session may have set this override again while isPaused() was checked.
+      if (session.overrides.has(`Emulation.set${setting}`)) continue;
       const [method, params] = SETTING_RESETS.get(setting) ?? [];
       if (method) rawSend(tabId, method, params).catch(ignore("a tab that closed or detached has no settings left, and one behind a dialog takes the command later"));
     }
+    const needsDetach = settings.some((setting) => !SETTING_RESETS.has(setting) && !session.overrides.has(`Emulation.set${setting}`));
+    if (!needsDetach || sessions.get(tabId) !== session) return;
+    // Defer leaving while a dialog is open or another session's command is running so neither is cut off.
+    if (session.dialog || session.activeCommands > 0) {
+      session.pendingLeave = true;
+      return;
+    }
     // The next command attaches again, with the settings of the other sessions.
-    if (settings.some((setting) => !SETTING_RESETS.has(setting)) && sessions.get(tabId) === session) await leave(tabId, session);
+    await leave(tabId, session);
   }));
+}
+
+/** @param {number} tabId @param {DebuggerSession} session */
+function maybeLeaveDeferred(tabId, session) {
+  if (!session.pendingLeave || session.dialog || session.activeCommands > 0 || sessions.get(tabId) !== session) return;
+  session.pendingLeave = false;
+  leave(tabId, session).catch(ignore("detach catches its own failures"));
 }
 
 // Detaches from a tab that keeps its records (see resting).
@@ -220,6 +254,7 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId: source }, name, data) =
     for (const resolve of session.dialogWaiters.splice(0)) resolve();
   } else if (method === "Page.javascriptDialogClosed") {
     session.dialog = null;
+    maybeLeaveDeferred(tabId, session);
   } else if (method === "Inspector.targetCrashed" && !source) {
     // The tab's renderer is gone: commands in flight end now, and the session, whose state described the
     // lost page, ends with it. The next command attaches anew once the tab has a page again.
@@ -295,7 +330,7 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
   (async () => {
     const now = Date.now();
     for (const [tabId, session] of sessions) {
-      if (now - session.lastUsed <= IDLE_DETACH_MS || session.dialog) continue;
+      if (now - session.lastUsed <= IDLE_DETACH_MS || session.dialog || session.activeCommands > 0) continue;
       await leave(tabId, session);
     }
   })().catch(ignore("detach catches its own failures"));
@@ -426,7 +461,7 @@ async function attachNow(tabId) {
     reattached = true;
   }
   /** @type {DebuggerSession} */
-  const session = { lastUsed: Date.now(), dialog: null, console: [], dialogWaiters: [], crashWaiters: [], pageContexts: new Map(), frames: new Map(), requests: [], inflight: new Map(), loggedUntil: 0, overrides: new Map(), ...resting.get(tabId), lastLogAt: resting.get(tabId)?.loggedUntil ?? 0, attachedAt: Date.now(), networkActivityAt: null };
+  const session = { lastUsed: Date.now(), dialog: null, console: [], dialogWaiters: [], crashWaiters: [], pageContexts: new Map(), frames: new Map(), requests: [], inflight: new Map(), loggedUntil: 0, overrides: new Map(), ...resting.get(tabId), activeCommands: 0, pendingLeave: false, lastLogAt: resting.get(tabId)?.loggedUntil ?? 0, attachedAt: Date.now(), networkActivityAt: null };
   sessions.set(tabId, session);
   // A pause or a change of access that came while the attach was in flight found no session to detach;
   // one that comes from now on finds this one.
@@ -995,13 +1030,21 @@ async function sendChecked(tabId, session, method, params, sessionId, timeoutMs,
   // behind a dialog.
   if (isPressInput(method, params) && !session.dialog) notePress(tabId, caller, isNewTabClick(method, params));
   if (method === "Page.navigate" && caller !== EXTENSION_WORK) agentActedAt.set(tabId, Date.now());
-  const result = await executeWithDialog(tabId, session, method, params, sessionId, timeoutMs);
-  const [, action, setting] = /^Emulation\.(set|clear)(\w+)$/.exec(method) ?? [];
-  if (setting && !sessionId) {
-    if (action === "set") session.overrides.set(method, { params: params ?? {}, sessionId: "session" in caller ? caller.session : null });
-    else session.overrides.delete(`Emulation.set${setting}`);
+  session.activeCommands++;
+  try {
+    const result = await executeWithDialog(tabId, session, method, params, sessionId, timeoutMs);
+    const [, action, setting] = /^Emulation\.(set|clear|reset)(\w+)$/.exec(method) ?? [];
+    if (setting && !sessionId) {
+      // Chrome keeps the scale after Emulation.resetPageScaleFactor, so what takes it back is remembered.
+      const made = action === "set" ? params ?? {} : action === "reset" ? SETTING_RESETS.get(setting)?.[1] : undefined;
+      if (made) session.overrides.set(`Emulation.set${setting}`, { params: made, sessionId: "session" in caller ? caller.session : null });
+      else session.overrides.delete(`Emulation.set${setting}`);
+    }
+    return result;
+  } finally {
+    session.activeCommands--;
+    maybeLeaveDeferred(tabId, session);
   }
-  return result;
 }
 
 /** @param {DebuggerSession} session @param {string} method */

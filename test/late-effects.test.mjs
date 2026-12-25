@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { startEnvironment, tempDir, until } from "./harness.mjs";
+import { hubClient, startEnvironment, startSite, tempDir, until } from "./harness.mjs";
 import { ignore } from "../browser/extension/shared.js";
 
 // A js call that times out or is cancelled is stopped where it is. Browser requests it already sent
@@ -181,4 +181,43 @@ test("a press waiting for the front app when the REPL is reset never reaches the
   // Past the front app's 2 s limit, after which the press would go out.
   await new Promise((resolve) => setTimeout(resolve, 3_500));
   assert.ok(await tabTitled("Waiting press"), "the press never reached the page");
+});
+
+test("a cancelled tabs.waitForLoad ends at once for both usable and full waits", async (t) => {
+  const pending = [];
+  const site = await startSite({
+    "/slow": (_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.write("<title>Still loading</title><p>Loading</p>");
+      pending.push(res);
+    },
+  });
+  t.after(async () => {
+    for (const res of pending) res.destroy();
+    await site.close();
+  });
+  // Ensure the hub is running.
+  const s = await env.session();
+  t.after(() => s.close());
+  await s.js("await cua.getState();");
+  const client = await hubClient(env.port, env.stateDir);
+  t.after(() => client.close());
+  const { id: tabId } = await client.call("tabs.create", { url: "about:blank" });
+  // Start a navigation whose main document stays open so tabs.waitForLoad must wait.
+  await client.call("cdp", { tabId, method: "Page.navigate", params: { url: `${site.origin}/slow` } });
+  await until(() => pending.length > 0, { message: "the slow document request to start" });
+  for (const { usable, gen } of [
+    { usable: false, gen: 1 },
+    { usable: true, gen: 2 },
+  ]) {
+    const started = Date.now();
+    const waiting = client.call("tabs.waitForLoad", { tabId, timeoutMs: 20_000, usable }, { generation: gen }).then(
+      () => null,
+      (error) => error,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal((await client.call("session.cancel", { before: gen + 1 })).cancelled, 1, `usable=${usable}`);
+    assert.match(String((await waiting)?.message), /cancelled/, `usable=${usable}`);
+    assert.ok(Date.now() - started < 5_000, `tabs.waitForLoad(usable=${usable}) ended with cancel`);
+  }
 });

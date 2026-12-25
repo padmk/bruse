@@ -68,9 +68,16 @@ function connect(handlers) {
     return;
   }
   const current = () => connection?.phase === "socket" && connection.socket === socket;
-  enter({ phase: "socket", gen, socket, deadline: setTimeout(() => socket.readyState === WebSocket.CONNECTING && socket.close(), CONNECT_TIMEOUT_MS) });
+  const closeIfStalled = () => {
+    if (current()) socket.close();
+  };
+  enter({ phase: "socket", gen, socket, deadline: setTimeout(closeIfStalled, CONNECT_TIMEOUT_MS) });
   socket.addEventListener("open", () => {
-    if (current()) handlers.opened(gen);
+    if (!current() || connection?.phase !== "socket") return;
+    // Also bound how long an open connection may stay unauthenticated (cleared by markHubAuthenticated).
+    clearTimeout(connection.deadline);
+    connection.deadline = setTimeout(closeIfStalled, CONNECT_TIMEOUT_MS);
+    handlers.opened(gen);
   });
   socket.addEventListener("message", ({ data }) => {
     handlers
@@ -112,6 +119,12 @@ export function startHubConnection(handlers) {
 /** @param {number} gen @param {string} text */
 export function sendToHub(gen, text) {
   if (connection?.phase === "socket" && connection.gen === gen && connection.socket.readyState === WebSocket.OPEN) connection.socket.send(text);
+}
+
+// Clears the authentication deadline once the hub of generation `gen` has proved the pairing secret.
+/** @param {number} gen */
+export function markHubAuthenticated(gen) {
+  if (connection?.phase === "socket" && connection.gen === gen) clearTimeout(connection.deadline);
 }
 
 // Drops the connection of generation `gen`, if it is still the current one; a new one follows.

@@ -1,6 +1,7 @@
 // The stored record of agent sessions' tabs (see AgentState). sessions.js keeps it; this module only
 // reads and writes it, without listeners, so the popup can use it.
 
+import { isRecord } from "./record.js";
 import { isHandoffReason, isTabName } from "./shared.js";
 
 /** @typedef {import("./shared.js").AgentTabEntry} AgentTabEntry */
@@ -16,12 +17,10 @@ import { isHandoffReason, isTabName } from "./shared.js";
  *   back to their session, so that a later end closes them
  */
 
-/**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+// Marked tabs survive session cleanup: deliverables are results for the user, handoffs wait for later work.
+/** @param {string | null | undefined} mark */
+export function isKeptMark(mark) {
+  return mark === "deliverable" || mark === "handoff";
 }
 
 /**

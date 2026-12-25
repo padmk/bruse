@@ -152,20 +152,47 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId
   intercept(tabId);
 });
 
+const CLOSED_TAB_MEMORY_MS = 10_000;
 /** @type {Map<number, boolean>} */
 const agentOpened = new Map(); // tab id -> whether the agent opened it, once known
 /** @type {Map<number, number[]>} */
 const undecided = new Map(); // new tab id -> download ids that wait for that decision
+/** @type {Map<number, { popup: Popup, endedAt: number }>} */
+const pendingPopups = new Map(); // popup tab id -> fallback match waiting for onTabOpened
+/** @type {Set<number>} */
+const closedTabs = new Set(); // tabs that closed while their opening decision or fallback may still run
+/** @type {Map<number, ReturnType<typeof setTimeout>>} */
+const forgetTimers = new Map();
+
+/** @param {number} tabId */
+function forgetClosedTabLater(tabId) {
+  clearTimeout(forgetTimers.get(tabId));
+  forgetTimers.set(tabId, setTimeout(() => {
+    forgetTimers.delete(tabId);
+    closedTabs.delete(tabId);
+    agentOpened.delete(tabId);
+    undecided.delete(tabId);
+    pendingPopups.delete(tabId);
+  }, CLOSED_TAB_MEMORY_MS));
+}
+
 onTabOpened((openerTabId, tabId, url, byAgent) => {
   agentOpened.set(tabId, byAgent);
+  if (closedTabs.has(tabId)) forgetClosedTabLater(tabId);
   const held = undecided.get(tabId) ?? [];
   undecided.delete(tabId);
-  // The tab has its owner now; a tab still waited for may still turn into a file.
-  if (byAgent && refusedInterception.has(tabId) && waitingTab(tabId) !== null) enableInterception(tabId, true);
+  const deferredPopup = pendingPopups.get(tabId);
+  pendingPopups.delete(tabId);
+  // The tab has its owner now; a tab still open and waited for may still turn into a file.
+  if (byAgent && !closedTabs.has(tabId) && refusedInterception.has(tabId) && waitingTab(tabId) !== null) enableInterception(tabId, true);
   refusedInterception.delete(tabId);
-  if (byAgent) for (const downloadId of held) assign(downloadId, tabId).catch(logFailure("Assigning a download to the tab that opened it"));
+  if (byAgent) {
+    for (const downloadId of held) assign(downloadId, tabId).catch(logFailure("Assigning a download to the tab that opened it"));
+    if (deferredPopup) tryMatchPopup(tabId, deferredPopup.popup, deferredPopup.endedAt);
+  }
   if (!byAgent) {
     stopIntercepting(tabId);
+    popups.delete(tabId);
     for (let i = reports.length - 1; i >= 0; i--) if (reports[i].tabId === tabId) reports.splice(i, 1);
   }
 });
@@ -227,8 +254,23 @@ function referredBy(referrer, page) {
 function matchPopup(tabId, endedAt) {
   const popup = popups.get(tabId);
   popups.delete(tabId);
-  for (let i = endedPopups.length - 1; i >= 0; i--) if (Date.now() - endedPopups[i].endedAt > 3 * FALLBACK_MATCH_MS) endedPopups.splice(i, 1);
-  if (!popup || agentOpened.get(tabId) === false) return;
+  if (!popup) return;
+  if (!agentOpened.has(tabId)) {
+    pendingPopups.set(tabId, { popup, endedAt });
+    return;
+  }
+  if (agentOpened.get(tabId) !== true) return;
+  tryMatchPopup(tabId, popup, endedAt);
+}
+
+/**
+ * @param {number} tabId
+ * @param {Popup} popup
+ * @param {number} endedAt when the popup's navigation ended
+ */
+function tryMatchPopup(tabId, popup, endedAt) {
+  expire(unpairedItems);
+  for (let i = endedPopups.length - 1; i >= 0; i--) if (Date.now() - endedPopups[i].endedAt > CLOSED_TAB_MEMORY_MS) endedPopups.splice(i, 1);
   // The download was asked for by the page that opened the popup.
   const items = unpairedItems.filter(
     (item) => item.urls.includes(popup.url) && item.at >= popup.at && Math.abs(item.at - endedAt) < FALLBACK_MATCH_MS && referredBy(item.referrer, popup.referrer),
@@ -248,8 +290,10 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   clearTimeout(intercepting.get(tabId));
   intercepting.delete(tabId);
   refusedInterception.delete(tabId);
-  agentOpened.delete(tabId);
-  undecided.delete(tabId);
+  // Keep `agentOpened` and `undecided` briefly after close: a popup that turns into a download can close
+  // before onTabOpened finishes judging it or before matchPopup runs.
+  closedTabs.add(tabId);
+  forgetClosedTabLater(tabId);
 });
 
 /**

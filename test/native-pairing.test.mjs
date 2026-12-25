@@ -320,3 +320,63 @@ test("a second profile waits without relaunching the host and takes over after d
     assert.equal(readFileSync(calls, "utf8"), "x");
   } finally { await session?.close(); await second?.close(); await first?.close(); copy.remove(); }
 });
+
+test("an invalid auth-ok closes the connection and retries instead of staying open", { timeout: 60_000 }, async () => {
+  const port = await freePort();
+  const copy = browserCopy(port);
+  const stateDir = join(copy.dir, "state");
+  const { acceptUpgrade } = await import(join(copy.browserDir, "mcp", "websocket.mjs"));
+  const server = http.createServer();
+  const peers = [];
+  let closed = 0;
+  server.on("upgrade", (req, socket) => {
+    const peer = acceptUpgrade(req, socket);
+    peers.push(peer);
+    peer.on("close", () => closed++);
+    peer.on("message", (text) => {
+      if (JSON.parse(text).type === "auth") peer.send(JSON.stringify({ type: "auth-ok", mac: "0".repeat(64) }));
+    });
+    peer.send(JSON.stringify({ type: "challenge", nonce: "a".repeat(64) }));
+  });
+  server.listen(port, "127.0.0.1");
+  await once(server, "listening");
+  let browser;
+  try {
+    browser = await launchBrowser(copy.extensionDir, { pairing: { browserDir: copy.browserDir, stateDir } });
+    await until(() => closed >= 1 && peers.length >= 2, { message: "the extension to drop the failed connection and retry" });
+  } finally {
+    await browser?.close();
+    for (const peer of peers) peer.close();
+    await new Promise((resolve) => server.close(resolve));
+    copy.remove();
+  }
+});
+
+test("an open hub socket that never authenticates times out and reconnects", { timeout: 60_000 }, async () => {
+  const port = await freePort();
+  const copy = browserCopy(port);
+  const hubConnectionPath = join(copy.extensionDir, "hub-connection.js");
+  writeFileSync(hubConnectionPath, readFileSync(hubConnectionPath, "utf8").replace("CONNECT_TIMEOUT_MS = 15_000", "CONNECT_TIMEOUT_MS = 1_000"));
+  const { acceptUpgrade } = await import(join(copy.browserDir, "mcp", "websocket.mjs"));
+  const server = http.createServer();
+  const peers = [];
+  let closed = 0;
+  server.on("upgrade", (req, socket) => {
+    const peer = acceptUpgrade(req, socket);
+    peers.push(peer);
+    peer.on("close", () => closed++);
+    // Accept the WebSocket upgrade but stay silent so the handshake never completes.
+  });
+  server.listen(port, "127.0.0.1");
+  await once(server, "listening");
+  let browser;
+  try {
+    browser = await launchBrowser(copy.extensionDir);
+    await until(() => closed >= 1 && peers.length >= 2, { message: "the stalled open connection to time out and retry" });
+  } finally {
+    await browser?.close();
+    for (const peer of peers) peer.close();
+    await new Promise((resolve) => server.close(resolve));
+    copy.remove();
+  }
+});

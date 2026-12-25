@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { onLines } from "../browser/mcp/lines.mjs";
 import { once } from "node:events";
+import http from "node:http";
+import { Worker } from "node:worker_threads";
+import { onLines } from "../browser/mcp/lines.mjs";
 
 async function server(t) {
   const child = spawn(process.execPath, ["browser/mcp/server.mjs"], { stdio: ["pipe", "pipe", "pipe"] });
@@ -161,4 +163,105 @@ test("a reset ends the browser call a running cell waits for", async (t) => {
   const after = await next((message) => message.id === 3, 5_000);
   assert.equal(after.result.content.map((item) => item.text).join("\n"), "after");
   assert.equal(messages.filter((message) => message.id === 1).length, 1, "the cell has one result");
+});
+
+test("completed fetch calls release their stop-signal listeners", async (t) => {
+  const srv = http.createServer((req, res) => {
+    if (req.url === "/empty") return res.writeHead(204).end();
+    res.writeHead(200, { "content-type": "text/plain" }).end("ok");
+  });
+  srv.listen(0, "127.0.0.1");
+  await once(srv, "listening");
+  t.after(() => new Promise((resolve) => srv.close(resolve)));
+  const address = srv.address();
+  assert.ok(address && typeof address === "object");
+  const origin = `http://127.0.0.1:${address.port}`;
+  const replUrl = new URL("../browser/mcp/repl.mjs", import.meta.url).href;
+  const worker = new Worker(
+    `import { getEventListeners } from "node:events";
+     import { parentPort, workerData } from "node:worker_threads";
+     const { Repl } = await import(workerData.replUrl);
+     const repl = new Repl();
+     const res = await repl.run(
+       \`for (let i = 0; i < 10; i++) {
+          const r = await fetch(\${JSON.stringify(workerData.origin + "/ok")});
+          if (await r.text() !== "ok") throw new Error("bad body");
+          const e = await fetch(\${JSON.stringify(workerData.origin + "/empty")});
+          if (e.status !== 204) throw new Error("bad status");
+        }\`,
+       10_000,
+     );
+     parentPort.postMessage({ isError: res.isError, listeners: getEventListeners(repl.life.controller.signal, "abort").length });`,
+    { eval: true, execArgv: [], workerData: { sessionId: "test-session", origin, replUrl } },
+  );
+  t.after(() => worker.terminate());
+  const [reply] = await once(worker, "message");
+  assert.equal(reply.isError, false);
+  assert.equal(reply.listeners, 0);
+});
+
+test("setImmediate forwards its own arguments and stopped running calls do not schedule real timers", async (t) => {
+  const replUrl = new URL("../browser/mcp/repl.mjs", import.meta.url).href;
+  const worker = new Worker(
+    `import { parentPort, workerData } from "node:worker_threads";
+     const { Repl } = await import(workerData.replUrl);
+     const repl = new Repl();
+     const argsRes = await repl.run(
+       \`const empty = await new Promise((resolve) => setImmediate((...args) => resolve(args)));
+        const pair = await new Promise((resolve) => setImmediate((a, b) => resolve([a, b]), "x", 2));
+        nodeRepl.write(JSON.stringify({ empty, pair }));\`,
+       5_000,
+     );
+     const running = repl.run(
+       \`globalThis.stoppedRan = 0;
+        await new Promise((resolve) => { globalThis.resumeStopped = resolve; });
+        const h = setTimeout(() => { globalThis.stoppedRan++; }, 10);
+        h.unref();
+        clearTimeout(h);
+        setTimeout(() => { globalThis.stoppedRan++; }, 10);\`,
+       10_000,
+     );
+     await new Promise((resolve) => setTimeout(resolve, 20));
+     repl.stop();
+     repl.context.resumeStopped();
+     await running;
+     const timersSize = repl.timers?.size ?? -1;
+     await new Promise((resolve) => setTimeout(resolve, 50));
+     parentPort.postMessage({
+       argsError: argsRes.isError,
+       args: JSON.parse(argsRes.content.map((item) => item.text).join("")),
+       timersSize,
+       stoppedRan: repl.context.stoppedRan,
+     });`,
+    { eval: true, execArgv: [], workerData: { sessionId: "test-session", replUrl } },
+  );
+  t.after(() => worker.terminate());
+  const [reply] = await once(worker, "message");
+  assert.equal(reply.argsError, false);
+  assert.deepEqual(reply.args, { empty: [], pair: ["x", 2] });
+  assert.equal(reply.timersSize, 0, "stopped running cell registered no real timer");
+  assert.equal(reply.stoppedRan, 0);
+});
+
+test("a worker crash during stop reports lost state instead of claiming variables are kept", async (t) => {
+  const client = await server(t);
+  await cell(
+    client,
+    `const alive = 42;
+     const { parentPort } = await import("node:worker_threads");
+     const send = parentPort.postMessage.bind(parentPort);
+     parentPort.postMessage = (message, ...rest) => {
+       if (message && message.result === null) process.exit(1);
+       return send(message, ...rest);
+     };`,
+  );
+  const { result } = await client.request("tools/call", {
+    name: "js",
+    arguments: { code: "await new Promise(() => {});", timeout_ms: 400 },
+  });
+  const text = result.content.map((item) => item.text).join("\n");
+  assert.equal(result.isError, true);
+  assert.match(text, /The REPL had to be restarted\. Its variables are gone/);
+  assert.doesNotMatch(text, /Variables and tabs from earlier calls are kept/);
+  assert.equal((await cell(client, "nodeRepl.write(typeof alive)")).trim(), "undefined");
 });

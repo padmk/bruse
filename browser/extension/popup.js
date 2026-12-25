@@ -4,7 +4,7 @@
 
 import { ALL_TABS, accessMode, setAccessMode, setShared, sharedTabs } from "./access.js";
 import { isPaused, onPausedChange, setPaused } from "./pause.js";
-import { handoffOrigin, loadAgentState, userTookTab, waitingHandoffs } from "./agent-state.js";
+import { handoffOrigin, isKeptMark, loadAgentState, userTookTab, waitingHandoffs } from "./agent-state.js";
 import { HANDOFF_REASONS, logFailure } from "./shared.js";
 
 // An element of popup.html, which has each one this script looks up.
@@ -42,7 +42,7 @@ async function closingCount() {
   const closing = await Promise.all(open.map(async ({ id }) => {
     if (id === undefined) return false;
     const entry = state.tabs[id];
-    return entry && state.pausedEnds.includes(entry.sessionId) && entry.mark !== "handoff" && entry.mark !== "deliverable" &&
+    return entry && state.pausedEnds.includes(entry.sessionId) && !isKeptMark(entry.mark) &&
       !await userTookTab(id, entry, state);
   }));
   return closing.filter(Boolean).length;

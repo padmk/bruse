@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { hubClient, lastJson, startEnvironment, startSite, until } from "./harness.mjs";
+import { ignore } from "../browser/extension/shared.js";
 
 let env,
   site,
@@ -87,6 +88,45 @@ test("blank attachment belongs to its opener", async () => {
     ),
   );
   assert.equal(readFileSync(path, "utf8"), `content ${count}`);
+});
+test("a blank attachment whose opening decision finishes after the tab closed still resolves and leaves no ghost tab", async (t) => {
+  await tab("delayedBlank");
+  const hold = await env.holdCall("chrome.storage.local.get", `args[0] === "agentState" && stack.includes("sessions.js")`, { timeoutMs: 15_000 });
+  t.after(() => hold.release().catch(ignore("cleanup: a release the test made already fails")));
+  const before = count;
+  const result = session.js(
+    `const waitDelayed = delayedBlank.playwright.waitForEvent("download", {timeoutMs: 15000}); await delayedBlank.playwright.getByRole("link", {name: "Blank"}).click(); nodeRepl.write(JSON.stringify(await (await waitDelayed).path()));`,
+  );
+  await hold.held();
+  // Let the popup finish turning into a download, close, and pass FALLBACK_MATCH_MS while recordOpenedTab is held.
+  await until(() => count > before, { message: "the blank attachment request" });
+  await new Promise((resolve) => setTimeout(resolve, 1_300));
+  await hold.release();
+  const path = lastJson(await result);
+  assert.equal(readFileSync(path, "utf8"), `content ${before + 1}`);
+  const ghostIds = await env.inPopup(`Promise.all([chrome.storage.local.get("agentState"), chrome.tabs.query({})]).then(([{ agentState }, tabs]) => { const open = new Set(tabs.map((tab) => String(tab.id))); return Object.keys(agentState?.tabs ?? {}).filter((id) => !open.has(id)); })`);
+  assert.deepEqual(ghostIds, [], "a popup that already closed leaves no ghost entry in agentState.tabs");
+});
+test("a user-clicked blank attachment popup is not given to an agent waiting on the shared tab", async () => {
+  const id = await sharedUserTab("userBlank");
+  const { cdp } = env.browser;
+  const address = `${site.origin}/?userBlank`;
+  const { targetId } = (await cdp.send("Target.getTargets")).targetInfos.find((info) => info.url === address);
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+  const point = lastJson(await session.js(`nodeRepl.write(JSON.stringify(await userBlank.evaluate(() => { const r = [...document.querySelectorAll("a")].find((a) => a.textContent === "Blank").getBoundingClientRect(); return { x: r.x + 5, y: r.y + 5 }; })));`));
+  await new Promise((resolve) => setTimeout(resolve, 1_300));
+  const waiting = session.js(`await (await userBlank.waitForEvent("download", { timeoutMs: 3000 })).path();`).then(
+    () => null,
+    (error) => error,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const before = count;
+  await cdp.send("Target.activateTarget", { targetId });
+  for (const type of ["mousePressed", "mouseReleased"]) await cdp.send("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 }, sessionId);
+  await until(() => count > before, { message: "the user's blank download" });
+  await cdp.send("Target.detachFromTarget", { sessionId });
+  assert.match(String((await waiting)?.message), /started no download/);
+  assert.ok(id > 0);
 });
 test("slow blank attachment belongs to its opener", async () => {
   await tab("slowBlank");

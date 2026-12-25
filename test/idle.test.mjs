@@ -110,3 +110,61 @@ test("the viewport of a session that ended does not come back in a shared tab", 
   assert.equal(lastJson(await second.js(`${bind} ${width}`)), original);
   await second.close();
 });
+
+test("resetPageScaleFactor clears the remembered override across idle detach", async () => {
+  await session.js(`const scaled = await cua.createBrowserTab("1", ${JSON.stringify(url("/other?scale"))}, { emit: false });
+    await scaled.cdpSender()("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
+    await scaled.cdpSender()("Emulation.resetPageScaleFactor", {});
+    await scaled.goto(${JSON.stringify(url("/other?scale2"))});`);
+  await detachIdleTabs();
+  const scale = lastJson(await session.js(`nodeRepl.write(JSON.stringify(await scaled.evaluate(() => visualViewport.scale)));`));
+  assert.equal(scale, 1);
+});
+
+test("a page scale the agent set and reset does not stay in a shared tab", async () => {
+  await env.browser.cdp.send("Target.createTarget", { url: url("/other?zoomed") });
+  const tabId = await until(() => env.inPopup(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === ${JSON.stringify(url("/other?zoomed"))})?.id ?? null)`), { message: "the shared tab" });
+  await env.share(tabId);
+  const bind = `const tab = await cua.getTab("${tabId}", { emit: false });`;
+  const scale = "nodeRepl.write(JSON.stringify(await tab.evaluate(() => visualViewport.scale)));";
+  const [first, second] = [await env.session(), await env.session()];
+  await first.js(`${bind} await tab.cdpSender()("Emulation.setPageScaleFactor", { pageScaleFactor: 2 }); await tab.cdpSender()("Emulation.resetPageScaleFactor", {});`);
+  await first.close();
+  await until(async () => lastJson(await second.js(`${bind} ${scale}`)) === 1, { timeoutMs: 5000, message: "the page scale of the ended session to go" });
+  await second.close();
+});
+
+test("an override without an explicit reset waits for running commands and dialogs before leaving", async () => {
+  await env.browser.cdp.send("Target.createTarget", { url: url("/other?ua") });
+  const tabId = await until(() => env.inPopup(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === ${JSON.stringify(url("/other?ua"))})?.id ?? null)`), { message: "the shared tab" });
+  await env.share(tabId);
+  const bind = `const tab = await cua.getTab("${tabId}", { emit: false });`;
+  const readUa = "nodeRepl.write(JSON.stringify(await tab.evaluate(() => navigator.userAgent)));";
+  const [first, second] = [await env.session(), await env.session()];
+  const originalUa = lastJson(await second.js(`${bind} ${readUa}`));
+  const customUa = "BruseTestAgent/1.0";
+  assert.equal(
+    lastJson(await first.js(`${bind} await tab.cdpSender()("Emulation.setUserAgentOverride", { userAgent: ${JSON.stringify(customUa)} }); ${readUa}`)),
+    customUa,
+  );
+  // Closing the first session while the second runs a command defers leaving until that command finishes.
+  const running = second.js(`nodeRepl.write(await tab.evaluate(async () => { await new Promise((resolve) => setTimeout(resolve, 1_000)); return "finished"; }));`);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  await first.close();
+  assert.match(await running, /finished/);
+  await until(async () => lastJson(await second.js(readUa)) === originalUa, { timeoutMs: 5_000, message: "the user-agent override to clear after the running command finishes" });
+  // Closing a session while a dialog is open defers leaving until the dialog closes, without losing the dialog.
+  const third = await env.session();
+  assert.equal(
+    lastJson(await third.js(`${bind} await tab.cdpSender()("Emulation.setUserAgentOverride", { userAgent: ${JSON.stringify(customUa)} }); ${readUa}`)),
+    customUa,
+  );
+  await second.js(`await tab.evaluate(() => { setTimeout(() => alert("Hold"), 0); });`);
+  await until(async () => (await second.js("nodeRepl.write(String(Boolean(await tab.getJsDialog())));")).includes("true"), { message: "the dialog" });
+  await third.close();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(lastJson(await second.js("nodeRepl.write(JSON.stringify((await tab.getJsDialog())?.message ?? null));")), "Hold");
+  await second.js("await (await tab.getJsDialog()).accept();");
+  await until(async () => lastJson(await second.js(readUa)) === originalUa, { timeoutMs: 5_000, message: "the user-agent override to clear after the dialog closes" });
+  await second.close();
+});
