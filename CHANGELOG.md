@@ -3,10 +3,10 @@
 ## Unreleased
 
 - **Brave no longer comes to the front when an agent's click, Enter or script leads to an address with tracking parameters.** With the filter list "Tracking URL blocker", for example, Brave cleans such an address and opens it anew, and for a navigation the user seems to have made it raises its window over the app they are typing in. Navigations an agent causes in Brave now go out without that sign. `goto()` to such an address no longer fails with `net::ERR_ABORTED`.
-- **A link that opens a new tab no longer brings the browser to the front.** The extension opens the address of a link an agent clicks (`target="_blank"`, or with Command, Ctrl or the middle button) in a background tab of the session itself. The site gets no referrer then.
+- **A link that opens a new tab no longer brings the browser to the front.** The extension opens the address of a link an agent clicks (`target="_blank"` or the name of a window, or with Command, Ctrl or the middle button) in a background tab of the session itself. The site gets no referrer then.
 - **Nor does a window a page's script opens.** `window.open()` after an agent's input also gives a background tab, popup windows included; the script gets a stand-in for the window, which takes a later address and tells when the tab closed. A script that writes into the window or listens to it at once still gets the real one, which comes to the front for a moment. The background tab is not connected with the page (`window.opener`), which a sign-in or payment popup may need; for that there is `click(target, { allowPopup: true })`, and the notice of such a tab says so.
 - **Pages in background tabs are drawn at full speed while an agent works on them.** After a few changes Chrome gives a page nobody sees one frame a second, and with it the pointer's moves. In a Brave with a window on Linux a click then took 4.3 s and a scroll 2 s, and screenshots did not come at all; now it is 0.35 s, 0.17 s and 0.06 s. It ends 3 seconds after the agent's last command.
-- **Reading a page costs an agent about a quarter of the tokens.** On twelve views of public pages 61,600 tokens became about 16,000.
+- **Reading a page costs an agent about a quarter of the tokens.** On twelve views of public pages 61,600 tokens became about 15,000.
   - A paragraph, a table row, a product card or the options of a closed list come as one line, such as `67 row: [69 link notes.txt] | 2 KB`. The numbers in brackets are the elements to act on; `getAXState({ within: 67 })` shows every element of a part on its own line.
   - A page over 6,000 characters comes as an outline: every region keeps its first and last items, the first 20 text fields, alerts and dialogs always stay, and a line such as `… 47 more within 39` stands for the rest. `find(text)` or `getAXState({ within: 39 })` shows it, `{ disableDiffing: true }` shows everything, as before.
   - Links that have a name come without their address, except with `within` and `disableDiffing`. The title and the address of the page are given once, not three times.
@@ -16,6 +16,11 @@
 - A read right after another one no longer waits again for the page to be quiet.
 - `cua.getState()` and `cua.listTabs()` print one short line for each tab, the last viewed first, instead of JSON. What they return is the same.
 - A site's menu that comes again further down is shown as `the same as 12`, and an unchanged title and address are not repeated.
+- A tab opened with `cua.createBrowserTab()` or bound with `cua.getTab()` is shown at the end of the call, and only once when the call goes on to read it. A step that fails after it still shows the page.
+- More than a hundred changes at once come as a short list of the changes, under the parts they are in, instead of the page's outline.
+- `getAXState({ within })` and `{ disableDiffing: true }` keep texts longer than 300 characters whole in replies up to 28,000 characters.
+- `waitFor({ gone })` and `{ quietMs }` last as long as the call's `timeout_ms` allows, without a `timeoutMs` of their own.
+- After a click that led to a slow page, the next read waits for that page's data. After a click that opened a tab, it no longer waits a second for the page that stayed.
 - `waitFor(text)` on a page the agent has not read yet shows only the parts with the text, not the whole page.
 - Addresses show letters such as `ł` instead of percent codes, and links within the page only their `#part`.
 

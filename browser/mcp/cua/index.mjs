@@ -1,6 +1,6 @@
 // The `cua` object exposed in the REPL: browser inventory, browser selection and tab binding.
 
-import { MANAGEMENT_METHODS, isPageGoneError, isTabName } from "../../extension/shared.js";
+import { MANAGEMENT_METHODS, isTabName } from "../../extension/shared.js";
 import { callBrowser, currentCell, onBrowserEvent, onStop, refusal } from "../browser-port.mjs";
 import { PRODUCT_NAME, VERSION } from "../config.mjs";
 import { clip } from "./ax-tree.mjs";
@@ -13,6 +13,8 @@ const BROWSER_ID = "1";
 // the page's report and then saves the tab's owner first, which takes longer on a busy machine; the wait
 // ends as soon as the tab is known, so only a blocked popup waits it out.
 const OPENED_TAB_WAIT_MS = 2_000;
+// How long before the end of a call the states it owes are given up.
+const OWED_MARGIN_MS = 500;
 const TABS_HINT_MS = 1_000;
 const MAX_HINTED_TABS = 8;
 
@@ -173,7 +175,9 @@ export function createCua() {
   // the opening tab and URL) resolves it. Notifications keep their order; an opening is reported once
   // its tab is known, and one that no tab answers was blocked.
   const stopEvents = onBrowserEvent((event) => {
-    if (!tabs.has(String(event.tabId))) return;
+    const opener = tabs.get(String(event.tabId));
+    if (!opener) return;
+    if (event.method === "Page.windowOpen") opener.openedTab = true;
     if (event.method === "Page.windowOpen") notifications.push({ opener: event.tabId, url: event.params.url, tabId: null, popup: event.params.popup });
     else if (event.method === "tabs.opened") {
       const unresolved = notifications.filter((n) => typeof n === "object" && n.opener === event.tabId && n.tabId === null);
@@ -332,7 +336,7 @@ export function createCua() {
     async createBrowserTab(browserId, url, options = {}) {
       const tab = await createBrowserTab(browserId, url);
       showDocumentation();
-      if (options.emit !== false) await tab.getAXState(options);
+      if (options.emit !== false) tab.owe(options);
       return tab;
     },
     async getTab(reference, options = {}) {
@@ -342,13 +346,9 @@ export function createCua() {
       const url = tabUrl(info);
       // New-tab pages carry no content worth reading.
       if (/^(chrome|brave):\/\/newtab\/?$/.test(url ?? "")) emitText(`Browser tab: ${tab.id}, Title: "New Tab", URL: ${JSON.stringify(url)}. Use tab.goto(url) to load a page.`);
-      else {
-        // A tab whose page is gone (crashed or discarded) is bound all the same, so that the agent can load it again.
-        await tab.getAXState(options).catch((error) => {
-          if (!isPageGoneError(error.message)) throw error;
-          emitText(`Browser tab: ${tab.id}, URL: ${JSON.stringify(url ?? "")}. ${error.message}`);
-        });
-      }
+      // What the agent just did there may take a moment to show, which the end of the call does not wait for.
+      else if (tab.changeExpected) emitText(await tab.getAXState({ ...options, emit: false }).catch((error) => `Browser tab: ${tab.id}. ${error.message}`));
+      else tab.owe(options);
       return tab;
     },
     /** @param {string} [topic] */
@@ -362,6 +362,22 @@ export function createCua() {
   return {
     cua,
     takeNotifications,
+    // Shows the tabs that the call opened or bound and did not read, in that order (see owe in tab.mjs).
+    async showOwed() {
+      const owing = [...tabs.values()].filter((tab) => tab.owed);
+      const left = Math.max(0, deadline - Date.now() - OWED_MARGIN_MS);
+      const texts = owing.map((tab) => {
+        const about = `Browser tab: ${tab.id}`;
+        /** @type {ReturnType<typeof setTimeout> | undefined} */
+        let timer;
+        const late = new Promise((resolve) => (timer = setTimeout(resolve, left, `${about}. It is open, but the call has no time left to show it; read it with getAXState().`)));
+        // A tab whose page is gone (crashed or discarded) is bound all the same, so that the agent can load it again.
+        // Nor is a failed look the failure of the call, whose own steps are done.
+        const state = tab.owedState(late).catch((error) => `${about}. ${error.message}`);
+        return state.finally(() => clearTimeout(timer));
+      });
+      for (const text of texts) emitText(await text);
+    },
     // How to go on when a variable for a tab is gone: the open tabs and how to bind one.
     tabsHint: () => bindingHint(listTabs()),
     // When the running call's reply is due (a Date.now() time); waits end a moment before it.

@@ -229,7 +229,7 @@ If you are an agent using Bruse: the first browser call returns a short guide wi
 
 - **Delayed updates.** A read after an action waits for the page's answer by itself (see
   [Behavior](#behavior)). For anything slower name what you expect:
-  `await tab.waitFor("Order saved")`, `await tab.waitFor({gone: "Stop generating", timeoutMs: 110000})` with a
+  `await tab.waitFor("Order saved")`, `await tab.waitFor({gone: "Stop generating"})` with a
   longer `timeout_ms` for the call, or `{quietMs: 2000}` until the page stops changing. It then shows the changes.
   `await tab.waitForChange({timeoutMs: 5000})` returns the first observed change of any kind in the same
   view, including navigation or a dialog. Focus alone and filtered text are ignored. Brief changes

@@ -39,7 +39,7 @@ test("a password manager menu present at load does not block reading the page", 
 test("a menu that keeps coming back fails with what removal did", async () => {
   // Only the frame of an unknown wrapper may go, and this wrapper puts it back each time.
   await assert.rejects(
-    session.js(`await cua.createBrowserTab('1', ${JSON.stringify(`${site.origin}/#unknown-menu`)});`),
+    session.js(`await (await cua.createBrowserTab('1', ${JSON.stringify(`${site.origin}/#unknown-menu`)})).getAXState();`),
     /blocks debugger access to this tab, and removing such frames did not restore it after 3 attempts \(\d+ elements removed; [1-9]\d* of another extension's frames back in the page afterwards\)/,
   );
 });

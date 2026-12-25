@@ -53,7 +53,7 @@ declare const cua: {
   listBrowsers(options?: ObservationOptions): Promise<BrowserInfo[]>;
   listTabs(options?: { browser?: string } & ObservationOptions): Promise<TabInfo[]>;
   getBrowser(options?: { id?: string }): Promise<Browser>;
-  createBrowserTab(browserId: string, url?: string, options?: StateOptions): Promise<Tab>; // opens a background tab in the agent tab group and shows its state
+  createBrowserTab(browserId: string, url?: string, options?: StateOptions): Promise<Tab>; // opens a background tab in the agent tab group and shows its state, at the end of the call unless the call reads it itself
   getTab(reference: string | { id: string } | { url: string } | { name: string }, options?: { browser?: string } & StateOptions): Promise<Tab>; // existing ID (including a tab summary), unique normalized URL or session name
   help(topic?: string): Promise<string>; // this documentation by topic
 };
@@ -129,8 +129,8 @@ const WAITING = `- The first read (\`getAXState\`, \`find\`, \`evaluate\`, a loc
   tells, \`{ quietMs: 2000 }\` (the page's text stopped changing). Text is matched as the tree shows it, names of buttons
   included, in any case. It returns as soon as the condition holds and shows the changes; on a page you have not read
   yet, only the parts with the text.
-- For a long answer (an AI chat, a report) send it, then \`await tab.waitFor({ gone: "Stop", timeoutMs: 110000 })\` with the
-  js call's \`timeout_ms\` at 120000; name what the page shows while it works. Waits end 1 s before their call does and
+- For a long answer (an AI chat, a report) send it, then \`await tab.waitFor({ gone: "Stop" })\` with the js call's
+  \`timeout_ms\` at 120000; name what the page shows while it works. Waits end 1 s before their call does and
   say what was missing; call again to go on waiting. Do not loop over reads. Nor do you have to stay: work in another tab
   and call \`waitFor\` on this one later; it returns at once when the answer is there.
 - \`await tab.waitForChange()\` returns the next change of any kind since the last state; it ignores focus alone.

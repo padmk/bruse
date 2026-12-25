@@ -33,6 +33,8 @@ const MAX_TEXT = 300;
 // one go. Changes past MAX_TEXT count in any case.
 const MAX_LONG_TEXT = 6_000;
 const SHORT_REPLY = 10_000;
+// The same where the agent asks for everything: what one call can return, with room for the rest of its output.
+const FULL_REPLY = 28_000;
 const MAX_HELP = 80;
 const SKIPPED_ROLES = new Set(["InlineTextBox", "LineBreak", "ListMarker"]);
 // Wrappers without their own meaning; unnamed ones are flattened unless they group several children.
@@ -360,15 +362,11 @@ function longText(element, pageUrl, brief = false) {
 // What even the long line leaves out: never shown, but a change there is a change.
 const unshown = ({ name, value }) => [name, value].map((text) => String(text?.value ?? "").slice(MAX_LONG_TEXT)).join("\n");
 
-// `brief` leaves out the address of a link that has a name.
-function describe(element, pageUrl, maxText = MAX_TEXT, brief = false) {
-  const { node, attrs } = element;
+// What an element is and the state it is in, such as `button (disabled)`.
+function roleAndStates(node) {
   const role = node.role?.value ?? "unknown";
-  if (role === "RootWebArea" || role === "WebArea") return `AXWebArea ${clip(node.name?.value ?? "")}, URL: ${shortUrl(property(node, "url") ?? "")}`;
-  const label = ROLE_LABELS[role] ?? role;
   const states = [];
-  const editable = property(node, "editable");
-  if ((SETTABLE_ROLES.has(role) || editable) && !property(node, "disabled") && !property(node, "readonly")) states.push("settable");
+  if ((SETTABLE_ROLES.has(role) || property(node, "editable")) && !property(node, "disabled") && !property(node, "readonly")) states.push("settable");
   for (const [name, text] of Object.entries(STATE_NAMES)) {
     const value = property(node, name);
     if (value === true || value === "true") states.push(text);
@@ -377,7 +375,15 @@ function describe(element, pageUrl, maxText = MAX_TEXT, brief = false) {
   const expanded = property(node, "expanded");
   if (expanded === true) states.push("expanded");
   else if (expanded === false) states.push("collapsed");
+  return `${ROLE_LABELS[role] ?? role}${states.length ? ` (${states.join(", ")})` : ""}`;
+}
 
+// `brief` leaves out the address of a link that has a name.
+function describe(element, pageUrl, maxText = MAX_TEXT, brief = false) {
+  const { node, attrs } = element;
+  const role = node.role?.value ?? "unknown";
+  if (role === "RootWebArea" || role === "WebArea") return `AXWebArea ${clip(node.name?.value ?? "")}, URL: ${shortUrl(property(node, "url") ?? "")}`;
+  const editable = property(node, "editable");
   const parts = [];
   const name = clip(node.name?.value ?? "", maxText);
   const value = clip(node.value?.value ?? "", maxText);
@@ -397,7 +403,7 @@ function describe(element, pageUrl, maxText = MAX_TEXT, brief = false) {
   if (cut.length > 1 && description !== name && !(url && description === pageNameOf(url))) parts.push(`Help: ${cut}`);
   if (attrs.id && !name && (SETTABLE_ROLES.has(role) || role === "button" || editable)) parts.push(`ID: ${attrs.id}`);
 
-  return `${label}${states.length ? ` (${states.join(", ")})` : ""}${parts.length ? ` ${parts.join(", ")}` : ""}`;
+  return `${roleAndStates(node)}${parts.length ? ` ${parts.join(", ")}` : ""}`;
 }
 
 /** @typedef {{ line: (whole: boolean) => string, covered: string[] }} Line */
@@ -409,7 +415,7 @@ function describe(element, pageUrl, maxText = MAX_TEXT, brief = false) {
 function oneLine(root, current, pageUrl) {
   const lines = new Map();
   // The element within a line, or null when it needs lines of its own: a text field, a group with a state or more.
-  /** @param {any} element @param {boolean} whole @param {Map<string, string>} links the names of the links before it in the line, by address */
+  /** @param {any} element @param {boolean} whole @param {Map<string, string>} links the names of the links before it in the line, by address and state */
   const within = (element, whole, links) => {
     const { node, children } = element;
     const role = node.role?.value ?? "";
@@ -422,7 +428,7 @@ function oneLine(root, current, pageUrl) {
       if (children.length) return null;
       // A card often links to its page twice, by its picture and by its title, one of them perhaps cut short. A
       // link that only runs a script of the page, such as "#", may do another thing under the same name.
-      const url = role === "link" && leadsAway(property(node, "url"), pageUrl) ? property(node, "url") : null;
+      const url = role === "link" && leadsAway(property(node, "url"), pageUrl) ? `${roleAndStates(node)} ${property(node, "url")}` : null;
       const start = name.replace(/\s*(?:…|\.\.\.)$/, "");
       const earlier = url && name ? links.get(url) : undefined;
       if (earlier !== undefined && (earlier === name || (start !== name && earlier.startsWith(start)))) return "";
@@ -433,6 +439,12 @@ function oneLine(root, current, pageUrl) {
     const parts = children.map((child) => within(child, whole, links)).filter((part) => part !== "");
     if (parts.includes(null)) return null;
     return name && !children.map(words).join(" ").includes(name) ? `(${name}) ${parts.join(" ")}` : parts.join(" ");
+  };
+  // The line of an element whose name is given before it.
+  const withoutName = ({ key, node }) => {
+    const { index, brief, line } = current.get(key);
+    const start = `${index} ${roleAndStates(node)}`;
+    return start + (brief ?? line).slice(start.length + 1 + clip(node.name?.value ?? "").length);
   };
   const lineOf = (element, whole, isBox = false) => {
     const { node, children } = element;
@@ -459,7 +471,7 @@ function oneLine(root, current, pageUrl) {
     const own = wording(node);
     // A heading that is a link, a cell that holds one: the name comes once.
     const only = children.length === 1 && own && words(children[0]) === own ? children[0] : null;
-    if (role === "heading") return only && text.startsWith("[") ? `${brief ?? line} [${current.get(only.key).index} ${ROLE_LABELS[only.node.role?.value] ?? only.node.role?.value}]` : null;
+    if (role === "heading") return only && text.startsWith("[") ? `${brief ?? line} [${withoutName(only)}]` : null;
     if (!PROSE_ROLES.has(role) && text.length > MAX_ITEM_LINE) return null;
     if (!isPlain(element, pageUrl) && !isRow) return null;
     // The name comes once, the states stay.
@@ -540,16 +552,16 @@ function optionsOf(children) {
 }
 
 // Lines with their long texts in full when that stays a short reply.
-/** @param {(full: boolean) => string[]} lines */
-function shortReply(lines) {
+/** @param {(full: boolean) => string[]} lines @param {number} [most] */
+function shortReply(lines, most = SHORT_REPLY) {
   const full = lines(true).join("\n");
-  return full.length <= SHORT_REPLY ? full : lines(false).join("\n");
+  return full.length <= most ? full : lines(false).join("\n");
 }
 
 // The lines of a whole view. With `shorten`, a large view leaves out all but the first and last items of long runs
 // of the same kind, and one that is still long is folded (see fold); the elements left out keep their numbers.
 function listing(order, current, format, shorten) {
-  const full = shortReply((long) => order.map((key) => format(current.get(key), long)));
+  const full = shortReply((long) => order.map((key) => format(current.get(key), long)), shorten ? SHORT_REPLY : FULL_REPLY);
   if (!shorten || full.length < SHORTEN_FROM) return full;
   const childrenOf = new Map();
   for (const key of order) {
@@ -591,6 +603,21 @@ function listing(order, current, format, shorten) {
   ]);
   if (shown(false).join("\n").length >= SHORTEN_FROM) fold(order, current, childrenOf, hidden, notes, hide, format);
   return `${shortReply(shown)}${notes.size ? `\n${LEFT_OUT}` : ""}`;
+}
+
+// Very many changes, shortened like a whole view: each under its parent, which tells where it is.
+/** @param {Map<string, string>} signs the changed elements, with the sign of each @param {string} title */
+function changeListing(order, view, signs, format, title) {
+  const parents = new Set([...signs.keys()].map((key) => view.get(key).parent));
+  const [top] = order;
+  const shown = order.filter((key) => key !== top && (signs.has(key) || parents.has(key)));
+  const within = new Set(shown);
+  const items = new Map([[top, { ...view.get(top), title }]]);
+  for (const key of shown) {
+    const item = view.get(key);
+    items.set(key, { ...item, parent: within.has(item.parent) ? item.parent : top, sign: signs.get(key) ?? "" });
+  }
+  return listing([top, ...shown], items, (item, long) => item.title ?? item.sign + format(item, long), true);
 }
 
 // Leaves out of a view what does not fit VIEW_CHARS: `hidden` and `notes` get the elements left out and the
@@ -752,7 +779,7 @@ export class AXTracker {
       lastChildOf.set(parentKey, element.key);
       const long = longText(element, pageUrl);
       const focused = Boolean(property(element.node, "focused"));
-      current.set(element.key, { index, depth, line, brief: brief === line ? null : brief, long: long && `${index} ${long}`, unshown: unshown(element.node), parent: parentKey, previousSibling, role: element.node.role?.value, stays: keepPastLimit(element) || focused, focused });
+      current.set(element.key, { index, depth, line, brief: brief === line ? null : brief, long: long && `${index} ${long}`, unshown: unshown(element.node), gaps: (element.gaps ?? []).join(), parent: parentKey, previousSibling, role: element.node.role?.value, stays: keepPastLimit(element) || focused, focused });
       order.push(element.key);
       if (depth > 0 && focused) focusedLine = brief;
     };
@@ -771,13 +798,16 @@ export class AXTracker {
       text = listing(viewOrder, view, format, !disableDiffing && !interactiveOnly);
     } else {
       const changes = [];
+      // Where a row's empty cells are tells the column of each value; a row shown in one line shows it.
+      const { previous } = this;
+      const shifted = (key) => !interactiveOnly && previous.has(key) && previous.get(key).gaps !== current.get(key).gaps;
       for (const key of order) {
         const now = current.get(key);
         const before = this.previous.get(key);
         if (!before) changes.push({ sign: "+", now });
         // A node that moved to another parent or position counts as changed. A new previous sibling that
         // was only inserted or removed next to it is not a move.
-        else if (before.line !== now.line || before.long !== now.long || before.unshown !== now.unshown || before.parent !== now.parent || this.reordered(before, now, current)) changes.push({ sign: "~", now });
+        else if (before.line !== now.line || before.long !== now.long || before.unshown !== now.unshown || before.parent !== now.parent || shifted(key) || this.reordered(before, now, current)) changes.push({ sign: "~", now });
       }
       const removed = [...this.previous.entries()].filter(([key]) => !current.has(key)).map(([, value]) => value.index).sort((a, b) => a - b);
       // An outline may leave out what changed, so it says that much did.
@@ -790,13 +820,18 @@ export class AXTracker {
         // What came as a whole is shown as in a whole view.
         const added = new Set(changes.filter(({ sign }) => sign === "+").map(({ now }) => now));
         const isNew = (key) => added.has(current.get(key));
-        const came = [...joined].filter(([key, line]) => isNew(key) && line.covered.every(isNew));
+        const came = [...joined].filter(([key, line]) => shifted(key) || (isNew(key) && line.covered.every(isNew)));
         const lines = new Map(came.map(([key]) => [current.get(key), view.get(key)]));
         const inLines = new Set(came.flatMap(([, line]) => line.covered.map((key) => current.get(key))));
         text = `Changes since the last state (~ changed, + added):\n${shortReply((full) => changes.filter(({ now }) => !inLines.has(now)).map(({ sign, now }) => sign + format(lines.get(now) ?? now, full)))}`;
         if (removed.length) text += `\nRemoved: ${summarizeRanges(removed)}`;
-        // So many changes that the page's outline says it in less.
-        if (changes.length > MANY_CHANGES && text.length >= SHORTEN_FROM && !interactiveOnly) text = afterMany(listing(viewOrder, view, format, true));
+        if (changes.length > MANY_CHANGES && text.length >= SHORTEN_FROM && !interactiveOnly) {
+          const keyOf = new Map([...current].map(([key, now]) => [now, key]));
+          const signs = new Map(changes.filter(({ now }) => !inLines.has(now)).map(({ sign, now }) => [keyOf.get(now), sign]));
+          const whole = new Map([...current].map(([key, now]) => [key, lines.get(now) ?? now]));
+          text = changeListing(order, whole, signs, format, `${changes.length} changes since the last state (~ changed, + added), each under what holds it:`);
+          if (removed.length) text += `\nRemoved: ${summarizeRanges(removed)}`;
+        }
       }
     }
     // A real change should include the new focus, even when it moved beyond the cutoff.
@@ -859,7 +894,7 @@ export class AXTracker {
         return lines.join("\n");
       };
     });
-    return [note, shortReply((whole) => blocks.map((block) => block(whole)))].filter(Boolean).join("\n");
+    return [note, shortReply((whole) => blocks.map((block) => block(whole)), inFull ? FULL_REPLY : SHORT_REPLY)].filter(Boolean).join("\n");
   }
 
   // Numbers a new snapshot, notes the DOM elements it is the first to have, and returns how many of its

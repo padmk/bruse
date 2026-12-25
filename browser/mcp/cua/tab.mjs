@@ -16,7 +16,7 @@ import { answerNotice, pageNotice } from "./page-notice.mjs";
 import { printPdf } from "./pdf.mjs";
 import { captureScreenshot, screenshotBaseline, compareScreenshot, forgetScreenshots } from "./screenshot-diff.mjs";
 import { FOCUSED_FRAME, PASTE_INTO_FOCUSED, SELECT_TEXT } from "./page-scripts.mjs";
-import { ignore } from "../../extension/shared.js";
+import { ignore, isPressInput } from "../../extension/shared.js";
 
 /** @param {unknown} value @returns {value is object} */
 const isOptions = (value) => typeof value === "object" && value !== null;
@@ -134,6 +134,11 @@ export class Tab {
     // The action (its lastActionAt) whose answer was last waited for, and when that wait ended.
     this.settled = { action: 0, at: 0 };
     this.changeExpected = false;
+    this.openedTab = false; // whether the page opened a tab since the last action began
+    this.pressing = false; // whether that action began with a press
+    // The options of a state the agent is still to be shown, as for a tab it just opened (see owe).
+    /** @type {object | null} */
+    this.owed = null;
     // The document (loader ID) a wait found ready before all its files were.
     /** @type {string | null | undefined} */
     this.usable = null;
@@ -173,10 +178,16 @@ export class Tab {
      * @param {C} method
      * @param {import("../../extension/shared.js").CdpCommands[C]["paramsType"][0]} [params]
      */
-    const send = (method, params = {}) =>
-      /** @type {Promise<import("../../extension/shared.js").CdpCommands[C]["returnType"]>} */ (
+    const send = async (method, params = {}) => {
+      if (method.startsWith("Input.")) await this.payOwed();
+      if (params && "type" in params && isPressInput(method, params)) {
+        this.pressing = true;
+        this.openedTab = false;
+      }
+      return /** @type {Promise<import("../../extension/shared.js").CdpCommands[C]["returnType"]>} */ (
         this.context.call("cdp", { tabId: this.tabId, method, params, timeoutMs, ...(sessionId ? { sessionId } : {}), ownWindows })
       );
+    };
     return Object.assign(send, { document });
   }
 
@@ -287,17 +298,24 @@ export class Tab {
   // page has loaded, as Playwright's click does, so that the next url(), evaluate() or state read sees it.
   // `changes`: the input usually changes the page, so a read that finds no change waits for one.
   async afterInput({ mayNavigate = false, changes = mayNavigate } = {}) {
-    this.lastActionAt = Date.now();
+    const start = Date.now();
+    this.lastActionAt = start;
     this.changeExpected = changes;
+    // An action without a press, such as choosing an option, begins here.
+    if (!this.pressing) this.openedTab = false;
+    this.pressing = false;
     if (!mayNavigate) return;
-    while (Date.now() - this.lastActionAt < NAVIGATION_START_MS) {
+    while (Date.now() - start < NAVIGATION_START_MS) {
       // A click may also close the tab.
       const info = await this.info().catch(() => null);
       if (!info) return;
       // A page whose images still load reports the same while nothing leaves it, and is found usable at
       // once; the navigation may start a moment later, so it is looked at until the time is up.
-      if (info.status === "loading" && !(await this.isSameUsableDocument())) await this.waitUntilUsable();
-      else await sleep(5);
+      if (info.status === "loading" && !(await this.isSameUsableDocument())) {
+        await this.waitUntilUsable();
+        // The new page may have taken seconds to come, and it, too, gets the time to ask for its data.
+        this.lastActionAt = Date.now();
+      } else await sleep(5);
     }
   }
 
@@ -316,6 +334,7 @@ export class Tab {
   // departed node itself, which may only be hidden. An element the page already
   // had at that snapshot never counts as the replacement (see findReplacement).
   async nodeFor(index) {
+    await this.payOwed();
     const ref = await this.withFrameSession(this.tracker.nodeRef(index));
     // Read before the check of the page, which then tells that it is the document the number was read in.
     const document = ref.departed ? null : await documentOf(this.cdpSender(ref.sessionId), ref.backendNodeId);
@@ -516,9 +535,31 @@ export class Tab {
     return text;
   }
 
+  // The state of a tab the agent just opened waits for the end of the call: most calls go on to read the page
+  // themselves, and two views of it cost twice. Input comes after it, since the agent compares what follows with it.
+  /** @param {object} options */
+  owe(options) {
+    this.owed = options;
+  }
+  async payOwed() {
+    if (this.owed) await this.getAXState({ ...this.owed, emit: true });
+  }
+
+  // That state at the end of the call, or what `late` brings first. The agent has then not seen the state, which
+  // a read that comes too late must not take for the one to compare with.
+  /** @param {Promise<string>} late */
+  async owedState(late) {
+    const { interactiveOnly, disableDiffing } = this.owed;
+    this.owed = null;
+    const state = await Promise.race([this.readState(), late]);
+    return typeof state === "string" ? state : this.renderState(state, { interactiveOnly, disableDiffing });
+  }
+
   // `within` shows only the part under an element number.
   /** @param {{ emit?: boolean, disableDiffing?: boolean, interactiveOnly?: boolean, within?: number }} [options] */
   async getAXState({ emit = true, disableDiffing = false, interactiveOnly = false, within } = {}) {
+    if (within !== undefined) await this.payOwed();
+    this.owed = null;
     let text;
     if (within !== undefined) {
       text = await this.readParts(pickNumber(within), MAX_REGION_LINES, true);
@@ -534,10 +575,11 @@ export class Tab {
   }
 
   // Whether the last action is a recent press whose effect the agent has not read yet. A read that finds
-  // the page unchanged then waits a little for it, since many pages answer a click after a moment.
+  // the page unchanged then waits a little for it, since many pages answer a click after a moment. One that
+  // opened a tab has been seen to answer.
   /** @param {boolean} interactiveOnly */
   awaitsChange(interactiveOnly) {
-    return Boolean(this.changeExpected && this.lastAX && this.lastAX.interactiveOnly === interactiveOnly && Date.now() - this.lastActionAt < SETTLE_WINDOW_MS);
+    return Boolean(this.changeExpected && !this.openedTab && this.lastAX && this.lastAX.interactiveOnly === interactiveOnly && Date.now() - this.lastActionAt < SETTLE_WINDOW_MS);
   }
 
   async lateChange(initialState, initialReadMs, interactiveOnly) {
@@ -570,6 +612,7 @@ export class Tab {
   // The elements that contain a text, each with the item or form part around it, instead of the whole page.
   /** @param {string | RegExp} text @param {{ emit?: boolean, limit?: number }} [options] */
   async find(text, { emit = true, limit = MAX_FOUND_PARTS } = {}) {
+    if (emit) this.owed = null;
     const found = await this.readParts(pickText(text, limit), MAX_FOUND_LINES);
     if (emit) emitText(found);
     return found;
@@ -583,10 +626,12 @@ export class Tab {
   async waitFor(condition, more = {}) {
     /** @type {import("./change-wait.mjs").WaitCondition & { timeout?: number, timeoutMs?: number, emit?: boolean }} */
     const options = { ...more, ...(typeof condition === "string" || isRegExp(condition) ? { text: condition } : condition) };
-    const { timeout = DEFAULT_WAIT_MS, timeoutMs = timeout, emit = true, ...wanted } = options;
+    // What ends by itself, such as an answer being written, may take as long as the call has.
+    const { timeout = options.text === undefined ? MAX_TIMER_MS : DEFAULT_WAIT_MS, timeoutMs = timeout, emit = true, ...wanted } = options;
     const { note, state } = await waitForCondition(this, wanted, this.waitTime(timeoutMs));
     if (note && emit) emitText(note);
     this.changeExpected = false;
+    if (this.owed && emit) return this.getAXState(this.owed);
     // The state that met the condition is shown as it is, unless the page is loading or may still answer the
     // last action: a text that was there before would hide what the action brings (see settle).
     const reuse = !state.page || (!state.loading && isReliable(state) && Date.now() - this.lastActionAt >= DATA_WINDOW_MS);
@@ -606,6 +651,7 @@ export class Tab {
   }
 
   async waitForChange({ timeoutMs = 5_000, emit = true } = {}) {
+    await this.payOwed();
     const text = await waitForChange(this, timeoutMs);
     if (emit) emitText(text);
     return text;
@@ -626,6 +672,7 @@ export class Tab {
   }
 
   async getAXStateAndScreenshot({ emit = true, ...options } = {}) {
+    this.owed = null;
     const previous = this.lastAX;
     const snapshot = await this.readState();
     // An emitted state reaches the agent even if the image fails. A silent read only

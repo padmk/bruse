@@ -51,7 +51,7 @@ test("a timeout consumes no diff and emit false returns an already changed value
 });
 
 test("idle waits limit full reads and still detect values set without an event", async () => {
-  await session.js(`const idle = await cua.createBrowserTab("1", "${site.origin}/");
+  await session.js(`const idle = await cua.createBrowserTab("1", "${site.origin}/"); await idle.getAXState();
     const observe = idle.readState.bind(idle);
     let reads = 0;
     idle.readState = (...args) => { reads++; return observe(...args) }`);
@@ -84,7 +84,7 @@ test("dialog opening and dismissal count once each and leave the compact view se
 });
 
 test("a late browser reply cannot consume the next diff after the wait has expired", async () => {
-  await session.js(`const slow = await cua.createBrowserTab("1", "${site.origin}/");
+  await session.js(`const slow = await cua.createBrowserTab("1", "${site.origin}/"); await slow.getAXState();
     await slow.playwright.evaluate(() => document.querySelector("p").textContent = "Late answer");
     const read = slow.readState.bind(slow), delayed = await read();
     const gate = Promise.withResolvers();
@@ -100,7 +100,7 @@ test("a late browser reply cannot consume the next diff after the wait has expir
 });
 
 test("a concurrent state read supersedes a wait and a read failure is not a timeout", async () => {
-  await session.js(`const shared = await cua.createBrowserTab("1", "${site.origin}/");
+  await session.js(`const shared = await cua.createBrowserTab("1", "${site.origin}/"); await shared.getAXState();
     const original = shared.readState.bind(shared), held = Promise.withResolvers();
     shared.readState = () => held.promise;
     const pending = shared.waitForChange({ timeoutMs: 10000 }).catch(error => error.message);
@@ -122,7 +122,7 @@ test("focusing a control past the line limit does not stand in for a page change
 });
 
 test("a failed silent screenshot cannot consume an unread accessibility change", async () => {
-  await session.js(`const silent = await cua.createBrowserTab("1", "${site.origin}/");
+  await session.js(`const silent = await cua.createBrowserTab("1", "${site.origin}/"); await silent.getAXState();
     await silent.playwright.evaluate(() => document.querySelector('p').textContent = 'Saved');
     silent.captureScreenshot = async () => { throw new Error("Missing frame") }`);
   await assert.rejects(session.js("await silent.getAXStateAndScreenshot({emit:false})"), /Missing frame/);

@@ -38,7 +38,7 @@ export function answerNotice(page) {
   for (const { nodes } of page.trees) {
     for (const node of nodes) {
       const name = node.role?.value === "button" && !node.ignored && node.name?.value?.trim();
-      if (name && STOP_ANSWER.test(name)) return `An answer seems to be still coming; do not sleep: await tab.waitFor({ gone: ${JSON.stringify(name)}, timeoutMs: 110000 }) with the call's timeout_ms at 120000 shows it once it is complete.`;
+      if (name && STOP_ANSWER.test(name)) return `An answer seems to be still coming; do not sleep: await tab.waitFor({ gone: ${JSON.stringify(name)} }) with the call's timeout_ms at 120000 shows it once it is complete.`;
     }
   }
   return "";

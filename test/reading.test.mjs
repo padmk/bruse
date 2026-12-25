@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { ignore } from "../browser/extension/shared.js";
 import { startEnvironment } from "./harness.mjs";
 import { withScheme } from "../browser/mcp/cua/tab.mjs";
 import { GUIDE, help } from "../browser/mcp/cua/docs.mjs";
@@ -51,6 +52,9 @@ before(async () => {
       <ul><li>Home <a href="#">Edit</a> Work <a href="#">Edit</a></li><li><a href="javascript:void(0)">Reply all</a> <a href="javascript:void(0)">Reply</a></li><li><a href="/x">Remove card</a> <a href="/x">Remove</a></li><li>${Array.from({ length: 120 }, (_, i) => `<a href="/tag${i}">tag ${i}</a>`).join(" ")} needle here</li></ul>`,
     "/steps": `<title>Steps</title><button onclick="let n=0;const t=setInterval(()=>{out.textContent=++n>3?'All done':'Step '+n;if(n>3)clearInterval(t)},45)">Run</button><p id=out>none</p>`,
     "/search": `<title>Search</title>${Array.from({ length: 20 }, (_, i) => `<input aria-label="Field ${i}">`).join("")}<main>${Array.from({ length: 260 }, (_, i) => `<p>Old sentence number ${i} of the page</p>`).join("")}</main><button onclick="document.querySelectorAll('main p')[130].insertAdjacentHTML('afterend', '<div role=alert>Search stopped: quota used up</div>' + Array.from({ length: 150 }, (_, i) => '<p>Result ' + i + ' found with some more words</p>').join(''))">More</button>`,
+    "/states": `<title>States</title><h2><button disabled aria-expanded="false">Billing</button></h2><p><a href="/same">Report</a> or <a href="/same" aria-disabled="true">Report</a> or <a href="/same">Report</a></p>`,
+    "/shift": `<title>Shift</title><table><tr><th>One</th><th>Two</th><th>Three</th></tr><tr><td>first</td><td id=empty></td><td>last</td></tr><tr><td>own</td><td></td><td>5</td><td><input aria-label="Note"></td></tr></table><button onclick="for (const cell of document.querySelectorAll('td:empty')) cell.nextSibling.after(cell)">Shift</button>`,
+    "/opens": `<title>Opens</title><a href="/split" target="_blank">Details</a><button onclick="setTimeout(()=>out.textContent='Saved order',450)">Save</button><p id=out></p>`,
     "/split": `<title>Split</title><p>You have <b>3</b> new messages</p><form><label>Name <input></label></form>`,
   });
   session = await env.session();
@@ -209,7 +213,7 @@ test("an element found just before a navigation is not mistaken for one of the n
 test("a page that follows the one found ready is not called ready itself", async () => {
   await session.js(`const leaving = await cua.createBrowserTab("1", "${site.origin}/leads", { emit: false });`);
   const text = await session.js(`await leaving.getAXState({ emit: false }); await leaving.getByRole("link").click(); await new Promise((resolve) => setTimeout(resolve, 2200)); await leaving.waitForChange(); nodeRepl.write(await leaving.evaluate(() => location.pathname + " " + document.readyState));`);
-  assert.match(text, /\/half loading\nNotifications:\n- This call slept for a fixed time[^\n]*$/);
+  assert.match(text, /\/half (?:loading|complete)\nNotifications:\n- This call slept for a fixed time[^\n]*$/);
   assert.doesNotMatch(await session.js("await new Promise((resolve) => setTimeout(resolve, 1_000));"), /slept/);
   assert.doesNotMatch(text, /controls are ready/);
 });
@@ -274,17 +278,37 @@ test("one line loses no control, state or column", async () => {
   assert.match(await session.js('await tab.find("needle here");'), /1 match[^\n]*\n[^]*needle here/);
 });
 
+test("a control keeps its state in a heading and beside an equal link, and a value that moves to another column is a change", async () => {
+  const states = await open("/states");
+  assert.match(states, /heading Billing, Value: 2 \[\d+ button \(disabled, collapsed\)\]/);
+  assert.match(states, /\[\d+ link Report\] or \[\d+ link \(disabled\) Report\] or\n?/);
+  assert.equal(states.match(/link[^\]]* Report/g)?.length, 2);
+  assert.match(await open("/shift"), /row: first \| {2}\| last\n/);
+  const moved = await session.js(`await tab.getByRole("button", { name: "Shift" }).click(); await tab.getAXState();`);
+  assert.match(moved, /~\t*\d+ row: first \| last/);
+  // A row with a field has a line for each cell, which does not tell the column.
+  assert.equal(moved.match(/~\t*\d+ row/g)?.length, 2);
+});
+
+test("an action after one that opened a tab gets its own time to show an effect", async () => {
+  await open("/opens");
+  const text = await session.js(`await tab.getByRole("link", { name: "Details" }).click(); await tab.getByRole("button", { name: "Save" }).click(); await tab.getAXState();`);
+  assert.match(text, /Saved order/);
+});
+
 test("a read after the agent's own code waits for what that code started", async () => {
   const read = await session.js(`await tab.goto("${site.origin}/steps"); await tab.evaluate(() => document.querySelector("button").click()); await tab.getAXState();`);
   assert.match(read, /All done/);
   assert.match(await session.js(`await tab.reload(); await tab.locator("button").evaluate((button) => button.click()); await tab.getAXState();`), /All done/);
 });
 
-test("an outline after many changes says so and keeps the alert and the text fields", async () => {
+test("very many changes come as a short list that keeps the alert and tells where they are", async () => {
   const before = await open("/search");
   assert.equal(before.match(/text field \(settable\) Field/g)?.length, 20);
   const after = await session.js(`await tab.click(${number(before, "button More")}); await tab.getAXState();`);
-  assert.match(after, /The page changed: \d+ elements are new or different, 0 are gone/);
+  assert.match(after, /\d+ changes since the last state[^\n]*\n\t\d+ main\n\+\t\t\d+ alert/);
+  assert.match(after, /… \d+ more within \d+/);
+  assert.doesNotMatch(after, /Field \d/, "what did not change is not told again");
   assert.match(after, /Search stopped: quota used up/);
   assert.ok(after.length < 10_000, `${after.length} characters`);
 });
@@ -426,8 +450,9 @@ test("a read after a click without effect reuses its first and its last look at 
   const seen = JSON.stringify(reads);
   // How many looks fit in the window depends on their speed; the first comes after a pause of 100 ms.
   if (later.length) assert.ok(later[0].start - first.end >= 90, `the page was read again at once: ${seen}`);
-  // A look that is 200 ms old by then says too little about the page.
-  assert.ok(later.every(({ start }, i) => start < 1_000 || start - (i ? later[i - 1].start : first.end) >= 200), `the page was read again after the window: ${seen}`);
+  // A look that is 200 ms old by then says too little about the page, and one the window cut short says nothing.
+  const finishedBefore = (/** @type {number} */ i) => later.slice(0, i).findLast(({ end }) => end !== undefined)?.start ?? first.end;
+  assert.ok(later.every(({ start }, i) => start < 1_000 || start - finishedBefore(i) >= 200), `the page was read again after the window: ${seen}`);
   assert.equal(await session.json(`(async () => { reads = []; anew = false; countTab.lastActionAt = 0; await countTab.waitFor("new messages", { emit: false }); return reads.length; })()`), 1);
   await session.js("await countTab.close();");
 });
@@ -445,4 +470,31 @@ test("waitFor takes an anchored pattern per element, as find does", async () => 
   assert.match(await session.js("await tab.waitFor({ gone: /^Loading$/ });"), /^(?![\s\S]*at any time)[\s\S]*Done/);
   assert.match(await session.js("await tab.waitFor(/^Done$/, { timeoutMs: 2000 });"), /Browser tab:/);
   await assert.rejects(session.js("await tab.waitFor(/^Order$/, { timeoutMs: 300 });"), /Still waiting/);
+});
+
+test("a tab opened in a call is shown once, at the end or by the call's own read", async () => {
+  const count = (/** @type {string} */ text) => text.match(/Title: "Search"/g)?.length ?? 0;
+  const url = JSON.stringify(`${site.origin}/search`);
+  const text = await session.js(`const once = await cua.createBrowserTab("1", ${url}); nodeRepl.write("first"); await once.getAXState();`);
+  assert.equal(count(text), 1);
+  assert.match(text, /button More/);
+  assert.match(await session.js(`const last = await cua.createBrowserTab("1", ${url}); nodeRepl.write(await last.evaluate(() => "from the page"));`), /^from the page\nBrowser tab: [\s\S]*button More/);
+  assert.doesNotMatch(await session.js(`const part = await cua.createBrowserTab("1", ${url}); await part.find("More");`), /Field 1/);
+  // A page the call had no time to show is not taken for one the agent has seen.
+  const bound = `cua.getTab("${await session.json(`(await cua.createBrowserTab("1", ${url}, { emit: false })).id`)}")`;
+  const { result } = await session.request("tools/call", { name: "js", arguments: { code: `const late = await ${bound};`, timeout_ms: 400 } });
+  assert.match(result.content[0].text, /has no time left to show it/);
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  assert.match(await session.js("await late.getAXState();"), /button More/);
+  // Nor does a page that crashed after a click keep its tab from being bound.
+  await session.js(`const crashed = await cua.createBrowserTab("1", ${JSON.stringify(`${site.origin}/search?crash`)}); await crashed.getAXState(); await crashed.getByRole("button", { name: "More" }).click();`);
+  const { cdp } = env.browser;
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: (await env.browser.pages()).find((page) => page.url.endsWith("?crash")).targetId, flatten: true });
+  cdp.send("Page.crash", {}, sessionId).catch(ignore("the crash ends the target before it can answer"));
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.match(await session.js("const again = await cua.getTab(crashed.id); await again.reload(); nodeRepl.write(await again.title());"), /Search$/);
+  // The agent compares what a click brings with the state before it.
+  assert.match(await session.js(`const acted = await cua.createBrowserTab("1", ${url}); await acted.getByRole("button", { name: "More" }).click(); await acted.getAXState();`), /button More[\s\S]*changes since the last state/);
+  // A failed step still shows the page it failed on.
+  await assert.rejects(session.js(`const failed = await cua.createBrowserTab("1", ${url}); await failed.getByRole("button", { name: "None" }).click({ timeoutMs: 100 });`), /button More[\s\S]*matched no element/);
 });

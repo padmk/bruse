@@ -23,7 +23,7 @@ const MAX_OUTPUT_CHARS = 30_000;
 
 // Whether code pauses for a fixed second or more.
 /** @param {string} code */
-const sleepsLong = (code) => [...code.matchAll(/(?:setTimeout\(\s*\w+\s*,|waitForTimeout\()\s*([\d_]+)/g)].some(([, ms]) => Number(ms.replaceAll("_", "")) >= 1_000);
+const sleepsLong = (code) => [...code.matchAll(/(?:setTimeout\(\s*(?:\w+|\(\)\s*=>\s*\w+\(\w*\))\s*,|waitForTimeout\()\s*([\d_]+)/g)].some(([, ms]) => Number(ms.replaceAll("_", "")) >= 1_000);
 
 // Keep the start and the end, where late fields, errors and browser notifications appear. Count
 // offsets across text items only, so images keep their place and a single string can be sliced in JS.
@@ -324,7 +324,14 @@ export class Repl {
         }, timeoutMs);
       });
       // The vm timeout interrupts synchronous code (e.g. an endless loop before the first await).
-      await Promise.race([currentCell.run(cell, () => script.runInContext(this.context, { timeout: timeoutMs })), timeout]);
+      const run = async () => {
+        try {
+          await script.runInContext(this.context, { timeout: timeoutMs });
+        } finally {
+          await session.showOwed();
+        }
+      };
+      await Promise.race([currentCell.run(cell, run), timeout]);
     } catch (error) {
       isError = true;
       // Errors thrown in the vm come from another realm, so instanceof Error does not apply.
