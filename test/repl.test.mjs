@@ -72,29 +72,17 @@ test("truncation reports the omitted slice without splitting Unicode or moving i
 });
 
 for (const [name, source, expected] of [
-  ["postfix", "x++\nlet after = 11", 11],
-  ["prefix", "++x\nlet after = 12", 12],
-  ["typeof before prefix", "typeof ++x\nlet after = 13", 13],
-  ["await before prefix", "await ++x\nlet after = 14", 14],
-  ["keyword property", "obj.return++\nlet after = 15", 15],
-  ["block comment that spans lines", "let before = 1 /* one\n two */ let after = 16", 16],
   ["block comment between function and its name", "let { a } = { a: 1 }, b = function /* one\n two */ named() { return 17 }\nlet after = b()", 17],
   ["block comment before !==", "let { a } = { a: 1 }, after = 18 /* one\n two */ !== 0", true],
   ["line break before !=", "let { a } = { a: 1 }, after = 19\n != 0", true],
   ["carriage return", "let before = 1\rlet after = 20", 20],
-  ["line separator", "let before = 1\u2028let after = 21", 21],
-  ["block comment with a paragraph separator", "let before = 1 /* one\u2029two */ let after = 22", 22],
-  ["object pattern before a name without initializer", "const { a } = { a: 23 }, b;\nlet after = [a, b]", "[ 23, undefined ]"],
-  ["array pattern before a name without initializer", "let [a] = [24], b;\nlet after = [a, b]", "[ 24, undefined ]"],
   ["patterns between plain declarators", "var n, { a } = { a: 25 }, [c] = [1], m = 2;\nlet after = [n, a, c, m]", "[ undefined, 25, 1, 2 ]"],
-  ["pattern initialized by a function whose body starts on the next line", "let n = 26, { name } = function named()\n{};\nlet after = [n, name]", "[ 26, 'named' ]"],
-  ["pattern initialized by a template whose substitution ends on the next line", "let n = 27, [ch] = `${\"x\"\n}`, m = 2;\nlet after = [n, ch, m]", "[ 27, 'x', 2 ]"],
-  ["object pattern on the line after a statement without a semicolon", "let n = 29\nconst { b } = { b: 30 }\nlet after = [n, b]", "[ 29, 30 ]"],
   ["array pattern on the line after a function expression", "let f = function () {}\nlet [c] = [31]\nlet after = [typeof f, c]", "[ 'function', 31 ]"],
   ["name without initializer before a line that starts with a bracket", "let a = 32, b\n[x][0]\nlet after = [a, b]", "[ 32, undefined ]"],
-  ["pattern initialized by a template whose middle text starts on the next line", "let [ch] = `${1\n}-${2}`;\nlet after = [ch, 34]", "[ '1', 34 ]"],
   ["name without initializer before a template with a substitution", "var b\n`t${x}`\nlet after = [b, 33]", "[ undefined, 33 ]"],
-  ["pattern initialized with a regular expression after a division", "let [ch] = 8 / /,x/.source.length + \"\", b = 28;\nlet after = [ch, b]", "[ '4', 28 ]"],]) {
+  ["a comment and a strict mode directive", "// setup\n'use strict'\nconst after = 29;", 29],
+  ["a strict mode directive without a semicolon", "'use strict'\nlet [after] = [30]", 30],
+]) {
   test(`REPL preserves declaration after ${name}`, async (t) => {
     const client = await server(t);
     await client.js("let x = 1; let obj = { return: 1 };");
@@ -102,30 +90,6 @@ for (const [name, source, expected] of [
     assert.equal((await client.js("nodeRepl.write(after)")).trim(), String(expected));
   });
 }
-
-// A soft reset keeps the worker, and the server passes on no answer to a browser call from before the
-// reset, so the worker ends such calls itself.
-test("a reset ends the browser call a running cell waits for", async (t) => {
-  const worker = new Worker(new URL("../browser/mcp/repl-worker.mjs", import.meta.url));
-  t.after(() => worker.terminate());
-  const messages = [];
-  worker.on("message", (message) => messages.push(message));
-  const next = (matches, timeoutMs) => until(() => messages.find(matches), { timeoutMs, intervalMs: 20, message: "a worker message" });
-  worker.postMessage({ type: "run", id: 1, code: "await cua.listTabs({ emit: false });", timeoutMs: 30_000 });
-  const call = await next((message) => message.type === "browser-call", 5_000);
-  worker.postMessage({ type: "reset", id: 2 });
-  await next((message) => message.id === 2, 2_000);
-  const run = await next((message) => message.id === 1, 2_000);
-  const text = run.result.content.map((item) => item.text).join("\n");
-  assert.equal(run.result.isError, true, text);
-  assert.match(text, /The REPL was reset/);
-  // A late answer to the call changes nothing: no second result, and the worker still runs cells.
-  worker.postMessage({ type: "browser-reply", callId: call.callId, result: [] });
-  worker.postMessage({ type: "run", id: 3, code: "nodeRepl.write('after');", timeoutMs: 5_000 });
-  const after = await next((message) => message.id === 3, 5_000);
-  assert.equal(after.result.content.map((item) => item.text).join("\n"), "after");
-  assert.equal(messages.filter((message) => message.id === 1).length, 1, "the cell has one result");
-});
 
 test("completed fetch calls release their stop-signal listeners", async (t) => {
   const srv = http.createServer((req, res) => {

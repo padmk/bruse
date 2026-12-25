@@ -20,6 +20,14 @@
 - An element number from an earlier read works also when a later, compact read left the element out. Text directly in a shadow root can be clicked by its number, and a page that replaces `window.performance` no longer makes every number fail.
 - An address without a scheme opens as in a browser: `192.168.1.1`, `printer.local` and `example.com:8080` over http. A read after `hover()` with a selector waits for a menu that opens late, as with a number.
 - A number or date field keeps its value when it refuses a new one. `isEnabled()` obeys its timeout, `allInnerTexts()` works as in Playwright, and `getByRole()` finds image buttons by their text and roles written with extra spaces.
+- When the agent's program quits, its running code stops first, and a key or mouse button it held is released.
+- Declarations persist also after a division behind `++`, after a property named like a keyword at the end of a line, and in a cell that starts with a comment and `"use strict"`. `js_reset` ends a loop that retries failed browser calls.
+- **Bruse stays out of your way when it closes a tab.** A page that asks whether to leave, such as one with a half-filled form, is closed without the question. Before, the browser brought the tab and its window to the front to ask it, and at the end of a session the tab could then stay open. The page's own work on leaving, such as saving a draft, still runs.
+- On macOS, a link you open yourself in an agent's tab leaves you in the browser. Before, Bruse could give the front back to the app you had used before.
+- A tab of the agent that you put in a group of your own stays in that group when the session ends, and a tab of a popup window that you moved into one stays open.
+- The popup can share every page agents may use, now also blank, `data:` and `blob:` pages.
+- A tab opened from a shared tab goes into the "Bruse" group also in a window that has none yet.
+- `tab.dev.logs()` shows `null` and `undefined`, and a redirected request has its status.
 
 ## 0.31.0
 

@@ -68,6 +68,28 @@ test("toolbar popup follows the connection, grows for Access and offers one Stop
   }
 });
 
+test("the popup shares the pages agents may use, a blank one included, and no browser page", async (t) => {
+  const env = await startEnvironment();
+  t.after(() => env.close());
+  const pages = { "https://example.com/": false, "data:text/html,Report": false, "about:blank": false, "blob:null/1": false, "chrome://version/": true, "blob:chrome-extension://other/1": true };
+  // A second run of the popup's script, with each page as the active tab.
+  const disabled = await env.inPopup(`(async () => {
+    const query = chrome.tabs.query;
+    const answers = {};
+    for (const [i, url] of ${JSON.stringify(Object.keys(pages))}.entries()) {
+      chrome.tabs.query = async (filter) => (filter.active ? [{ id: 90_000 + i, url }] : query.call(chrome.tabs, filter));
+      const share = document.getElementById("share");
+      share.disabled = null;
+      const settled = new Promise((resolve) => new MutationObserver(resolve).observe(document.getElementById("share-label"), { childList: true }));
+      await import("./popup.js?page=" + i);
+      await settled;
+      answers[url] = share.disabled;
+    }
+    return answers;
+  })()`);
+  assert.deepEqual(disabled, pages);
+});
+
 test("optional switches reflect permission refusals and removals", async (t) => {
   const env = await startEnvironment();
   t.after(() => env.close());

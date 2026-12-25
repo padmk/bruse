@@ -300,19 +300,22 @@ async function keepInBackground(tabId, sourceTabId) {
   const [tab, source] = await Promise.all([chrome.tabs.get(tabId), chrome.tabs.get(sourceTabId)]).catch(() => []);
   if (!tab || !source) return;
   if (tab.windowId !== source.windowId) await chrome.tabs.move(tabId, { windowId: source.windowId, index: -1 }).catch(ignore("a tab left in another window still works for the agent"));
-  const groupId = await agentGroup(source.windowId, state);
-  if (groupId !== undefined) await chrome.tabs.group({ tabIds: [tabId], groupId }).then(() => placed(state, [tabId], groupId), ignore("ownership does not depend on the group; the tab may also have closed"));
   // The browser may activate the new tab before or after it is reported; for a moment, any activation of
-  // it is undone in favor of the tab the user had.
+  // it is undone in favor of the tab the user had. First before the grouping: collapsing the group of the
+  // active tab makes the browser activate a neighbor.
   const windowId = source.windowId;
   const previous = currentActive.get(windowId) === tabId ? lastActive.get(windowId) : currentActive.get(windowId);
-  if (previous === undefined || previous === tabId) return;
-  for (let i = 0; i < KEEP_BACKGROUND_CHECKS; i++) {
-    if ((await chrome.tabs.get(tabId).catch(() => null))?.active) {
-      await chrome.tabs.update(previous, { active: true }).catch(ignore("the tab the user had may have closed"));
-      return;
-    }
+  const giveBack = async () => {
+    if (previous === undefined || previous === tabId) return true;
+    if (!(await chrome.tabs.get(tabId).catch(() => null))?.active) return false;
+    await chrome.tabs.update(previous, { active: true }).catch(ignore("the tab the user had may have closed"));
+    return true;
+  };
+  let done = await giveBack();
+  await putInGroups([tabId], state).catch(ignore("ownership does not depend on the group; the tab may also have closed"));
+  for (let i = 1; i < KEEP_BACKGROUND_CHECKS && !done; i++) {
     await new Promise((resolve) => setTimeout(resolve, 150));
+    done = await giveBack();
   }
 }
 
@@ -522,11 +525,11 @@ async function closeTabsOfEndedSession(state, sessionId, tabIds) {
 // A tab that was gone already is in neither list.
 /**
  * @param {number[]} tabIds
- * @param {(tabId: number) => Promise<void>} [check]
+ * @param {(tabId: number, removing: boolean) => Promise<void>} [check]
  * @returns {Promise<{ closed: number[], open: number[], error: unknown, refusedForPause: boolean }>}
  */
 async function closeTabs(tabIds, check) {
-  const errors = await Promise.all(tabIds.map((tabId) => closeTab(tabId, { check: check && (() => check(tabId)) }).then(() => null, (/** @type {unknown} */ error) => error)));
+  const errors = await Promise.all(tabIds.map((tabId) => closeTab(tabId, { check: check && ((removing) => check(tabId, removing)) }).then(() => null, (/** @type {unknown} */ error) => error)));
   /** @type {number[]} */
   const closed = [];
   /** @type {number[]} */
@@ -697,16 +700,12 @@ async function endSessionNow(sessionId, cause, superseded = () => false) {
     return { closed: closed.length };
   };
   await save(state);
-  // The user may have paused agents meanwhile; then the session keeps its tabs after all.
-  if (await isPaused()) {
-    restore([]);
-    return keepUntilResume(state, sessionId, cause);
-  }
   if (superseded()) return undo([]);
-  const { closed, open: left, error, refusedForPause } = await closeTabs(toClose, async (tabId) => {
+  const { closed, open: left, error, refusedForPause } = await closeTabs(toClose, async (tabId, removing) => {
     if (superseded()) throw new Error("The session was reported live again");
-    // The user may turn to the tab while its close is prepared.
-    if (await checkTaken(tabId, ended[tabId])) throw new Error("The user took this tab");
+    // The user may turn to the tab while its close is prepared. Once it is being removed, it is the browser
+    // that brings a tab to the front, to ask whether to leave the page.
+    if (!removing && await checkTaken(tabId, ended[tabId])) throw new Error("The user took this tab");
   });
   const open = left.filter((tabId) => !taken.has(tabId));
   kept.push(...left.filter((tabId) => taken.has(tabId)));
@@ -723,7 +722,13 @@ async function endSessionNow(sessionId, cause, superseded = () => false) {
   for (const tabId of open) state.tabs[tabId] = ended[tabId];
   await save(state);
   // A kept tab is the user's again, so the browser may discard it like any other (see keepLoaded).
-  await Promise.all(kept.map((tabId) => chrome.tabs.ungroup(tabId).catch(ignore("a kept tab that closed or left the group needs no ungrouping"))));
+  // It leaves only the group Bruse made; one the user or the agent put it in stays as it is.
+  // The browser reports the group as gone when the user moves it to another window, where its title tells it.
+  const inBruseGroup = async (/** @type {number} */ tabId) => {
+    const { groupId } = await chrome.tabs.get(tabId);
+    return Object.values(state.windowGroups).includes(groupId) || (await chrome.tabGroups.get(groupId)).title === GROUP_TITLE;
+  };
+  await Promise.all(kept.map((tabId) => inBruseGroup(tabId).then((grouped) => (grouped ? chrome.tabs.ungroup(tabId) : undefined)).catch(ignore("a kept tab that closed or left the group needs no ungrouping"))));
   for (const tabId of kept) chrome.tabs.update(tabId, { autoDiscardable: true }).catch(ignore("a kept tab that closed needs no change"));
   // A kept tab has no owner now: unless the user shares it, no session may use it, so the debugger
   // leaves it, also while a dialog holds it.

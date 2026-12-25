@@ -192,8 +192,7 @@ export class Repl {
   }
 
   reset() {
-    // Of a call that is still running, only its writing ends (see run).
-    if (!this.items) endLife(this.life);
+    endLife(this.life);
     this.life = newLife();
     this.cuaSession?.dispose();
     for (const clear of this.timers?.values() ?? []) clear();
@@ -280,7 +279,7 @@ export class Repl {
     this.strayErrors.push(`Code of this or an earlier call failed without being awaited: ${String(message)}`);
   }
 
-  // Adds text to `items`, by default those of the call running now (none after a reset).
+  // Adds text to `items`, by default those of the call running now.
   pushText(text, items = this.items) {
     if (!items) return;
     const last = items[items.length - 1];
@@ -289,8 +288,6 @@ export class Repl {
   }
 
   // Runs one `js` call and returns MCP content items plus whether it failed. The server sets the timeout.
-  // A reset while the call runs ends what the cell's code writes; its own failure and result still go to
-  // this call.
   // `replyBy` (a Date.now() time) is when the server's wait for the reply runs out, less its grace.
   async run(code, timeoutMs, replyBy = Date.now() + timeoutMs) {
     const output = (this.items = []);
@@ -342,7 +339,7 @@ export class Repl {
       if (takeSilenced()) this.pushText("If this call waited for a promise from before the last stopped call: the code behind it no longer runs, so start it again.", output);
     } else cell.ended = true;
     const result = () => ({ content: output.length ? limitText(output) : [{ type: "text", text: "" }], isError, timedOut });
-    // Stopped or reset meanwhile: what the REPL holds for its next call is not this one's.
+    // Stopped meanwhile: what the REPL holds for its next call is not this one's.
     if (this.items !== output) return result();
     const notifications = [...(await session.takeNotifications()), ...this.strayErrors.splice(0)];
     if (notifications.length) this.pushText(`Notifications:\n${notifications.map((n) => `- ${n}`).join("\n")}`, output);

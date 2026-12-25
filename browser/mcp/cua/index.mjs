@@ -1,7 +1,7 @@
 // The `cua` object exposed in the REPL: browser inventory, browser selection and tab binding.
 
 import { MANAGEMENT_METHODS, isPageGoneError, isTabName } from "../../extension/shared.js";
-import { callBrowser, onBrowserEvent, onStop } from "../browser-port.mjs";
+import { callBrowser, currentCell, onBrowserEvent, onStop, refusal } from "../browser-port.mjs";
 import { PRODUCT_NAME, VERSION } from "../config.mjs";
 import { GUIDE, help } from "./docs.mjs";
 import { emitText } from "./output.mjs";
@@ -148,6 +148,9 @@ export function createCua() {
 
   /** @type {import("../../extension/shared.js").BrowserCall} */
   const call = (method, ...params) => {
+    // First, since only a refusal ends a loop that tries again on every error.
+    const refused = refusal(currentCell.getStore());
+    if (refused) return refused;
     if (disposed) return Promise.reject(new Error("This REPL session was reset; its browser objects no longer work"));
     return callBrowser(method, ...params);
   };

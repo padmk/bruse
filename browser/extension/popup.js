@@ -3,6 +3,7 @@
 // and the optional history and bookmarks permissions).
 
 import { ALL_TABS, accessMode, setAccessMode, setShared, sharedTabs } from "./access.js";
+import { checkPageUrl } from "./guard.js";
 import { isPaused, onPausedChange, setPaused } from "./pause.js";
 import { handoffOrigin, isKeptMark, loadAgentState, userTookTab, waitingHandoffs } from "./agent-state.js";
 import { HANDOFF_REASONS, logFailure } from "./shared.js";
@@ -121,8 +122,17 @@ const scope = element("scope", HTMLElement);
 const shareButton = element("share", HTMLButtonElement);
 const shareLabel = element("share-label", HTMLElement);
 const [current] = await chrome.tabs.query({ active: true, currentWindow: true });
+// The pages agents may use are the ones the user can share.
 /** @param {string | undefined} url */
-const webPage = (url) => /^(https?|file):/.test(url ?? "");
+const shareable = (url) => {
+  try {
+    checkPageUrl(url ?? "");
+    return true;
+  } catch {
+    // The reason is written for agents; the button says that the tab cannot be shared.
+    return false;
+  }
+};
 const modeRadios = [...document.querySelectorAll('input[name="mode"]')].filter((radio) => radio instanceof HTMLInputElement);
 
 /** @param {HTMLButtonElement} button @param {number} tabId @param {boolean} shared */
@@ -183,7 +193,7 @@ async function renderSharing() {
   const owned = id !== undefined && Boolean(tabs[id]?.sessionId);
   // The shared tab already has a Stop action in the list.
   shareButton.hidden = id !== undefined && shared.has(id);
-  shareButton.disabled = id === undefined || owned || !webPage(current?.url);
+  shareButton.disabled = id === undefined || owned || !shareable(current?.url);
   shareLabel.textContent = owned ? "Agent tab" : shareButton.disabled ? "This tab can’t be shared" : "Share this tab";
 }
 

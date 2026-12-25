@@ -8,6 +8,8 @@ import { AGENT_INPUT_WINDOW_MS, isPressInput, logFailure } from "../extension/sh
 
 const CHECK_DELAYS_MS = [20, 50, 80, 120, 180, 260, 400, 700, 1_000, 1_500];
 const FRONT_CACHE_MS = 500;
+// How long after a page's own report of an opening the extension's report of the new tab may come.
+const OPENED_WAIT_MS = 500;
 // The test suite runs without it: its browsers stay in the background, so any browser in front is the user's.
 const enabled = process.platform === "darwin" && !process.env.BRUSE_NO_FOCUS_GUARD;
 
@@ -21,7 +23,7 @@ async function frontmostApp() {
   return (await run("lsappinfo", ["info", "-only", "bundleid", asn])).match(/bundleID="([^"]+)"/)?.[1] ?? null;
 }
 
-const inputs = new Map(); // tab id -> { app, at } for the agent's latest input
+const inputs = new Map(); // tab id -> { app, at, guarding, waiting } for the agent's latest input
 let cached = { app: null, at: 0 };
 /** @type {Promise<string | null> | null} */
 let pendingFront = null;
@@ -59,8 +61,19 @@ export function onEvent(event) {
   if (!enabled || (event.method !== "Page.windowOpen" && event.method !== "tabs.opened")) return;
   const input = inputs.get(event.tabId);
   if (!input?.app || BROWSER_BUNDLE.test(input.app) || Date.now() - input.at > AGENT_INPUT_WINDOW_MS) return;
-  // A tab the user opened there is their own doing.
-  if (event.method === "tabs.opened" && event.params?.byAgent === false) return;
+  if (event.method === "tabs.opened") {
+    clearTimeout(input.waiting);
+    // A tab the user opened there is their own doing.
+    if (event.params?.byAgent !== false) guard(input);
+    return;
+  }
+  // The page's own report does not say who caused the opening, but it is the only one of a tab the browser
+  // closes at once, for a link to a file it downloads.
+  clearTimeout(input.waiting);
+  input.waiting = setTimeout(() => guard(input), OPENED_WAIT_MS);
+}
+
+function guard(input) {
   if (input.guarding) return;
   input.guarding = true;
   // The browser takes the front once per opening, within moments. One restore undoes it; after that,

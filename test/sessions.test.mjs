@@ -6,6 +6,7 @@ import { ignore } from "../browser/extension/shared.js";
 
 let env, site;
 const slowResponses = [];
+const leaves = []; // the addresses the pages of /asks report as they are left
 before(async () => {
   env = await startEnvironment();
   site = await env.site({
@@ -13,6 +14,21 @@ before(async () => {
     "/link": "<title>Link child</title>",
     "/popup": "<title>Popup child</title>",
     "/page": "<title>Page</title>",
+    // Asks before it is left, in each way a page can; ?stubborn also when Bruse has silenced it.
+    "/asks": `<title>Asks</title><textarea></textarea><script>
+      const prevent = Event.prototype.preventDefault;
+      addEventListener("beforeunload", (event) => {
+        navigator.sendBeacon("/left" + location.search);
+        if (location.search.includes("stubborn")) return prevent.call(event);
+        event.preventDefault();
+        event.returnValue = "Stay?";
+      });
+      onbeforeunload = () => "Stay?";
+    </script>`,
+    "/left": (req, res) => {
+      leaves.push(req.url);
+      res.end();
+    },
     "/draft": '<title>Draft</title><textarea></textarea><script>addEventListener("beforeunload", (event) => event.preventDefault())</script>',
     "/late-opener": '<title>Late opener</title><button onclick="setTimeout(() => window.open(\'/popup?late\'), 2000)">Open later</button>',
     "/slow-opener": '<title>Slow opener</title><a href="/slow" target="_blank">Open slow</a>',
@@ -68,6 +84,50 @@ test("a tab the user took out of the group or has in front stays open with its t
   } finally {
     await worker.close();
   }
+});
+
+test("a page that asks whether to leave closes with its session without coming to the front", async () => {
+  const s = await env.session();
+  const [quiet, stubborn] = ["quiet", "stubborn"].map((name) => url(`/asks?${name}`));
+  // Real input, without which the browser does not let a page ask.
+  await s.js(`for (const u of ${JSON.stringify([quiet, stubborn])}) { const tab = await cua.createBrowserTab("1", u, { emit: false }); await tab.click("textarea"); await tab.press("a"); }`);
+  const [{ id: quietId }, { id: stubbornId }] = await Promise.all([env.tabOf(quiet), env.tabOf(stubborn)]);
+  const worker = await env.worker();
+  try {
+    // A browser with a window brings a tab that asks to the front; the headless one does not.
+    await worker.evaluate(`globalThis.asked = []; chrome.debugger.onEvent.addListener((source, method) => { if (method === "Page.javascriptDialogOpening") { asked.push(source.tabId); chrome.tabs.update(source.tabId, { active: true }); } })`);
+    await s.close();
+    await Promise.all([waitPage(quiet, false), waitPage(stubborn, false)]);
+    assert.deepEqual(await worker.evaluate("asked"), [stubbornId], `only the stubborn page asks, not tab ${quietId}`);
+  } finally {
+    await worker.close();
+  }
+  await until(() => leaves.length === 2, { message: "the pages' own work on leaving" });
+});
+
+test("a kept tab leaves the agents' group also when the user moved that group to another window", async () => {
+  const s = await env.session();
+  const u = url("/page?moved-group");
+  await s.js(`const tab = await cua.createBrowserTab("1", ${JSON.stringify(u)}, { emit: false }); await tab.markDeliverable();`);
+  const { id, groupId } = await env.tabOf(u);
+  await env.inPopup(`chrome.windows.create({ url: "about:blank", focused: false }).then((other) => chrome.tabGroups.move(${groupId}, { windowId: other.id, index: -1 }))`);
+  assert.equal((await env.tabOf(u)).groupId, groupId);
+  await s.close();
+  await until(async () => (await env.tabOf(u)).groupId === -1, { message: "the tab to leave the group" });
+  await env.inPopup(`chrome.tabs.get(${id}).then((tab) => chrome.windows.remove(tab.windowId))`);
+});
+
+test("a kept tab stays in the group the user put it in", async () => {
+  const s = await env.session();
+  const u = url("/page?own-group");
+  await s.js(`const tab = await cua.createBrowserTab("1", ${JSON.stringify(u)}, { emit: false });`);
+  const { id } = await env.tabOf(u);
+  const own = await env.inPopup(`chrome.tabs.group({ tabIds: [${id}] })`);
+  await s.close();
+  await until(async () => !(await env.inPopup(`chrome.storage.local.get("agentState").then(({ agentState }) => ${id} in agentState.tabs || ${id} in agentState.closing)`)), { message: "the session to end" });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal((await env.tabOf(u)).groupId, own);
+  await env.inPopup(`chrome.tabs.remove(${id})`);
 });
 
 test("a tab the agent itself moved out of the group still closes with its session", async () => {
@@ -176,6 +236,35 @@ test("a tab opens for the agent when the browser refuses to group it, and is gro
   }
   await s.close();
   await waitPage(u, false);
+});
+
+test("a tab opened from a shared tab is grouped in a window that has no agent group yet", async () => {
+  const s = await env.session();
+  await s.js("await cua.getState();");
+  const opener = await env.userTab(url("/?shared-opener"), true);
+  await env.share(opener.id);
+  const worker = await env.worker(); // the popup would open as a tab in front
+  await worker.evaluate(`chrome.tabs.update(${opener.id}, { active: true })`);
+  await s.js(`const shared = await cua.getTab("${opener.id}"); await shared.getByText("Open link").click();`);
+  const tabs = () => worker.evaluate(`chrome.tabs.query({ windowId: ${opener.windowId} })`);
+  await until(async () => (await tabs()).some((tab) => tab.url === url("/link") && tab.groupId !== -1), { message: "the opened tab to be grouped" });
+  await new Promise((resolve) => setTimeout(resolve, 1_200)); // an activation that comes late is undone too
+  assert.deepEqual((await tabs()).filter((tab) => tab.active).map((tab) => tab.id), [opener.id], "the tab the user had stays in front");
+  await worker.close();
+  await s.close();
+  await waitPage(url("/link"), false);
+  await env.inPopup(`chrome.tabs.remove(${opener.id})`);
+});
+
+test("a tab the user closes while it opens is not reported as a downloaded file", async () => {
+  const s = await env.session();
+  const u = url("/slow?closed");
+  const opening = s.js(`try { await cua.createBrowserTab("1", ${JSON.stringify(u)}); } catch (error) { nodeRepl.write(error.message); }`);
+  await until(() => slowResponses.length > 0, { message: "the request of the page" });
+  await env.inPopup(`chrome.tabs.query({}).then((tabs) => chrome.tabs.remove(tabs.find((tab) => tab.pendingUrl === ${JSON.stringify(u)}).id))`);
+  assert.match(await opening, /closed before its page came\..*otherwise the user closed it/);
+  slowResponses.length = 0;
+  await s.close();
 });
 
 test("a click for a new tab and an opening 2 s after a click give tabs the agent sees", async () => {
@@ -339,7 +428,7 @@ test("a session that ends while its tab is being created leaves no tab behind", 
     assert.ok(!tabs.some((t) => t.url === u || t.pendingUrl === u), JSON.stringify(tabs));
     await waitPage(u, false);
     // Either creation wins and session cleanup closes it, or the ended session rejects creation.
-    if (result instanceof Error) assert.match(result.message, /ended while its tab was being created|No tab with id/);
+    if (result instanceof Error) assert.match(result.message, /ended while its tab was being created|closed before its page came|is not one of this session's tabs/);
     else assert.ok(Number.isInteger(result.id), JSON.stringify(result));
   } finally {
     client.close();

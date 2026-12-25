@@ -536,6 +536,40 @@ async function requireUnpinned(tabId) {
 const CLOSE_TIMEOUT_MS = 10_000;
 // How long closeTab waits for the tab to report its dialogs before it closes the tab.
 const CLOSE_ENABLE_WAIT_MS = 1_000;
+// How long a page about to close asks nothing (see leaveUnasked), and how long closeTab waits for its frames
+// to take that in.
+const UNASKED_MS = 3_000;
+const UNASKED_WAIT_MS = 500;
+
+// Runs in the page. Its beforeunload handlers still run, since they may save something, but for `ms` they
+// cannot make the browser ask whether to leave: for that question the browser brings the tab and its
+// window to the front, over what the user is doing.
+/** @param {number} ms */
+function leaveUnasked(ms) {
+  const until = Date.now() + ms;
+  const mayAsk = () => Date.now() >= until;
+  const event = BeforeUnloadEvent.prototype;
+  const { preventDefault } = event;
+  const returnValue = Object.getOwnPropertyDescriptor(event, "returnValue");
+  event.preventDefault = function () {
+    if (mayAsk()) preventDefault.call(this);
+  };
+  if (returnValue) {
+    Object.defineProperty(event, "returnValue", {
+      ...returnValue,
+      set(value) {
+        if (mayAsk()) returnValue.set?.call(this, value);
+      },
+    });
+  }
+  const handler = window.onbeforeunload;
+  if (handler) {
+    window.onbeforeunload = function (leaving) {
+      const question = handler.call(window, leaving);
+      return mayAsk() ? question : undefined;
+    };
+  }
+}
 
 // Closes a tab and resolves once it is gone. After input, a page with a beforeunload handler asks
 // whether to leave, and a page may have another JavaScript dialog open. With no debugger attached
@@ -546,15 +580,17 @@ const CLOSE_ENABLE_WAIT_MS = 1_000;
 // Every close, by an agent or by session cleanup, passes here. While agents are paused no tab closes, a
 // tab the user pinned never closes, and `check` (which throws to refuse, for an agent's close whether
 // the session may still close the tab) must hold too: both are asked before the debugger attaches, before each answer to a dialog and again
-// right before the tab is removed, since preparing the close takes a while. A refused close leaves the tab open and rejects.
-/** @param {number} tabId @param {{ check?: () => Promise<void> }} [options] */
+// right before the tab is removed, since preparing the close takes a while. `check` hears whether the removal
+// has begun. A refused close leaves the tab open and rejects.
+/** @param {number} tabId @param {{ check?: (removing: boolean) => Promise<void> }} [options] */
 export async function closeTab(tabId, { check } = {}) {
   // A pause that comes while a check reads storage, which the reading may predate, refuses the close too.
   const close = { paused: false };
+  let removing = false;
   const allowed = async () => {
     await Promise.all([isPaused().then((paused) => {
       if (paused) throw new Error(PAUSED_ERROR);
-    }), check?.()]);
+    }), check?.(removing)]);
     // After `check`, so that a refusal tells nothing of a tab the session may not see.
     await requireUnpinned(tabId);
     if (close.paused) throw new Error(PAUSED_ERROR);
@@ -594,8 +630,11 @@ export async function closeTab(tabId, { check } = {}) {
     // that dialog is answered, so it is not waited for longer than a page without one takes.
     const enabled = chrome.debugger.sendCommand(target, "Page.enable").catch(ignore("without the debugger the tab closes as it can"));
     await Promise.race([enabled, new Promise((resolve) => setTimeout(resolve, CLOSE_ENABLE_WAIT_MS))]);
+    const unasked = chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: "MAIN", injectImmediately: true, func: leaveUnasked, args: [UNASKED_MS] }).catch(ignore("a page that takes no script may ask, and is answered"));
+    await Promise.race([unasked, new Promise((resolve) => setTimeout(resolve, UNASKED_WAIT_MS))]);
     // Nothing awaits between this check and the removal.
     await allowed();
+    removing = true;
     await new Promise((resolve, reject) => {
       const removed = (/** @type {number} */ id) => {
         if (id === tabId) resolve(undefined);

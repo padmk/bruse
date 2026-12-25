@@ -59,20 +59,6 @@ async function contextsOf(url) {
   return contexts;
 }
 
-test("raw commands do not reach the extension's script world in a page", async () => {
-  // The menu at load makes the extension remove it with its own script in the page.
-  const { id: tabId } = await client.call("tabs.create", { url: `${site.origin}/#menu` });
-  await client.call("page.state", { tabId });
-  const reached = [];
-  for (let contextId = 1; contextId <= 60; contextId++) {
-    const reply = await client
-      .call("cdp", { tabId, method: "Runtime.evaluate", params: { contextId, expression: "globalThis.chrome?.runtime?.id ?? null", returnByValue: true } })
-      .catch(() => null);
-    if (reply?.result?.value) reached.push(`${contextId}:${reply.result.value === extensionId ? "this extension" : reply.result.value}`);
-  }
-  assert.deepEqual(reached, [], "no context of an extension answered");
-});
-
 test("raw commands that name a context run only in the page's own contexts", async () => {
   const tabId = await tabWithExtensionWorld("plain");
   const contexts = await contextsOf(`${site.origin}/#plain`);
@@ -83,8 +69,13 @@ test("raw commands that name a context run only in the page's own contexts", asy
   const refused = /only in the page's own contexts/;
   const expression = "globalThis.chrome?.runtime?.id ?? null";
 
-  await assert.rejects(send("Runtime.evaluate", { contextId: world.id, expression, returnByValue: true }), refused);
-  await assert.rejects(send("Runtime.evaluate", { uniqueContextId: world.uniqueId, expression, returnByValue: true }), refused);
+  // This extension's world and the content script of the other one.
+  const worlds = contexts.filter((context) => context.origin.startsWith("chrome-extension://"));
+  assert.equal(new Set(worlds.map((context) => context.origin)).size, 2, JSON.stringify(contexts));
+  for (const { id, uniqueId } of worlds) {
+    await assert.rejects(send("Runtime.evaluate", { contextId: id, expression, returnByValue: true }), refused);
+    await assert.rejects(send("Runtime.evaluate", { uniqueContextId: uniqueId, expression, returnByValue: true }), refused);
+  }
   const functionDeclaration = "function () { return globalThis.chrome?.runtime?.id ?? null; }";
   await assert.rejects(send("Runtime.callFunctionOn", { executionContextId: world.id, functionDeclaration, returnByValue: true }), refused);
   const { root } = await send("DOM.getDocument", {});

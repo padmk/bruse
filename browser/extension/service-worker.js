@@ -223,7 +223,7 @@ function currentEntryId(history) {
   return isRecord(entry) && typeof entry.id === "number" ? entry.id : undefined;
 }
 
-const DOWNLOAD_HINT = 'The file is in the browser\'s downloads folder. To learn the path of such a download, call tab.playwright.waitForEvent("download") in a tab with a page before the tab.goto(url) that starts it (the goto fails with this message), then read the download\'s path().';
+const DOWNLOAD_HINT = 'A downloaded file is in the browser\'s downloads folder. To learn its path, call tab.playwright.waitForEvent("download") in a tab with a page before the tab.goto(url) that starts it (the goto fails with this message), then read the download\'s path().';
 
 // Opens a tab without taking the user's focus: in the window the user used last or, when the browser has
 // no normal window (none at all, or only popup and app windows), in a new window that opens unfocused.
@@ -331,8 +331,7 @@ const handlers = {
     if (url) await cdp(tabId, "Network.enable", {}, undefined, undefined, request).catch(ignore("a page the debugger cannot attach to loads as it is"));
     if (url) await waitForLoad(tabId, undefined, request, { usable: true });
     const opened = await chrome.tabs.get(tabId).catch(() => null);
-    // The browser closes a new tab whose address turns out to be a file to download.
-    if (!opened) throw new Error(`The tab opened for ${url} closed right away, as the browser does when an address is a file, which it downloads instead of showing. ${DOWNLOAD_HINT}`);
+    if (!opened) throw new Error(`The tab opened for ${url} closed before its page came. The browser closes a new tab whose address is a file, which it downloads instead of showing; otherwise the user closed it. ${DOWNLOAD_HINT}`);
     return reportTab(opened, request);
   },
 

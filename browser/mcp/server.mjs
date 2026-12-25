@@ -241,15 +241,25 @@ class ReplHost {
   }
 
   // Replaces the worker and has the extension cancel the browser requests the old one left in flight.
-  // Resolves with whether the extension confirmed that.
-  async restart() {
+  // `confirmed` resolves with whether the extension did, `terminated` once the old worker's code ended,
+  // which takes as long as a child process it waits for.
+  replace() {
     const old = this.worker;
     for (const entry of this.pending.values()) entry.stopTimer();
     this.pending.clear();
     const held = this.pressed.take();
     this.start();
-    const [confirmed] = await Promise.all([cancelInFlight(this.generation), old.terminate()]);
-    releaseInput(held);
+    const confirmed = cancelInFlight(this.generation).then((answer) => {
+      releaseInput(held);
+      return answer;
+    });
+    return { confirmed, terminated: old.terminate() };
+  }
+
+  // Replaces the worker and waits for the end of the old one. Resolves as `confirmed` does.
+  async restart() {
+    const { confirmed, terminated } = this.replace();
+    await terminated;
     return confirmed;
   }
 
@@ -439,7 +449,9 @@ let shuttingDown = false;
 function shutDown() {
   if (shuttingDown) return;
   shuttingDown = true;
-  endSession()
+  // The session's code stops first, so that it neither acts after the end nor leaves a key or button held.
+  (repl.relayedGeneration ? repl.replace().confirmed : Promise.resolve())
+    .then(endSession)
     .catch(logFailure("Ending the session"))
     .finally(() => process.exit(0));
 }

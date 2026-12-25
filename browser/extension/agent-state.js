@@ -1,9 +1,6 @@
 // The stored record of agent sessions' tabs (see AgentState). sessions.js keeps it; this module only
 // reads and writes it, without listeners, so the popup can use it.
 
-import { isRecord } from "./record.js";
-import { isHandoffReason, isTabName } from "./shared.js";
-
 /** @typedef {import("./shared.js").AgentTabEntry} AgentTabEntry */
 
 /**
@@ -23,65 +20,12 @@ export function isKeptMark(mark) {
   return mark === "deliverable" || mark === "handoff";
 }
 
-/**
- * @param {unknown} value
- * @returns {string | null}
- */
-function stringOrNull(value) {
-  return typeof value === "string" ? value : null;
-}
-
-/**
- * @param {unknown} value
- * @returns {(string | null)[]}
- */
-function sessionList(value) {
-  return Array.isArray(value) ? value.filter((id) => id === null || typeof id === "string") : [];
-}
-
-/**
- * @param {unknown} value
- * @returns {Record<string, AgentTabEntry>}
- */
-function tabEntries(value) {
-  /** @type {Record<string, AgentTabEntry>} */
-  const entries = {};
-  if (!isRecord(value)) return entries;
-  for (const [tabId, entry] of Object.entries(value)) {
-    if (!isRecord(entry)) continue;
-    const { handoff } = entry;
-    const sessionId = stringOrNull(entry.sessionId);
-    entries[tabId] = { sessionId, mark: stringOrNull(entry.mark) };
-    if (sessionId && isTabName(entry.name)) entries[tabId].name = entry.name;
-    if (typeof entry.groupId === "number") entries[tabId].groupId = entry.groupId;
-    if (sessionId && entry.mark === "handoff" && isRecord(handoff) && typeof handoff.id === "string" && isHandoffReason(handoff.reason) && typeof handoff.done === "boolean") {
-      entries[tabId].handoff = { id: handoff.id, reason: handoff.reason, done: handoff.done };
-    }
-  }
-  return entries;
-}
-
-/**
- * What storage holds, as an AgentState: a missing or malformed field is empty.
- * @param {unknown} stored
- * @returns {AgentState}
- */
-function parseAgentState(stored) {
-  const record = isRecord(stored) ? stored : {};
-  /** @type {AgentState} */
-  const state = { tabs: tabEntries(record.tabs), windowGroups: {}, pausedEnds: sessionList(record.pausedEnds), absentEnds: sessionList(record.absentEnds), closing: tabEntries(record.closing) };
-  if (isRecord(record.windowGroups)) {
-    for (const [windowId, groupId] of Object.entries(record.windowGroups)) {
-      if (typeof groupId === "number") state.windowGroups[windowId] = groupId;
-    }
-  }
-  return state;
-}
-
 /** @returns {Promise<AgentState>} */
 export async function loadAgentState() {
+  // A record an older version wrote may lack a field.
+  /** @type {{ agentState?: Partial<AgentState> }} */
   const { agentState } = await chrome.storage.local.get("agentState");
-  return parseAgentState(agentState);
+  return { tabs: {}, windowGroups: {}, pausedEnds: [], absentEnds: [], closing: {}, ...agentState };
 }
 
 /**
@@ -101,6 +45,9 @@ export async function tabOwner(tabId) {
   return (await loadAgentState()).tabs[tabId]?.sessionId ?? null;
 }
 
+// What the browser gives as the group of a tab in none.
+const NO_GROUP = -1;
+
 /**
  * Whether the user took an agent's tab for themselves: pinned it, moved it out of the group Bruse or the
  * agent put it in, or has it in front of them. A tab in front is the active one of the focused window, or
@@ -114,7 +61,9 @@ export async function tabOwner(tabId) {
 export async function userTookTab(tabId, entry, state) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab) return false;
-  if (tab.pinned || (entry.groupId !== undefined && tab.groupId !== entry.groupId)) return true;
+  // A tab that never got a group, such as one of a popup window, may only be in the group Bruse is putting it in.
+  const moved = entry.groupId === undefined ? tab.groupId !== NO_GROUP && !Object.values(state.windowGroups).includes(tab.groupId) : tab.groupId !== entry.groupId;
+  if (tab.pinned || moved) return true;
   if (!tab.active) return false;
   if ((await chrome.windows.get(tab.windowId).catch(() => null))?.focused) return true;
   const others = await chrome.tabs.query({ windowId: tab.windowId });

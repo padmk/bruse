@@ -39,64 +39,34 @@ const WAKE_ALARM = "hub-connection";
  */
 
 /**
- * Where the connection is: a socket of generation `gen` (connecting or open, as its readyState says),
- * or the wait before the next attempt.
- * @typedef {{ phase: "socket", gen: number, socket: WebSocket, deadline: ReturnType<typeof setTimeout> } | { phase: "waiting", gen: number, timer: ReturnType<typeof setTimeout> }} Connection
+ * The latest connection. The next one is made only once this one has closed, so there are never two.
+ * @type {{ gen: number, socket: WebSocket, deadline: ReturnType<typeof setTimeout> } | null}
  */
-
-/** @type {Connection | null} */
 let connection = null;
-
-// The one place the connection changes phase; it ends what the previous phase held.
-/** @param {Connection} next */
-function enter(next) {
-  if (connection?.phase === "socket") clearTimeout(connection.deadline);
-  if (connection?.phase === "waiting") clearTimeout(connection.timer);
-  connection = next;
-}
 
 /** @param {HubHandlers} handlers */
 function connect(handlers) {
   const gen = (connection?.gen ?? 0) + 1;
-  /** @type {WebSocket} */
-  let socket;
-  try {
-    socket = new WebSocket(HUB_URL);
-  } catch (error) {
-    logFailure("Opening the hub connection")(error);
-    wait(handlers, gen);
-    return;
-  }
-  const current = () => connection?.phase === "socket" && connection.socket === socket;
-  const closeIfStalled = () => {
-    if (current()) socket.close();
-  };
-  enter({ phase: "socket", gen, socket, deadline: setTimeout(closeIfStalled, CONNECT_TIMEOUT_MS) });
+  const socket = new WebSocket(HUB_URL);
+  const closeLater = () => setTimeout(() => socket.close(), CONNECT_TIMEOUT_MS);
+  const current = (connection = { gen, socket, deadline: closeLater() });
   socket.addEventListener("open", () => {
-    if (!current() || connection?.phase !== "socket") return;
     // Also bound how long an open connection may stay unauthenticated (cleared by markHubAuthenticated).
-    clearTimeout(connection.deadline);
-    connection.deadline = setTimeout(closeIfStalled, CONNECT_TIMEOUT_MS);
+    clearTimeout(current.deadline);
+    current.deadline = closeLater();
     handlers.opened(gen);
   });
   socket.addEventListener("message", ({ data }) => {
     handlers
       .message(gen, data)
-      .then((reply) => {
-        if (reply !== null && current() && socket.readyState === WebSocket.OPEN) socket.send(reply);
-      })
+      .then((reply) => reply !== null && sendToHub(gen, reply))
       .catch(logFailure("Handling a hub message"));
   });
   socket.addEventListener("close", () => {
-    if (!current()) return;
+    clearTimeout(current.deadline);
     handlers.closed(gen);
-    wait(handlers, gen);
+    setTimeout(() => connect(handlers), RETRY_MS);
   });
-}
-
-/** @param {HubHandlers} handlers @param {number} gen */
-function wait(handlers, gen) {
-  enter({ phase: "waiting", gen, timer: setTimeout(() => connect(handlers), RETRY_MS) });
 }
 
 function keepRunning() {
@@ -118,17 +88,17 @@ export function startHubConnection(handlers) {
 // Sends `text` on the connection of generation `gen`, if it is still the open one.
 /** @param {number} gen @param {string} text */
 export function sendToHub(gen, text) {
-  if (connection?.phase === "socket" && connection.gen === gen && connection.socket.readyState === WebSocket.OPEN) connection.socket.send(text);
+  if (connection?.gen === gen && connection.socket.readyState === WebSocket.OPEN) connection.socket.send(text);
 }
 
 // Clears the authentication deadline once the hub of generation `gen` has proved the pairing secret.
 /** @param {number} gen */
 export function markHubAuthenticated(gen) {
-  if (connection?.phase === "socket" && connection.gen === gen) clearTimeout(connection.deadline);
+  if (connection?.gen === gen) clearTimeout(connection.deadline);
 }
 
 // Drops the connection of generation `gen`, if it is still the current one; a new one follows.
 /** @param {number} gen */
 export function reconnectHub(gen) {
-  if (connection?.phase === "socket" && connection.gen === gen) connection.socket.close();
+  if (connection?.gen === gen) connection.socket.close();
 }

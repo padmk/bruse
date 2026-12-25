@@ -13,7 +13,7 @@ const SEED = Number(process.env.HOIST_SEED ?? 0x5eed);
 const CASES = Number(process.env.HOIST_CASES ?? 400);
 
 // Globals the generated statements use, defined the same way in the oracle and in the REPL.
-const SETUP = "var x = 1, obj = { return: 1, typeof: 1 }, arr = [1]; function f() { return 1 }";
+const SETUP = "var x = 1, obj = { return: 1, typeof: 1, delete: 1 }, arr = [1]; function f() { return 1 }";
 // Summarizes a declared value comparably across realms.
 const SUMMARY = `globalThis.S = (v) => typeof v === "function"
   ? (/^class/.test(Function.prototype.toString.call(v)) ? "class:" + v.v : v.constructor.name === "AsyncFunction" ? "async" : "fn:" + v())
@@ -46,6 +46,7 @@ const DECLARE = {
   class: "class N { static v = V }", function: "function N() { return V }", asyncFunction: "async function N() { return V }",
   functionBodyNextLine: "let N = function ()\n{ return V }", templateNextLine: "let N = `${V\n}`", templateMiddleNextLine: "let [N] = `${V\n}-${V}`",
   regexInitializer: 'let [N] = 8 / /,x/.source.length + ""', lineBreakBeforeOperator: "let N = V\n != 0",
+  divisionAfterPostfix: "let N = x++ / 2", divisionAfterKeywordProperty: "let N = obj.return / V", keywordPropertyAtLineEnd: "let N = obj.delete",
   prefixAtLineEndInPattern: "let [N] = [V], N = ++\nx", typeofPrefixInPattern: "const { k: N } = { k: V }, N = typeof ++\nx",
 };
 // Declarations in nested scopes; M is replaced by a fresh name that must not become a global.

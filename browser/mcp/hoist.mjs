@@ -19,23 +19,25 @@ function scan(code) {
   const tokens = [];
   const brackets = []; // stack of "(", "[", "{", "${"
   let i = 0;
-  let lastSignificant = ""; // last token text, for regex detection and statement starts
+  let lastSignificant = ""; // last token text (")" for one that ends an operand), for regex detection and statement starts
   let newlineSinceLast = true;
   let statementStart = true;
 
   const push = (start, end, kind, extra) => {
     const text = code.slice(start, end);
     const previous = tokens[tokens.length - 1];
+    // A keyword after a "." (not one of a spread's three) is a property name like any other.
+    const property = kind === "word" && previous?.text === "." && tokens[tokens.length - 2]?.text !== ".";
     // A line break at depth 0 ends the statement unless the surrounding tokens continue it. A prefix
     // ++ or -- continues onto its operand; a postfix one ends the expression.
-    const declaresName = DECLARES_NAME.has(previous?.text) && tokens[tokens.length - 2]?.text !== ".";
+    const continuesAfter = !!previous && !previous.property && (CONTINUES_AFTER.has(previous.text) || DECLARES_NAME.has(previous.text));
     // "!" followed by "=" is the start of != or !==, which continue the expression before them. Template
     // text after a substitution starts with "}" and always continues the literal.
     const continuesBefore = CONTINUES_BEFORE.has(kind === "template" ? text[0] : text) || (text === "!" && code[end] === "=");
     const lineBoundary =
-      newlineSinceLast && brackets.length === 0 && !!previous && !CONTINUES_AFTER.has(previous.text) && !declaresName && !previous.prefix && !continuesBefore;
-    tokens.push({ start, end, kind, text, depth: brackets.length, lineBoundary, newlineBefore: newlineSinceLast, statementStart: statementStart || lineBoundary || !previous, ...extra });
-    lastSignificant = text;
+      newlineSinceLast && brackets.length === 0 && !!previous && !continuesAfter && !previous.prefix && !continuesBefore;
+    tokens.push({ start, end, kind, text, depth: brackets.length, lineBoundary, newlineBefore: newlineSinceLast, statementStart: statementStart || lineBoundary || !previous, property, ...extra });
+    lastSignificant = property ? ")" : text;
     newlineSinceLast = false;
     statementStart = false;
   };
@@ -111,8 +113,9 @@ function scan(code) {
       const postfix =
         !newlineSinceLast &&
         !!previous &&
-        ((previous.kind === "word" && (!KEYWORDS_BEFORE_REGEX.has(previous.text) || tokens[tokens.length - 2]?.text === ".")) || previous.kind === "string" || previous.kind === "template" || previous.kind === "regex" || previous.text === ")" || previous.text === "]");
-      push(i, i + 2, "punct", postfix ? undefined : { prefix: true });
+        ((previous.kind === "word" && (previous.property || !KEYWORDS_BEFORE_REGEX.has(previous.text))) || previous.kind === "string" || previous.kind === "template" || previous.kind === "regex" || previous.text === ")" || previous.text === "]");
+      push(i, i + 2, "punct", { prefix: !postfix });
+      if (postfix) lastSignificant = ")";
       i += 2;
     } else {
       push(i, i + 1, "punct");
@@ -123,10 +126,11 @@ function scan(code) {
 }
 
 export function hoistTopLevelDeclarations(code) {
-  // Cells run in sloppy mode so that rewritten names become globals; a leading directive would undo that.
-  code = code.replace(/^(\s*)(["'])use strict\2;?/, "$1");
   const tokens = scan(code);
   const edits = []; // { at, remove, insert }
+  // Cells run in sloppy mode so that rewritten names become globals; a leading directive would undo that.
+  const [first, second] = tokens;
+  if (/^(["'])use strict\1$/.test(first?.text) && (!second || second.text === ";" || second.lineBoundary)) edits.push({ at: first.start, remove: first.text.length, insert: "" });
   const exportedFunctions = [];
   // A declaration turned into an assignment expression needs a ";" after its body.
   const terminate = (from) => {

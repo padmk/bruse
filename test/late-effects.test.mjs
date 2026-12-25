@@ -143,6 +143,37 @@ test("a key held before the REPL is reset is released", async (t) => {
   await until(() => tabTitled("Released Shift"), { message: "the held Shift to be released" });
 });
 
+test("a key held in a shared tab when the agent's client goes away is released", async (t) => {
+  const s = await env.session();
+  const page = `<title>Left key</title><script>addEventListener("keyup", (event) => (document.title = "Released " + event.key))</script>`;
+  const { targetId } = await env.browser.cdp.send("Target.createTarget", { url: `data:text/html,${page}` });
+  t.after(() => env.browser.cdp.send("Target.closeTarget", { targetId }));
+  const { id } = await until(() => tabTitled("Left key"), { message: "the page to open" });
+  await env.share(id);
+  await s.js(`const tab = await cua.getTab(${id}); await tab.cdpSender()("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });`);
+  await s.close();
+  await until(() => tabTitled("Released Shift"), { message: "the held Shift to be released" });
+});
+
+test("a session ends at once also while its code waits for a child process", async () => {
+  const s = await env.session();
+  await s.js(`const tab = await cua.createBrowserTab("1", "data:text/html,<title>Child probe</title>");`);
+  const { id } = await until(() => tabTitled("Child probe"), { message: "Child probe to open" });
+  s.request("tools/call", { name: "js", arguments: { code: `(await import("node:child_process")).execSync("sleep 8");` } }).catch(ignore("the session ends before the call answers"));
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const closed = s.close();
+  await until(async () => !(await env.inPopup(`chrome.tabs.get(${id}).then(() => true, () => false)`)), { timeoutMs: 4_000, message: "the tab to close" });
+  await closed;
+});
+
+test("a loop that tries a browser call again and again ends with a reset", async (t) => {
+  const s = await env.session();
+  t.after(() => s.close());
+  await s.js("(async () => { for (;;) { try { await cua.listTabs({ emit: false }); } catch { /* again */ } } })();");
+  await s.request("tools/call", { name: "js_reset", arguments: {} });
+  assert.match(await s.js("nodeRepl.write('answers');", 5_000), /answers/);
+});
+
 // Before a press the server asks macOS which app is in front (the focus guard, see focus-guard.mjs), and
 // it waits for the answer. Here the answer never comes (lsappinfo hangs until its 2 s limit), so the
 // press waits while the REPL is reset.
