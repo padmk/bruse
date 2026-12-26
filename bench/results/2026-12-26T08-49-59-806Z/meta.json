@@ -1,0 +1,10 @@
+{
+  "revision": "bdfe044e1949e3b08246fde16191cd08a7be5c42",
+  "suite": "real",
+  "agent": "chatgpt-app",
+  "model": "gpt-6.3-astra",
+  "effort": "low",
+  "reps": 3,
+  "agentVersion": "0.180.0-alpha.5.1",
+  "startedAt": "2026-12-26T08:49:59.806Z"
+}

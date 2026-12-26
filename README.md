@@ -36,8 +36,14 @@ paginated shop and a single-page app), measured on 2026-12-25 with the same mode
 median run took 22 to 61 % less time and 39 to 69 % less money than Claude in Chrome, with all 96 runs
 of both tools passing. That is one computer, one browser (Brave), one model (Claude Opus 5.6, medium
 effort) and eight runs per task, on version 0.33.0; on one of the tasks the difference in time is within
-the spread of the runs. See [the benchmark](bench/README.md) for the method, every run and what the
-numbers do not cover.
+the spread of the runs.
+
+In the ChatGPT app the same tasks took 21 to 46 % less time than with the app's built-in browser on five of
+the six and as long on the paginated shop, with 21 to 50 % fewer input tokens on all six (2026-12-26, GPT-6.3
+Astra, low effort, three runs per task and tool, all 36 passing). On the Python documentation, where the
+difference was largest, it is within the spread of the runs. Bruse had both settings from
+[Codex and ChatGPT](#codex-and-chatgpt). See [the benchmark](bench/README.md) for the method, every run and
+what the numbers do not cover.
 
 ## Requirements
 

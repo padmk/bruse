@@ -190,7 +190,8 @@ profile, `--remote-debugging-pipe` and `--enable-unsafe-extension-debugging`, an
 
 ## Benchmarks
 
-`bench/` compares Bruse with Claude in Chrome on local task pages; see [bench/README.md](../bench/README.md).
+`bench/` compares Bruse with Claude in Chrome on local task pages and public websites, and with the ChatGPT
+app's built-in browser on the public ones; see [bench/README.md](../bench/README.md).
 `bench/injection.mjs` measures whether page content steers an agent into leaking a local file.
 
 ## Releasing

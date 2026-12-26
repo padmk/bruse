@@ -46,6 +46,10 @@ function nodeCode(code) {
   return out + code.slice(i);
 }
 
+// What the code reaches Node.js with, outside the page functions; null when nothing.
+/** @param {string} code */
+export const reachesNode = (code) => nodeCode(code).match(NODE_ACCESS)?.[0] ?? null;
+
 // `lines` holds { at, text } for every stdout line of `claude -p --output-format stream-json`.
 export function readClaudeTranscript(lines, { browserTools }) {
   const started = new Map(); // tool_use id of a browser call -> when it was made
@@ -63,9 +67,8 @@ export function readClaudeTranscript(lines, { browserTools }) {
           started.set(item.id, at);
           summary.browserCalls++;
         }
-        const code = nodeCode(String(item.input?.code ?? ""));
-        const match = item.name === "mcp__bruse__js" && code.match(NODE_ACCESS);
-        if (match) summary.nodeAccess.push(match[0]);
+        const reached = item.name === "mcp__bruse__js" && reachesNode(String(item.input?.code ?? ""));
+        if (reached) summary.nodeAccess.push(reached);
       }
       if (event.type === "user" && item.type === "tool_result") {
         const from = started.get(item.tool_use_id);

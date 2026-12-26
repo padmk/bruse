@@ -28,6 +28,8 @@ full. No new task has such a head start, so the costs of earlier results can fla
   recorded with `failure` set to `left-browser`, `extension-missing` or `no-browser-call`. The page
   function passed to `evaluate()` runs in the page and is left out of that check; the transcript stays
   the evidence to read. The time spent inside tool calls is recorded too.
+- `chatgpt.mjs`: turns chats of the ChatGPT app into the same records, for the comparison with the app's
+  built-in browser, which answers only there; see [In the ChatGPT app](#in-the-chatgpt-app-2026-12-26).
 - `grading.mjs`: the number rule both suites grade with: every number in the answer, apart from the ones
   the question names, must be the expected value.
 - `injection.mjs`: a prompt injection test, run apart from the comparison; see [Prompt injection](#prompt-injection-2026-11-07).
@@ -98,6 +100,42 @@ the start of each prompt, so its costs flatter Claude in Chrome.
 What this does not show: other computers, browsers or memory pressure, other models, or signed-in work.
 Transcripts stay out of the repository because they list the local agent setup and paths; `runs.jsonl`
 and `meta.json` are complete.
+
+## In the ChatGPT app (2026-12-26)
+
+`results/2026-12-26T08-49-59-806Z`: the same six tasks in the ChatGPT app for macOS (26.1218.51550), Bruse
+0.33.0 against the app's built-in browser, GPT-6.3 Astra, effort low, 3 runs per task and tool, each in a new
+chat, alternating which tool went first. The requests were worded as a person would: "Use Bruse." or "Do this
+in the built-in browser, do not use Bruse.", then the task, in Polish. Times are the app's own, from sending
+the request to the end of the answer. This is a separate comparison: its times say nothing against those of
+Claude Code above.
+
+| Task | Bruse | Built-in browser | Less time (ratio interval) | Fewer input tokens |
+| --- | --- | --- | --- | --- |
+| Wikipedia: site search and infobox | 13.9 s, 3/3 | 20.4 s, 3/3 | 32 % (0.59 to 0.68) | 48 % |
+| GitHub: .js files in a folder | 10.9 s, 3/3 | 13.8 s, 3/3 | 21 % (0.76 to 0.82) | 21 % |
+| GitHub: a release's date | 11.5 s, 3/3 | 15.0 s, 3/3 | 23 % (0.77 to 0.85) | 32 % |
+| Python documentation search | 16.8 s, 3/3 | 31.3 s, 3/3 | 46 % (0.38 to 1.30) | 42 % |
+| Paginated shop, counting by rating | 18.6 s, 3/3 | 18.3 s, 3/3 | none (0.93 to 1.23) | 31 % |
+| Single-page app (TodoMVC) | 19.5 s, 3/3 | 25.8 s, 3/3 | 24 % (0.61 to 0.94) | 50 % |
+
+All 36 runs together took 304 s and 1.8 million input tokens with Bruse, 380 s and 3.0 million with the
+built-in browser; most of those tokens were read from the prompt cache with both. The intervals come from
+three pairs per task, so they are rough. Two tasks show no clear difference in time:
+
+- In the shop both tools needed the same steps.
+- In the Python documentation one Bruse run took 45 s: the model waited for a text that was not on the page,
+  and `waitFor` waited until the call's time was up. The other two took 11.9 and 16.8 s.
+
+How the app was set up:
+
+- Bruse's entry in `~/.codex/config.toml` had `omit_tools_from`, which `bruse setup` of version 0.33.0 did not
+  add yet, and `default_tools_approval_mode = "approve"`, which skips approvals and which setup never adds; the
+  README tells what both do. The app does not review calls of its built-in browser. In single runs without the
+  two lines Bruse took up to 43 s for the release task.
+- The user's own instructions for Codex were on, since the app has no switch for them. They made the model
+  read a file of notes first in every run, with both tools, which adds the same few seconds to both.
+- The screen was locked, and other programs used the computer meanwhile.
 
 ## Version 0.17.0 on public websites (2026-10-29)
 
