@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A screenshot during a smooth scroll shows where the page comes to rest.** Taken right after a step that made the page scroll, it could come out shifted, with an empty band at the top, or show the place the page was leaving, so a click at a point in the image missed. Bruse now takes it again once the page stands still, for at most 2 seconds.
+
 ## 0.34.0
 
 - **Codex and the ChatGPT app see Bruse's whole replies.** The model could call Bruse from a script of its own that cut each reply before the model saw it, and then needed more steps. `bruse setup` now adds `omit_tools_from = ["code_mode", "deferred"]` to Bruse's entry in `~/.codex/config.toml`, so that the model calls the tool directly. A value you set yourself stays.

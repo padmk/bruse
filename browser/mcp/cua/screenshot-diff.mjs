@@ -5,10 +5,42 @@ import { checkSize, decodeScreenshot } from "./screenshot-png.mjs";
 /** @typedef {import("./tab.mjs").Tab} Tab */
 /** @typedef {{ fullPage?: boolean, clip?: { x: number, y: number, width: number, height: number } }} CaptureOptions */
 
+// A capture during which the page scrolled is taken again once it stands still, for at most SCROLL_MAX_MS:
+// Chromium's longest smooth scroll takes about 1.5 s, and a page that never stops gives the last capture.
+const SCROLL_MAX_MS = 2_000;
+// Resolves with whether anything in the document scrolled, once nothing has for a few frames. It counts frames,
+// because Chromium holds the timers of a tab nobody sees for longer than a capture takes.
+const SCROLLED = `(stillFrames, maxMs) => new Promise((resolve) => {
+  let scrolled = false, still = 0;
+  const moved = () => { scrolled = true; still = 0; };
+  const done = () => { removeEventListener("scroll", moved, true); clearTimeout(limit); still = Infinity; resolve(scrolled); };
+  const frame = () => { if (++still > stillFrames) done(); else requestAnimationFrame(frame); };
+  addEventListener("scroll", moved, true);
+  const limit = setTimeout(done, maxMs);
+  requestAnimationFrame(frame);
+})`;
+const STILL_FRAMES = 3;
+
+// The image is cut out at a place in the document, read before the browser draws it. A page that scrolls in
+// between (a smooth scroll the agent's code or click began) would give a shifted image, or one of where it was.
+/** @param {Tab} tab @param {CaptureOptions} options @param {boolean} compare */
+async function capture(tab, options, compare) {
+  if (options.fullPage) return (await captureOnce(tab, options, compare)).image;
+  const deadline = Date.now() + SCROLL_MAX_MS;
+  for (;;) {
+    const left = Math.max(0, deadline - Date.now());
+    const [{ image, moved }, scrolled] = await Promise.all([
+      captureOnce(tab, options, compare),
+      tab.evaluateInPage(`(${SCROLLED})(${STILL_FRAMES}, ${left})`).catch(() => false),
+    ]);
+    if (!(moved || scrolled) || Date.now() >= deadline) return image;
+  }
+}
+
 // Both paths use CSS pixels relative to the visual viewport, so a change rectangle can
 // be passed straight to screenshot({clip}) even after scrolling and on high-DPI screens.
 /** @param {Tab} tab @param {CaptureOptions} options @param {boolean} compare */
-async function capture(tab, { fullPage = false, clip }, compare) {
+async function captureOnce(tab, { fullPage = false, clip }, compare) {
   const { dialog } = await tab.pageState();
   if (dialog) throw new Error(`A JavaScript ${dialog.type} dialog is open on this tab (${JSON.stringify(dialog.message)}), and the page cannot be captured behind it; handle it with getJsDialog() first`);
   const cdp = tab.cdpSender(null, { timeoutMs: PAGE_CODE_MS });
@@ -33,7 +65,11 @@ async function capture(tab, { fullPage = false, clip }, compare) {
     if (fullPage || !isUnresponsivePageError(error.message)) throw error;
     throw new Error("No screenshot frame arrived in time. Retry after the page changes or use getAXState().", { cause: error });
   });
-  return { data, width: Math.round(region.width), height: Math.round(region.height) };
+  const { cssVisualViewport: now } = fullPage ? metrics : await cdp("Page.getLayoutMetrics");
+  return {
+    image: { data, width: Math.round(region.width), height: Math.round(region.height) },
+    moved: now.pageX !== viewport.pageX || now.pageY !== viewport.pageY,
+  };
 }
 
 /** @param {Tab} tab @param {CaptureOptions} [options] */

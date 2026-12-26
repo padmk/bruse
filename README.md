@@ -475,7 +475,8 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
   script requests in flight are answered (each for at most 1.5 s, 3 s from the action) and the DOM has had
   no mutations for 60 ms. A read that finds nothing changed by a click waits up to 1 s from the click for a
   first change.
-- Screenshots are captured in CSS pixels, so points in the image are the points `click([x, y])` takes.
+- Screenshots are captured in CSS pixels, so points in the image are the points `click([x, y])` takes. While
+  the page scrolls, for example smoothly to a link's target, the capture waits up to 2 s for it to stand still.
 - `tab.hover()` and `locator.hover()` open hover menus; `tab.drag()` takes element numbers or points and
   `locator.dragTo()` drags onto another element; `tab.dev.requests()` lists recent network requests,
   for example to confirm a submission made with `fetch`.

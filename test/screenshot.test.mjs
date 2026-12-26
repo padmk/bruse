@@ -13,6 +13,11 @@ before(async () => {
       body { height: 5000px; margin: 0 }
       div { position: absolute; left: 20px; top: 1040px; width: 40px; height: 30px }
     </style><div></div>`,
+    "/smooth": `<!doctype html><style>
+      html { scroll-behavior: smooth; scrollbar-width: none }
+      body { height: 9000px; margin: 0; background: linear-gradient(white 2000px, blue 2000px) }
+      header { position: fixed; inset: 0 0 auto; height: 40px; background: red }
+    </style><header></header>`,
   });
 });
 // Each scenario owns its REPL. A timeout in Chromium can reset that worker.
@@ -86,6 +91,35 @@ test("threshold counts each changed pixel once and leaves the reference reusable
   assert.equal(result[1].changedPixels, 2);
   assert.deepEqual(result[1].bounds, { x: 0, y: 0, width: 320, height: 240 });
   assert.equal(result[2].changedPixels, 0);
+});
+
+test("a screenshot during a smooth scroll shows where the page comes to rest", async (t) => {
+  const session = await openScreen(t);
+  await session.js(`
+    await screenTab.goto("${site.origin}/smooth");
+    await screenTab.setViewport({width:320,height:240,deviceScaleFactor:1});
+    const colorsAt = (image, points) => screenTab.playwright.evaluate(async ({ bytes, points }) => {
+      const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
+      const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+      ctx.drawImage(bitmap, 0, 0);
+      return points.map(([x, y]) => {
+        const [red, green, blue] = ctx.getImageData(x, y, 1, 1).data;
+        return red > 200 && green < 60 ? "red" : blue > 200 && green < 60 ? "blue" : "other";
+      });
+    }, { bytes: Array.from(image), points });
+    const scrollFromTop = () => screenTab.playwright.evaluate(() => {
+      scrollTo({ top: 0, behavior: "instant" });
+      scrollTo(0, 2100);
+    });
+  `);
+  // The header stays at the top of the image, and what is under it is the end of the scroll.
+  await session.js("await scrollFromTop()");
+  assert.deepEqual(await session.json("colorsAt(await screenTab.getScreenshot({emit:false}), [[5, 5], [5, 35], [5, 60], [5, 230]])"), ["red", "red", "blue", "blue"]);
+  await session.js("await scrollFromTop()");
+  assert.deepEqual(await session.json("colorsAt(await screenTab.screenshot({clip:{x:0,y:20,width:100,height:100}}), [[5, 5], [5, 40], [5, 95]])"), ["red", "blue", "blue"]);
+  // A page that never stands still still gives an image.
+  await session.js("await screenTab.playwright.evaluate(() => { setInterval(() => scrollBy({ top: 1, behavior: 'instant' }), 16) })");
+  assert.ok(await session.json("screenTab.screenshot().then((image) => image.length)") > 0);
 });
 
 test("a missing frame fails without resetting the REPL or losing its reference", async (t) => {
