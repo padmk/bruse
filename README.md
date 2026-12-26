@@ -15,7 +15,6 @@
 <p align="center">
   <a href="#install"><b>Install</b></a> ·
   <a href="#usage"><b>Usage</b></a> ·
-  <a href="#when-a-tab-needs-you"><b>Demo</b></a> ·
   <a href="#for-ai-agents"><b>For AI agents</b></a> ·
   <a href="#commands"><b>Commands</b></a> ·
   <a href="#security-and-privacy"><b>Security</b></a> ·
@@ -25,25 +24,25 @@
 
 **Bruse (browser use) is an MCP server and a browser extension that give local AI agents fast, background control of your real browser, independent of any vendor's runtime.** The agent (Claude Code, Codex or another MCP client) gets a persistent JavaScript REPL with a `cua` object that reads and operates your Chromium browser's tabs in the background, without taking focus or moving the cursor.
 
-- **Your browser, your sign-ins.** Its tabs open in your browser profile, where you are already signed in, in a collapsed "Bruse" tab group.
+- **Your browser, your sign-ins.** Agent tabs open in your browser profile, where you are already signed in, in a collapsed "Bruse" tab group.
 - **Fewer turns.** The API follows the shape of Codex's browser computer use: numbered accessibility trees with diffs, input by element number, Playwright-style locators, dialogs, uploads and downloads. An agent batches many steps into one call.
 - **You stay in control.** By default an agent uses only the tabs it opens and the tabs you share with it. **Pause agents** in the toolbar popup detaches it from every tab at once.
 - **One tool for every MCP client,** including ones without a browser tool of their own. If your client's own browser tool already does what you need, a second tool may not add much.
 - **Nothing third-party.** No npm dependencies in what you install (the repository's type checker and linter are development tools that never ship), no telemetry; setup writes native messaging host manifests in the browser's user data directory and does not change browser profiles, browser policies or system settings.
 
 On six read and interaction tasks on public websites (Wikipedia, GitHub, the Python documentation, a
-paginated shop and a single-page app), measured on 2026-12-25 with the same model and prompts, Bruse's
-median run took 22 to 61 % less time and 39 to 69 % less money than Claude in Chrome, with all 96 runs
-of both tools passing. That is one computer, one browser (Brave), one model (Claude Opus 5.6, medium
-effort) and eight runs per task, on version 0.33.0; on one of the tasks the difference in time is within
-the spread of the runs.
+paginated shop and a single-page app), the median run with Bruse 0.33.0 compares like this:
 
-In the ChatGPT app the same tasks took 21 to 46 % less time than with the app's built-in browser on five of
-the six and as long on the paginated shop, with 21 to 50 % fewer input tokens on all six (2026-12-26, GPT-6.3
-Astra, low effort, three runs per task and tool, all 36 passing). On the Python documentation, where the
-difference was largest, it is within the spread of the runs. Bruse had both settings from
-[Codex and ChatGPT](#codex-and-chatgpt). See [the benchmark](bench/README.md) for the method, every run and
-what the numbers do not cover.
+| Compared with | Time | Cost or tokens | Measured with |
+| --- | --- | --- | --- |
+| Claude in Chrome | 22 to 61% less | 39 to 69% lower cost | Claude Code, Claude Opus 5.6, medium effort, 8 runs per task and tool, 2026-12-25 |
+| The ChatGPT app's built-in browser | 21 to 46% less on five tasks, the same on the shop | 21 to 50% fewer input tokens | GPT-6.3 Astra, low effort, 3 runs per task and tool, 2026-12-26 |
+
+Every run of every tool gave the right answer. Both comparisons come from one Mac, with Brave for Bruse and
+Claude in Chrome. In each, one task shows no clear difference in time although the medians differ: the date of
+a GitHub release against Claude in Chrome, and the Python documentation against the ChatGPT app. In the
+ChatGPT app Bruse had both settings from [Codex and ChatGPT](#codex-and-chatgpt). See
+[the benchmark](bench/README.md) for the method, every run and what the numbers do not cover.
 
 ## Requirements
 
