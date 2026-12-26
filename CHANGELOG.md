@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.34.1
 
 - **A screenshot during a smooth scroll shows where the page comes to rest.** Taken right after a step that made the page scroll, it could come out shifted, with an empty band at the top, or show the place the page was leaving, so a click at a point in the image missed. Bruse now takes it again once the page stands still, for at most 2 seconds.
 
