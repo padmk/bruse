@@ -22,9 +22,9 @@
   "devDependencies": {
     "@types/chrome": "0.3.10",
     "@types/node": "26.6.12",
-    "devtools-protocol": "0.0.1770789",
+    "devtools-protocol": "0.0.1777173",
     "eslint": "10.17.0",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.75.0"
+    "typescript-eslint": "8.76.0"
   }
 }
