@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.34.0
 
 - **Codex and the ChatGPT app see Bruse's whole replies.** The model could call Bruse from a script of its own that cut each reply before the model saw it, and then needed more steps. `bruse setup` now adds `omit_tools_from = ["code_mode", "deferred"]` to Bruse's entry in `~/.codex/config.toml`, so that the model calls the tool directly. A value you set yourself stays.
 - **`bruse setup` keeps Bruse's options in Codex.** Before, every update wrote the entry anew and dropped them. Now an entry that is already right stays as it is, one that has to change keeps `omit_tools_from`, `default_tools_approval_mode` and the timeouts, and the configuration is backed up first. The README tells what `default_tools_approval_mode`, which skips approvals, gives up.
